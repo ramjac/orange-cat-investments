@@ -161,7 +161,39 @@ HCL
     fi
     INT_NC_USER=$(read_secret_key "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_USER" "admin")
     INT_NC_PASS=$(read_secret_key "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_PASSWORD" "oci_nextcloud_admin_pass")
+    CORE_BLOB_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "BLOBSTORE_ACCESS_KEY" "")
+    if [[ -z "${CORE_BLOB_KEY}" ]]; then
+        CORE_BLOB_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    CORE_BLOB_SECRET=$(read_secret_key "oci-core" "oci-core-secrets" "BLOBSTORE_SECRET_KEY" "")
+    if [[ -z "${CORE_BLOB_SECRET}" ]]; then
+        CORE_BLOB_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    CORE_GARAGE_TOKEN=$(read_secret_key "oci-core" "oci-core-secrets" "GARAGE_ADMIN_TOKEN" "")
+    if [[ -z "${CORE_GARAGE_TOKEN}" ]]; then
+        CORE_GARAGE_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    CORE_GARAGE_RPC=$(read_secret_key "oci-core" "oci-core-secrets" "GARAGE_RPC_SECRET" "")
+    if [[ -z "${CORE_GARAGE_RPC}" ]]; then
+        CORE_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
+        CORE_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
 
+    INT_BACKUP_S3_KEY=$(read_secret_key "oci-internal" "app-secrets" "BACKUP_S3_ACCESS_KEY" "")
+    if [[ -z "${INT_BACKUP_S3_KEY}" ]]; then
+        INT_BACKUP_S3_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    INT_BACKUP_S3_SECRET=$(read_secret_key "oci-internal" "app-secrets" "BACKUP_S3_SECRET_KEY" "")
+    if [[ -z "${INT_BACKUP_S3_SECRET}" ]]; then
+        INT_BACKUP_S3_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    INT_PGBR_CIPHER=$(read_secret_key "oci-internal" "app-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    if [[ -z "${INT_PGBR_CIPHER}" ]]; then
+        INT_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
     bao_authed bao kv put secret/oci-core/config \
         DATABASE_URL="postgres://${CORE_PG_USER}:${CORE_PG_PASS}@postgres-core-service.oci-core.svc.cluster.local:5432/${CORE_PG_DB}?sslmode=disable" \
         POSTGRES_USER="${CORE_PG_USER}" \
@@ -178,6 +210,13 @@ HCL
         PLAID_CLIENT_ID="${CORE_PLAID_ID}" \
         PLAID_SECRET="${CORE_PLAID_SECRET}" \
         TURN_AUTH_SECRET="${CORE_TURN_SECRET}" \
+        BLOBSTORE_ACCESS_KEY="${CORE_BLOB_KEY}" \
+        BLOBSTORE_SECRET_KEY="${CORE_BLOB_SECRET}" \
+        GARAGE_ADMIN_TOKEN="${CORE_GARAGE_TOKEN}" \
+        GARAGE_RPC_SECRET="${CORE_GARAGE_RPC}" \
+        PGBACKREST_REPO1_CIPHER_PASS="${CORE_PGBR_CIPHER}" \
+        BACKUP_S3_ACCESS_KEY="${INT_BACKUP_S3_KEY}" \
+        BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" >/dev/null
 
@@ -191,6 +230,26 @@ HCL
     DEV_TURN_SECRET=$(read_secret_key "oci-dev" "oci-dev-secrets" "TURN_AUTH_SECRET" "")
     if [[ -z "${DEV_TURN_SECRET}" ]]; then
         DEV_TURN_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    DEV_BLOB_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "BLOBSTORE_ACCESS_KEY" "")
+    if [[ -z "${DEV_BLOB_KEY}" ]]; then
+        DEV_BLOB_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    DEV_BLOB_SECRET=$(read_secret_key "oci-dev" "oci-dev-secrets" "BLOBSTORE_SECRET_KEY" "")
+    if [[ -z "${DEV_BLOB_SECRET}" ]]; then
+        DEV_BLOB_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    DEV_GARAGE_TOKEN=$(read_secret_key "oci-dev" "oci-dev-secrets" "GARAGE_ADMIN_TOKEN" "")
+    if [[ -z "${DEV_GARAGE_TOKEN}" ]]; then
+        DEV_GARAGE_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    DEV_GARAGE_RPC=$(read_secret_key "oci-dev" "oci-dev-secrets" "GARAGE_RPC_SECRET" "")
+    if [[ -z "${DEV_GARAGE_RPC}" ]]; then
+        DEV_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    DEV_PGBR_CIPHER=$(read_secret_key "oci-dev" "oci-dev-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    if [[ -z "${DEV_PGBR_CIPHER}" ]]; then
+        DEV_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
 
     bao_authed bao kv put secret/oci-dev/config \
@@ -209,6 +268,11 @@ HCL
         PLAID_CLIENT_ID="mock-dev-client" \
         PLAID_SECRET="mock-dev-secret" \
         TURN_AUTH_SECRET="${DEV_TURN_SECRET}" \
+        BLOBSTORE_ACCESS_KEY="${DEV_BLOB_KEY}" \
+        BLOBSTORE_SECRET_KEY="${DEV_BLOB_SECRET}" \
+        GARAGE_ADMIN_TOKEN="${DEV_GARAGE_TOKEN}" \
+        GARAGE_RPC_SECRET="${DEV_GARAGE_RPC}" \
+        PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" >/dev/null
 
@@ -229,7 +293,10 @@ HCL
         FORGEJO_DB_PASSWD="${INT_FG_PASS}" \
         SNIPEIT_APP_KEY="${INT_SNIPE_KEY}" \
         HARBOR_ADMIN_PASSWORD="${INT_HARBOR_PASS}" \
-        HARBOR_CORE_SECRET="${INT_HARBOR_CORE_SECRET}" >/dev/null
+        HARBOR_CORE_SECRET="${INT_HARBOR_CORE_SECRET}" \
+        BACKUP_S3_ACCESS_KEY="${INT_BACKUP_S3_KEY}" \
+        BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
+        PGBACKREST_REPO1_CIPHER_PASS="${INT_PGBR_CIPHER}" >/dev/null
 
     # Seed Cosign signing keypair in OpenBao (preserving existing key if present) and sync ConfigMap/oci-cosign-pub
     EXISTING_COSIGN_PUB=$(bao_authed bao kv get -field=COSIGN_PUB secret/oci-core/cosign 2>/dev/null || true)

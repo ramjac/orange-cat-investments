@@ -27,6 +27,7 @@ type Client struct {
 	brokerURL       string
 	bankURL         string
 	forgejoURL      string
+	mailpitURL      string
 	mode            string
 	tokensFile      string
 	transport       http.RoundTripper
@@ -70,6 +71,7 @@ func NewClient(cfg *Config) (*Client, error) {
 		brokerURL:   strings.TrimSuffix(cfg.BrokerURL, "/"),
 		bankURL:     strings.TrimSuffix(cfg.BankURL, "/"),
 		forgejoURL:  strings.TrimSuffix(cfg.ForgejoURL, "/"),
+		mailpitURL:  strings.TrimSuffix(cfg.MailpitURL, "/"),
 		mode:        cfg.Mode,
 		tokensFile:  cfg.TokensFile,
 		transport:   transport,
@@ -745,4 +747,131 @@ func (c *Client) findTimesheetByShiftDate(ctx context.Context, employeeID, shift
 		}
 	}
 	return nil, false, nil
+}
+
+// MailpitMessage represents a summary message returned by Mailpit's
+// /api/v1/search endpoint.
+type MailpitMessage struct {
+	ID      string `json:"ID"`
+	Subject string `json:"Subject"`
+	Snippet string `json:"Snippet"`
+	To      []struct {
+		Address string `json:"Address"`
+	} `json:"To"`
+}
+
+// MailpitURL returns the configured Mailpit REST API base URL.
+func (c *Client) MailpitURL() string {
+	return c.mailpitURL
+}
+
+// QueryMailpitMessages queries Mailpit's REST API (/api/v1/search?query=...).
+// The search endpoint is the one Mailpit actually filters with; the plain
+// message listing does not reliably honor the query and could let unrelated
+// mail satisfy receipt assertions.
+func (c *Client) QueryMailpitMessages(ctx context.Context, query string) ([]MailpitMessage, error) {
+	if c.mailpitURL == "" {
+		return nil, fmt.Errorf("mailpit URL is not configured")
+	}
+	endpoint := fmt.Sprintf("%s/api/v1/search?query=%s", c.mailpitURL, url.QueryEscape(query))
+	resp, body, err := c.doRequest(ctx, endpoint, http.MethodGet, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mailpit query failed with status %d: %s", resp.StatusCode, string(body))
+	}
+	var res struct {
+		Messages []MailpitMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("decode mailpit response: %w", err)
+	}
+	return res.Messages, nil
+}
+
+// WaitForMailpitMessage polls Mailpit until at least one matching message appears or timeout elapses.
+func (c *Client) WaitForMailpitMessage(ctx context.Context, query string, timeout time.Duration) ([]MailpitMessage, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		msgs, err := c.QueryMailpitMessages(ctx, query)
+		if err == nil && len(msgs) > 0 {
+			return msgs, nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("no mailpit messages matched query %q within %s", query, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// MailpitMessageIDs snapshots the IDs of messages currently matching query.
+// Receipt assertions compare against this snapshot so only mail created by
+// the action under test can satisfy them.
+func (c *Client) MailpitMessageIDs(ctx context.Context, query string) (map[string]struct{}, error) {
+	msgs, err := c.QueryMailpitMessages(ctx, query)
+	ids := make(map[string]struct{}, len(msgs))
+	for _, m := range msgs {
+		ids[m.ID] = struct{}{}
+	}
+	return ids, err
+}
+
+// WaitForNewMailpitMessage blocks until a message matching query arrives that
+// was NOT present in knownIDs and whose subject/snippet contain the given
+// fragments. A message that already existed before the action (or belongs to
+// a different workflow) never satisfies the assertion, so stale or unrelated
+// mail to the same recipient cannot pass a receipt check.
+func (c *Client) WaitForNewMailpitMessage(ctx context.Context, query string, knownIDs map[string]struct{}, timeout time.Duration, subjectFragments []string, snippetFragments []string) (*MailpitMessage, error) {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for {
+		msgs, err := c.QueryMailpitMessages(ctx, query)
+		if err != nil {
+			lastErr = err
+		} else {
+			for i := range msgs {
+				if _, known := knownIDs[msgs[i].ID]; known {
+					continue
+				}
+				if mailpitCorrelates(&msgs[i], subjectFragments, snippetFragments) {
+					return &msgs[i], nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("no new mailpit message matched query %q within %s", query, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+func mailpitCorrelates(msg *MailpitMessage, subjectFragments, snippetFragments []string) bool {
+	subject := strings.ToLower(msg.Subject)
+	for _, frag := range subjectFragments {
+		if frag != "" && !strings.Contains(subject, strings.ToLower(frag)) {
+			return false
+		}
+	}
+	snippet := strings.ToLower(msg.Snippet)
+	for _, frag := range snippetFragments {
+		if frag != "" && !strings.Contains(snippet, strings.ToLower(frag)) {
+			return false
+		}
+	}
+	return true
 }

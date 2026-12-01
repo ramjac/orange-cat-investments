@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
@@ -12,7 +13,9 @@ import (
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	"github.com/orange-cat-investments/oci/pkg/reporting"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -123,6 +126,14 @@ func (s *Server) ExecuteGDPRErasure(ctx context.Context, in *customerbllv1.Execu
 				"status":                 res.Certificate.Status,
 			})
 		}
+		// Purge the customer's persisted statement PDFs before reporting
+		// erasure complete; a failed sweep must not produce a certificate.
+		deleted, delErr := s.eraseStatementObjects(ctx, in.CustomerID)
+		if delErr != nil {
+			return nil, status.Errorf(codes.Internal, "gdpr erasure incomplete: %v", delErr)
+		}
+		s.markCustomerErased(in.CustomerID)
+		s.log().Info("gdpr erasure: statement objects purged", "statement_objects", deleted)
 		return &customerbllv1.ExecuteGDPRErasureResponse{Certificate: res.Certificate}, nil
 	}
 
@@ -133,6 +144,15 @@ func (s *Server) ExecuteGDPRErasure(ctx context.Context, in *customerbllv1.Execu
 	anonymizedTables := []string{"core_invest.investment_portfolios", "core_invest.customer_api_keys", "core_invest.webhook_subscriptions", "core_invest.recurring_deposits"}
 	if len(opsTables) > 0 {
 		anonymizedTables = appendUniqueTables(anonymizedTables, opsTables...)
+	}
+
+	// Purge the customer's persisted statement PDFs before reporting erasure
+	// complete; a failed sweep must not produce a certificate.
+	if deleted, delErr := s.eraseStatementObjects(ctx, in.CustomerID); delErr != nil {
+		return nil, status.Errorf(codes.Internal, "gdpr erasure incomplete: %v", delErr)
+	} else {
+		s.markCustomerErased(in.CustomerID)
+		s.log().Info("gdpr erasure: statement objects purged", "statement_objects", deleted)
 	}
 
 	return &customerbllv1.ExecuteGDPRErasureResponse{
@@ -263,9 +283,14 @@ func (s *Server) GenerateStatement(ctx context.Context, in *customerbllv1.Genera
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "%v", err)
 			}
+			var downloadURL string
+			if res != nil && res.Statement != nil {
+				downloadURL = s.storeStatementAndPresign(ctx, in.CustomerID, res.Statement.StatementID, res.PDFBytes)
+			}
 			return &customerbllv1.GenerateStatementResponse{
-				Statement: res.Statement,
-				PDFBytes:  res.PDFBytes,
+				Statement:   res.Statement,
+				PDFBytes:    res.PDFBytes,
+				DownloadURL: downloadURL,
 			}, nil
 		}
 
@@ -278,13 +303,20 @@ func (s *Server) GenerateStatement(ctx context.Context, in *customerbllv1.Genera
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "%v", err)
 		}
+		var downloadURL string
+		if res != nil && res.Statement != nil {
+			downloadURL = s.storeStatementAndPresign(ctx, in.CustomerID, res.Statement.StatementID, res.PDFBytes)
+		}
 		return &customerbllv1.GenerateStatementResponse{
-			Statement: res.Statement,
-			PDFBytes:  res.PDFBytes,
+			Statement:   res.Statement,
+			PDFBytes:    res.PDFBytes,
+			DownloadURL: downloadURL,
 		}, nil
 	}
 
 	stmtID := "stmt-" + watermill.NewUUID()[:8]
+	mockPDF := []byte("%PDF-1.4 OCI Customer Statement Document")
+	downloadURL := s.storeStatementAndPresign(ctx, in.CustomerID, stmtID, mockPDF)
 	return &customerbllv1.GenerateStatementResponse{
 		Statement: &coreinvestv1.CustomerStatement{
 			StatementID:   stmtID,
@@ -295,12 +327,53 @@ func (s *Server) GenerateStatement(ctx context.Context, in *customerbllv1.Genera
 			Status:        "generated",
 			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		},
+		PDFBytes:    mockPDF,
+		DownloadURL: downloadURL,
 	}, nil
 }
 
 func (s *Server) DownloadStatement(ctx context.Context, in *customerbllv1.DownloadStatementRequest) (*customerbllv1.DownloadStatementResponse, error) {
 	if in == nil || in.StatementID == "" {
 		return nil, status.Error(codes.InvalidArgument, "statement_id is required")
+	}
+	if !validBlobKeySegment(in.StatementID) {
+		return nil, status.Error(codes.InvalidArgument, "statement_id contains invalid path characters")
+	}
+	// A GDPR-erased customer must never have download capabilities reissued,
+	// whether or not cached bytes remain in object storage.
+	if s.isCustomerErased(in.CustomerID) {
+		return nil, status.Error(codes.NotFound, "statement unavailable")
+	}
+	fileName := fmt.Sprintf("statement-%s.pdf", in.StatementID)
+	if s.blobStore != nil && in.CustomerID != "" {
+		key, ok := statementBlobKey(in.CustomerID, in.StatementID)
+		if !ok {
+			return nil, status.Error(codes.InvalidArgument, "statement identifier is not safe for storage key")
+		}
+		if cachedPDF, err := s.blobStore.GetBlob(ctx, "oci-statements", key); err == nil && len(cachedPDF) > 0 {
+			// Consult domain state before reissuing a download capability
+			// from the object-store cache: a cached PDF must not outlive the
+			// domain record it was generated from.
+			if s.ciClient != nil {
+				if _, vErr := s.ciClient.GetStatementDocument(ctx, &coreinvestv1.GetStatementDocumentRequest{
+					CustomerID:  in.CustomerID,
+					StatementID: in.StatementID,
+				}); vErr != nil {
+					return nil, status.Errorf(codes.Internal, "failed to verify statement state: %v", vErr)
+				}
+			}
+			var downloadURL string
+			if u, pErr := s.blobStore.PresignGetURL(ctx, "oci-statements", key, 15*time.Minute); pErr == nil && u != "" {
+				downloadURL = u
+				_ = grpc.SetHeader(ctx, metadata.Pairs("x-presigned-download-url", u))
+			}
+			return &customerbllv1.DownloadStatementResponse{
+				PDFBytes:    cachedPDF,
+				ContentType: "application/pdf",
+				FileName:    fileName,
+				DownloadURL: downloadURL,
+			}, nil
+		}
 	}
 	if s.ciClient != nil {
 		res, err := s.ciClient.GetStatementDocument(ctx, &coreinvestv1.GetStatementDocumentRequest{
@@ -310,20 +383,108 @@ func (s *Server) DownloadStatement(ctx context.Context, in *customerbllv1.Downlo
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to retrieve statement: %v", err)
 		}
-		fileName := fmt.Sprintf("statement-%s.pdf", in.StatementID)
+		downloadURL := s.storeStatementAndPresign(ctx, in.CustomerID, in.StatementID, res.PDFBytes)
 		return &customerbllv1.DownloadStatementResponse{
 			Statement:   res.Statement,
 			PDFBytes:    res.PDFBytes,
 			ContentType: "application/pdf",
 			FileName:    fileName,
+			DownloadURL: downloadURL,
 		}, nil
 	}
 
+	mockPDF := []byte("%PDF-1.4 OCI Customer Statement Document Mock")
+	downloadURL := s.storeStatementAndPresign(ctx, in.CustomerID, in.StatementID, mockPDF)
 	return &customerbllv1.DownloadStatementResponse{
-		PDFBytes:    []byte("%PDF-1.4 OCI Customer Statement Document Mock"),
+		PDFBytes:    mockPDF,
 		ContentType: "application/pdf",
-		FileName:    fmt.Sprintf("statement-%s.pdf", in.StatementID),
+		FileName:    fileName,
+		DownloadURL: downloadURL,
 	}, nil
+}
+
+// validBlobKeySegment reports whether the segment is safe to embed in a
+// customer-scoped blob key. Path separators and dot segments are rejected so
+// identifiers cannot resolve outside the requesting customer's prefix.
+func validBlobKeySegment(segment string) bool {
+	if segment == "" || len(segment) > 256 {
+		return false
+	}
+	if strings.ContainsAny(segment, `/\`) || strings.Contains(segment, "..") {
+		return false
+	}
+	return true
+}
+
+func statementBlobKey(customerID, statementID string) (string, bool) {
+	custSegment := customerID
+	if custSegment == "" {
+		custSegment = "anonymous"
+	}
+	if !validBlobKeySegment(custSegment) || !validBlobKeySegment(statementID) {
+		return "", false
+	}
+	return fmt.Sprintf("statements/%s/%s.pdf", custSegment, statementID), true
+}
+
+// eraseStatementObjects deletes every stored statement PDF belonging to the
+// customer. The sweep is all-or-nothing from the erasure caller's point of
+// view: any failed delete aborts erasure so personal data is never reported
+// as purged while copies remain reachable.
+func (s *Server) eraseStatementObjects(ctx context.Context, customerID string) (int, error) {
+	if s.blobStore == nil || customerID == "" || !validBlobKeySegment(customerID) {
+		return 0, nil
+	}
+	prefix := "statements/" + customerID + "/"
+	keys, err := s.blobStore.ListBlobs(ctx, "oci-statements", prefix)
+	if err != nil {
+		return 0, fmt.Errorf("list statement objects: %w", err)
+	}
+	deleted := 0
+	for _, key := range keys {
+		if err := s.blobStore.DeleteBlob(ctx, "oci-statements", key); err != nil {
+			return deleted, fmt.Errorf("delete statement object: %w", err)
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+// markCustomerErased records in-process that a customer's GDPR erasure has
+// completed, so DownloadStatement refuses to reissue capabilities for them.
+func (s *Server) markCustomerErased(customerID string) {
+	if customerID != "" {
+		s.erasedCustomers.Store(customerID, time.Now().UTC())
+	}
+}
+
+func (s *Server) isCustomerErased(customerID string) bool {
+	_, ok := s.erasedCustomers.Load(customerID)
+	return ok
+}
+
+func (s *Server) storeStatementAndPresign(ctx context.Context, customerID, statementID string, pdfBytes []byte) string {
+	if s.blobStore == nil || statementID == "" || len(pdfBytes) == 0 {
+		return ""
+	}
+	key, ok := statementBlobKey(customerID, statementID)
+	if !ok {
+		s.log().Warn("skipping statement upload: identifier not safe for blob key", "statement_id", statementID)
+		return ""
+	}
+	if _, err := s.blobStore.PutBlob(ctx, "oci-statements", key, "application/pdf", pdfBytes); err != nil {
+		s.log().Warn("failed to upload statement PDF to blobStore", "statement_id", statementID, "error", err)
+		return ""
+	}
+	presignedURL, err := s.blobStore.PresignGetURL(ctx, "oci-statements", key, 15*time.Minute)
+	if err != nil || presignedURL == "" {
+		if err != nil {
+			s.log().Warn("failed to presign statement download URL", "statement_id", statementID, "error", err)
+		}
+		return ""
+	}
+	_ = grpc.SetHeader(ctx, metadata.Pairs("x-presigned-download-url", presignedURL))
+	return presignedURL
 }
 
 func (s *Server) GenerateBatchStatements(ctx context.Context, in *customerbllv1.GenerateBatchStatementsRequest) (*customerbllv1.GenerateBatchStatementsResponse, error) {
@@ -335,20 +496,37 @@ func (s *Server) GenerateBatchStatements(ctx context.Context, in *customerbllv1.
 		return nil, status.Errorf(codes.Internal, "failed to list portfolios: %v", err)
 	}
 	year := in.Year
+	month := in.Month
+	period := in.Period
+	if period == "" {
+		ref := time.Now().AddDate(0, -1, 0)
+		period = ref.Format("2006-01")
+		if year == 0 {
+			year = int32(ref.Year())
+		}
+		if month == 0 {
+			month = int32(ref.Month())
+		}
+	}
 	if year == 0 {
 		year = int32(time.Now().AddDate(0, -1, 0).Year())
 	}
-	period := in.Period
-	if period == "" {
-		period = time.Now().AddDate(0, -1, 0).Format("2006-01")
+	if month == 0 {
+		month = int32(time.Now().Month())
 	}
 	var successCount int32
 	for _, p := range ports.Portfolios {
-		_, err := s.ciClient.GenerateStatement(ctx, &coreinvestv1.GenerateStatementRequest{
+		// Route through the PDF-producing BLL method so each scheduled
+		// statement is rendered for the portfolio's customer and stored in
+		// the statement bucket, not merely recorded as domain metadata.
+		res, err := s.GenerateStatement(ctx, &customerbllv1.GenerateStatementRequest{
+			CustomerID:  p.CustomerID,
 			PortfolioID: p.PortfolioID,
+			Type:        "monthly",
 			Year:        year,
+			Month:       month,
 		})
-		if err == nil {
+		if err == nil && res != nil && len(res.PDFBytes) > 0 {
 			successCount++
 		}
 	}

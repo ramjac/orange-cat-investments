@@ -113,6 +113,27 @@ data:
             replacement: $1:7700
             target_label: __address__
 
+      # The PostgreSQL pods redirect annotation-based discovery to the
+      # exporter port 9187, so the PgBackRest sidecar metrics on 9854 need
+      # their own label-driven job; without it garage upload failures never
+      # reach the WAL archive alerts.
+      - job_name: 'pgbackrest'
+        metrics_path: '/metrics'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: postgres-core|postgres-dev|postgres-internal
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:9854
+            target_label: __address__
+
 
       - job_name: 'kubernetes-nodes'
         scheme: https
@@ -410,6 +431,33 @@ data:
             annotations:
               summary: "PostgreSQL cache hit ratio below 99% on {{ $labels.datname }}"
               description: "Database {{ $labels.datname }} on {{ $labels.instance }} has a shared buffer cache hit ratio of {{ $value | humanizePercentage }} over the last 5m."
+          - alert: PostgresWALArchiveFailing
+            expr: rate(pg_stat_archiver_failed_count[5m]) > 0 or pgbackrest_wal_archive_status == 0
+            for: 2m
+            labels:
+              severity: critical
+              tier: database
+            annotations:
+              summary: "PostgreSQL WAL archiving to Garage S3 via PgBackRest is failing on {{ $labels.instance }}"
+              description: "pg_stat_archiver or PgBackRest reports WAL archive failures on {{ $labels.instance }}. Continuous PITR RPO is degraded."
+          - alert: PgBackRestArchiveMetricsStale
+            expr: time() - pgbackrest_last_check_timestamp_seconds > 60
+            for: 5m
+            labels:
+              severity: critical
+              tier: database
+            annotations:
+              summary: "PgBackRest WAL archive loop stopped reporting on {{ $labels.instance }}"
+              description: "No PgBackRest archive status update from {{ $labels.instance }} for over a minute; the sidecar may be stalled and PITR coverage is unknown."
+          - alert: PgBackRestMetricsMissing
+            expr: absent(pgbackrest_wal_archive_status)
+            for: 10m
+            labels:
+              severity: critical
+              tier: database
+            annotations:
+              summary: "No PgBackRest WAL archive metrics are being exported"
+              description: "The pgbackrest scrape job found no pgbackrest_wal_archive_status series for 10m; every WAL archive alert is blind until this is restored."
 
       - name: meilisearch_alerts
         rules:

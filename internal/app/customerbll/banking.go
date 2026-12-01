@@ -14,6 +14,7 @@ import (
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -150,14 +151,25 @@ func (s *Server) InitiateACHDeposit(ctx context.Context, in *customerbllv1.Initi
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
+	// Carry the verified session email (set by the BFF) through the ACH
+	// chain so settlement confirmations can mail a real recipient; the
+	// worker skips notification when no verified address is present.
+	customerEmail := ""
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get("x-customer-email"); len(vals) > 0 && strings.Contains(vals[0], "@") {
+			customerEmail = strings.TrimSpace(vals[0])
+		}
+	}
+
 	achPayload := map[string]interface{}{
-		"transfer_id":   transferID,
-		"customer_id":   in.CustomerID,
-		"portfolio_id":  portfolioID,
-		"bank_account":  resolvedBankAccount,
-		"amount_usd":    in.AmountUSD,
-		"transfer_type": "deposit",
-		"frequency":     freq,
+		"transfer_id":    transferID,
+		"customer_id":    in.CustomerID,
+		"customer_email": customerEmail,
+		"portfolio_id":   portfolioID,
+		"bank_account":   resolvedBankAccount,
+		"amount_usd":     in.AmountUSD,
+		"transfer_type":  "deposit",
+		"frequency":      freq,
 	}
 	eventID := watermill.NewUUID()
 	event := envelope.NewEventEnvelope(ctx, eventID, envelope.TopicACHTransferRequested, transferID, achPayload)

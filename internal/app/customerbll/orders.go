@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill"
@@ -17,6 +18,7 @@ import (
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
 	"github.com/orange-cat-investments/oci/pkg/telemetry"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -162,6 +164,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 			})
 			if err == nil && res != nil && res.Order != nil {
 				telemetry.RecordOrderExecutionLatency(ctx, float64(time.Since(execStart).Microseconds())/1000.0)
+				s.notifyOrderExecution(ctx, res.Order.OrderID, in.CustomerID, res.Order.PortfolioID, res.Order.Symbol, res.Order.Side, res.Order.Quantity, res.Order.Price, res.Order.Status, res.Order.ExecutedAt)
 				return &customerbllv1.ValidateAndExecuteOrderResponse{
 					OrderID:     res.Order.OrderID,
 					CustomerID:  in.CustomerID,
@@ -260,7 +263,63 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 		_ = s.publisher.Publish(envelope.TopicOrderPlaced, message.NewMessage(event.EventID, eventBytes))
 	}
 
+	// 5. Publish transactional trade_executed notification for async SMTP
+	// confirmation (Phase 11 / 7.45). Only confirmed fills qualify; mere
+	// submissions must not report executions at $0 or the limit price.
+	s.notifyOrderExecution(ctx, orderID, in.CustomerID, in.PortfolioID, in.Symbol, in.Side, in.Quantity, executedPrice, orderStatus, nowStr)
+
 	return result, nil
+}
+
+// notifyOrderExecution publishes the transactional trade_executed
+// notification for confirmed fills. It is shared by the broker and
+// domain-client execution paths so every successful order reaches the async
+// SMTP confirmation flow with the same semantics.
+func (s *Server) notifyOrderExecution(ctx context.Context, orderID, customerID, portfolioID, symbol, side string, quantity float64, executedPrice float64, orderStatus, executedAt string) {
+	if s.publisher == nil {
+		return
+	}
+	if orderStatus != "filled" {
+		s.log().Info("skipping trade_executed notification: order not confirmed filled", "order_id", orderID, "status", orderStatus)
+		return
+	}
+	customerEmail := resolveOrderCustomerEmail(ctx, customerID)
+	if customerEmail == "" {
+		// No verified address available (caller outside the BFF session
+		// layer). Skip explicitly instead of deriving a recipient from the
+		// opaque customer identifier.
+		s.log().Info("skipping trade_executed notification: no verified customer email", "order_id", orderID, "customer_id", customerID)
+		return
+	}
+	txEventID := watermill.NewUUID()
+	txEvent := envelope.NewEventEnvelope(ctx, txEventID, envelope.TopicTradeExecuted, orderID, envelope.TradeExecutedPayload{
+		OrderID:       orderID,
+		CustomerID:    customerID,
+		CustomerEmail: customerEmail,
+		PortfolioID:   portfolioID,
+		Symbol:        symbol,
+		Side:          side,
+		Quantity:      quantity,
+		Price:         executedPrice,
+		Status:        orderStatus,
+		ExecutedAt:    executedAt,
+	})
+	if txBytes, mErr := json.Marshal(txEvent); mErr == nil {
+		_ = s.publisher.Publish(envelope.TopicTradeExecuted, message.NewMessage(txEvent.EventID, txBytes))
+	}
+}
+
+// resolveOrderCustomerEmail returns the customer's verified email from the
+// request metadata set by the BFF session layer. It never derives an address
+// from an opaque customer identifier; callers must skip notification when no
+// verified address is available.
+func resolveOrderCustomerEmail(ctx context.Context, customerID string) string {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get("x-customer-email"); len(vals) > 0 && strings.Contains(vals[0], "@") {
+			return strings.TrimSpace(vals[0])
+		}
+	}
+	return ""
 }
 
 // trustedMarketQuote returns a conservative per-share reference price used to

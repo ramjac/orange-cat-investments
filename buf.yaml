@@ -1,0 +1,20 @@
+version: v2
+modules:
+  - path: proto
+    lint:
+      use:
+        - STANDARD
+      # Baseline of pre-existing contract violations: the BLL services
+      # delegate to the domain APIs by reusing their request/response types
+      # across many RPCs, which conflicts with STANDARD's per-RPC naming and
+      # uniqueness rules. Migrating 300+ existing messages would be a
+      # breaking change; new RPCs must still use <RPC>Request/<RPC>Response
+      # types with unique names.
+      except:
+        - RPC_REQUEST_STANDARD_NAME
+        - RPC_RESPONSE_STANDARD_NAME
+        - RPC_REQUEST_RESPONSE_UNIQUE
+breaking:
+  use:
+    - FILE
+    - WIRE_JSON

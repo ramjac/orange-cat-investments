@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	blobstoreS3 "github.com/orange-cat-investments/oci/pkg/blobstore/s3"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
@@ -644,4 +645,223 @@ func TestGenerateAndListStatements_Lifecycle(t *testing.T) {
 	_, err = srvNoCI.GenerateBatchStatements(ctx, &customerbllv1.GenerateBatchStatementsRequest{})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+type mockBlobStore struct {
+	blobs map[string][]byte
+}
+
+func (m *mockBlobStore) EnsureBuckets(_ context.Context, _ ...string) error { return nil }
+func (m *mockBlobStore) PutBlob(_ context.Context, bucket, key, contentType string, data []byte) (*blobstoreS3.BlobMetadata, error) {
+	if m.blobs == nil {
+		m.blobs = make(map[string][]byte)
+	}
+	m.blobs[bucket+"/"+key] = append([]byte(nil), data...)
+	return &blobstoreS3.BlobMetadata{Bucket: bucket, Key: key, ContentType: contentType, SizeBytes: int64(len(data))}, nil
+}
+func (m *mockBlobStore) GetBlob(_ context.Context, bucket, key string) ([]byte, error) {
+	if b, ok := m.blobs[bucket+"/"+key]; ok {
+		return b, nil
+	}
+	return nil, errors.New("not found")
+}
+func (m *mockBlobStore) PresignGetURL(_ context.Context, bucket, key string, _ time.Duration) (string, error) {
+	return "http://s3.oci.local/" + bucket + "/" + key + "?X-Amz-Signature=deadbeef", nil
+}
+func (m *mockBlobStore) DeleteBlob(_ context.Context, bucket, key string) error {
+	delete(m.blobs, bucket+"/"+key)
+	return nil
+}
+func (m *mockBlobStore) ListBlobs(_ context.Context, bucket, prefix string) ([]string, error) {
+	var keys []string
+	for k := range m.blobs {
+		if strings.HasPrefix(k, bucket+"/"+prefix) {
+			keys = append(keys, strings.TrimPrefix(k, bucket+"/"))
+		}
+	}
+	return keys, nil
+}
+
+func TestStatements_BlobStoreUploadAndDownload(t *testing.T) {
+	bs := &mockBlobStore{blobs: make(map[string][]byte)}
+	mockCI := &mockCoreInvestClient{
+		generateMonthlyFunc: func(ctx context.Context, in *coreinvestv1.GenerateMonthlyStatementRequest) (*coreinvestv1.GenerateMonthlyStatementResponse, error) {
+			return &coreinvestv1.GenerateMonthlyStatementResponse{
+				Statement: &coreinvestv1.CustomerStatement{StatementID: "stmt-s3-1"},
+				PDFBytes:  []byte("%PDF-1.4 Garage S3 Stored"),
+			}, nil
+		},
+		// The domain still holds the statement, so the cached copy is
+		// allowed to be served with a fresh download capability.
+		getStatementDocFunc: func(ctx context.Context, in *coreinvestv1.GetStatementDocumentRequest) (*coreinvestv1.GetStatementDocumentResponse, error) {
+			return &coreinvestv1.GetStatementDocumentResponse{
+				Statement: &coreinvestv1.CustomerStatement{StatementID: "stmt-s3-1"},
+				PDFBytes:  []byte("%PDF-1.4 Garage S3 Stored"),
+			}, nil
+		},
+	}
+
+	srv := NewServer(Config{BlobStore: bs})
+	srv.SetCoreInvestClient(mockCI)
+
+	genRes, err := srv.GenerateStatement(context.Background(), &customerbllv1.GenerateStatementRequest{
+		CustomerID: "cust-s3",
+		Type:       "monthly",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "stmt-s3-1", genRes.Statement.StatementID)
+	assert.Equal(t, []byte("%PDF-1.4 Garage S3 Stored"), bs.blobs["oci-statements/statements/cust-s3/stmt-s3-1.pdf"])
+
+	// DownloadStatement should serve cached bytes directly from blobStore
+	dlRes, err := srv.DownloadStatement(context.Background(), &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-s3",
+		StatementID: "stmt-s3-1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("%PDF-1.4 Garage S3 Stored"), dlRes.PDFBytes)
+}
+
+func TestGenerateBatchStatements_StoresStatementObjects(t *testing.T) {
+	bs := &mockBlobStore{blobs: make(map[string][]byte)}
+	mockCI := &mockCoreInvestClient{
+		listPortfoliosFunc: func(ctx context.Context, in *coreinvestv1.ListPortfoliosRequest) (*coreinvestv1.ListPortfoliosResponse, error) {
+			return &coreinvestv1.ListPortfoliosResponse{
+				Portfolios: []*coreinvestv1.Portfolio{
+					{PortfolioID: "port-1", CustomerID: "cust-1"},
+					{PortfolioID: "port-2", CustomerID: "cust-2"},
+				},
+			}, nil
+		},
+		generateMonthlyFunc: func(ctx context.Context, in *coreinvestv1.GenerateMonthlyStatementRequest) (*coreinvestv1.GenerateMonthlyStatementResponse, error) {
+			return &coreinvestv1.GenerateMonthlyStatementResponse{
+				Statement: &coreinvestv1.CustomerStatement{
+					StatementID: "stmt-batch-" + in.PortfolioID,
+					CustomerID:  in.CustomerID,
+					PortfolioID: in.PortfolioID,
+					Status:      "generated",
+				},
+				PDFBytes: []byte("%PDF-1.4 Scheduled Batch Statement"),
+			}, nil
+		},
+	}
+
+	srv := NewServer(Config{BlobStore: bs})
+	srv.SetCoreInvestClient(mockCI)
+
+	res, err := srv.GenerateBatchStatements(context.Background(), &customerbllv1.GenerateBatchStatementsRequest{
+		Year:   2025,
+		Month:  10,
+		Period: "2025-10",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "2025-10", res.Period)
+	assert.Equal(t, int32(2), res.TotalPortfolios)
+
+	// Each scheduled statement must create an object in storage.
+	assert.Equal(t, []byte("%PDF-1.4 Scheduled Batch Statement"), bs.blobs["oci-statements/statements/cust-1/stmt-batch-port-1.pdf"])
+	assert.Equal(t, []byte("%PDF-1.4 Scheduled Batch Statement"), bs.blobs["oci-statements/statements/cust-2/stmt-batch-port-2.pdf"])
+}
+
+func TestStatementID_PathTraversalRejected(t *testing.T) {
+	bs := &mockBlobStore{blobs: make(map[string][]byte)}
+	srv := NewServer(Config{BlobStore: bs})
+
+	// A dot-segment identifier must not resolve outside the customer prefix.
+	_, err := srv.DownloadStatement(context.Background(), &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-1",
+		StatementID: "../victim/stmt-id",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Backslash separators are rejected as well.
+	_, err = srv.DownloadStatement(context.Background(), &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-1",
+		StatementID: "..\\victim\\stmt-id",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// No object may have been written for the rejected identifiers.
+	assert.Empty(t, bs.blobs)
+
+	// statementBlobKey refuses to build customer-scoped keys from unsafe
+	// segments, including customer identifiers.
+	_, ok := statementBlobKey("cust-1", "../victim/stmt-id")
+	assert.False(t, ok)
+	_, ok = statementBlobKey("../victim", "stmt-1")
+	assert.False(t, ok)
+	key, ok := statementBlobKey("cust-1", "stmt-1")
+	require.True(t, ok)
+	assert.Equal(t, "statements/cust-1/stmt-1.pdf", key)
+}
+
+func TestGDPR_ErasurePurgesStatementObjectsAndBlocksDownloads(t *testing.T) {
+	bs := &mockBlobStore{blobs: make(map[string][]byte)}
+	// Pre-seed persisted statement PDFs (personal data) for the customer.
+	bs.blobs["oci-statements/statements/cust-gdpr/statement-1.pdf"] = []byte("%PDF-1.4 personal data 1")
+	bs.blobs["oci-statements/statements/cust-gdpr/statement-2.pdf"] = []byte("%PDF-1.4 personal data 2")
+	// A different customer's objects must survive the sweep.
+	bs.blobs["oci-statements/statements/cust-other/statement-1.pdf"] = []byte("%PDF-1.4 other customer")
+
+	srv := NewServer(Config{BlobStore: bs})
+	ctx := context.Background()
+
+	// 1. Erasure removes the customer's statement objects before reporting
+	//    completion.
+	res, err := srv.ExecuteGDPRErasure(ctx, &customerbllv1.ExecuteGDPRErasureRequest{
+		CustomerID: "cust-gdpr",
+		Email:      "erased@oci.local",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res.Certificate)
+	assert.NotContains(t, bs.blobs, "oci-statements/statements/cust-gdpr/statement-1.pdf")
+	assert.NotContains(t, bs.blobs, "oci-statements/statements/cust-gdpr/statement-2.pdf")
+	assert.Contains(t, bs.blobs, "oci-statements/statements/cust-other/statement-1.pdf")
+
+	// 2. Download capabilities are never reissued after erasure, even when
+	//    cached bytes could still be addressed.
+	_, err = srv.DownloadStatement(ctx, &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-gdpr",
+		StatementID: "statement-1",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestDownloadStatement_CacheHitConsultsDomainState(t *testing.T) {
+	bs := &mockBlobStore{blobs: make(map[string][]byte)}
+	bs.blobs["oci-statements/statements/cust-cache/stmt-c-1.pdf"] = []byte("%PDF-1.4 cached bytes")
+
+	// Domain reports the statement erased: the cached copy must not be served.
+	mockCI := &mockCoreInvestClient{
+		getStatementDocFunc: func(ctx context.Context, in *coreinvestv1.GetStatementDocumentRequest) (*coreinvestv1.GetStatementDocumentResponse, error) {
+			return nil, errors.New("statement scrubbed by gdpr erasure")
+		},
+	}
+	srv := NewServer(Config{BlobStore: bs})
+	srv.SetCoreInvestClient(mockCI)
+
+	_, err := srv.DownloadStatement(context.Background(), &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-cache",
+		StatementID: "stmt-c-1",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to verify statement state")
+
+	// Domain still holds the statement: cached bytes are served with a fresh
+	// download capability.
+	mockCI.getStatementDocFunc = func(ctx context.Context, in *coreinvestv1.GetStatementDocumentRequest) (*coreinvestv1.GetStatementDocumentResponse, error) {
+		return &coreinvestv1.GetStatementDocumentResponse{
+			Statement: &coreinvestv1.CustomerStatement{StatementID: "stmt-c-1"},
+			PDFBytes:  []byte("%PDF-1.4 dynamic"),
+		}, nil
+	}
+	res, err := srv.DownloadStatement(context.Background(), &customerbllv1.DownloadStatementRequest{
+		CustomerID:  "cust-cache",
+		StatementID: "stmt-c-1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("%PDF-1.4 cached bytes"), res.PDFBytes)
+	assert.NotEmpty(t, res.DownloadURL)
 }

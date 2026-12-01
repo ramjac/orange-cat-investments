@@ -167,6 +167,21 @@ func (s *stubCoreInvestServer) GenerateStatement(ctx context.Context, in *corein
 	}, nil
 }
 
+func (s *stubCoreInvestServer) GenerateMonthlyStatement(ctx context.Context, in *coreinvestv1.GenerateMonthlyStatementRequest) (*coreinvestv1.GenerateMonthlyStatementResponse, error) {
+	if s.failGenStmtFor != nil && s.failGenStmtFor[in.PortfolioID] {
+		return nil, status.Error(codes.Internal, "failed to generate statement for portfolio")
+	}
+	return &coreinvestv1.GenerateMonthlyStatementResponse{
+		Statement: &coreinvestv1.CustomerStatement{
+			StatementID: "stmt-" + in.PortfolioID,
+			CustomerID:  in.CustomerID,
+			PortfolioID: in.PortfolioID,
+			Status:      "generated",
+		},
+		PDFBytes: []byte("%PDF-1.4 Stub Monthly Statement"),
+	}, nil
+}
+
 func startCustomerBLLTestServer(t *testing.T, srv *customerbll.Server) customerbllv1.CustomerBLLServiceClient {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
