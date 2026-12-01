@@ -69,12 +69,13 @@ func HandleACHTransferRequested(ctx context.Context, logger *slog.Logger, custom
 		OccurredAt:    settledAt,
 		CorrelationID: msg.UUID,
 		Payload: ACHSettledPayload{
-			TransferID:  req.TransferID,
-			CustomerID:  req.CustomerID,
-			PortfolioID: req.PortfolioID,
-			AmountUSD:   req.AmountUSD,
-			Status:      "settled",
-			SettledAt:   settledAt,
+			TransferID:    req.TransferID,
+			CustomerID:    req.CustomerID,
+			CustomerEmail: req.CustomerEmail,
+			PortfolioID:   req.PortfolioID,
+			AmountUSD:     req.AmountUSD,
+			Status:        "settled",
+			SettledAt:     settledAt,
 		},
 	}
 

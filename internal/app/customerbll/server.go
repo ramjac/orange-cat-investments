@@ -76,6 +76,10 @@ type Server struct {
 	vhrCacheMu sync.RWMutex
 	vhrCached  map[string][]*workforcev1.VHRRecord
 	vhrAt      time.Time
+
+	// erasedCustomers tracks customers whose GDPR erasure has completed so
+	// statement download capabilities are never reissued for them.
+	erasedCustomers sync.Map
 }
 
 func NewServer(cfg Config) *Server {

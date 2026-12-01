@@ -90,13 +90,21 @@ kubectl exec -n "${NAMESPACE}" "${POD_NAME}" -c pgbackrest -- sh -ec "
   chmod 700 \"\${RESTORE_DIR}\"
   pgbackrest --stanza=oci --pg1-path=\"\${RESTORE_DIR}\" --type=time \"--target=${TARGET_TS}\" --target-action=promote --delta restore
   START_WAL=\$(awk '/START WAL LOCATION:/ {gsub(/[()]/, \"\", \$6); print \$6}' \"\${RESTORE_DIR}/backup_label\")
-  PREFIX=\$(echo \"\${START_WAL}\" | cut -c1-16)
-  START_HEX=\$(echo \"\${START_WAL}\" | cut -c17-24)
-  END_HEX=\$(echo \"${END_WAL}\" | cut -c17-24)
-  CUR=\$((0x\${START_HEX}))
-  END=\$((0x\${END_HEX}))
+  # A WAL filename is the 48-bit segment number rendered as 24 hex digits;
+  # increment the full number so log boundaries (e.g. ...0A000000000000FE ->
+  # ...0B00000000000001) stage the correct filenames. A fixed 16-char prefix
+  # with only the trailing 8 digits incremented stages nothing (or the wrong
+  # files) for a backup that spans a log boundary.
+  s_hi=\$(printf '%d' \"0x\$(echo \"\${START_WAL}\" | cut -c1-8)\")
+  s_mid=\$(printf '%d' \"0x\$(echo \"\${START_WAL}\" | cut -c9-16)\")
+  s_lo=\$(printf '%d' \"0x\$(echo \"\${START_WAL}\" | cut -c17-24)\")
+  e_hi=\$(printf '%d' \"0x\$(echo \"${END_WAL}\" | cut -c1-8)\")
+  e_mid=\$(printf '%d' \"0x\$(echo \"${END_WAL}\" | cut -c9-16)\")
+  e_lo=\$(printf '%d' \"0x\$(echo \"${END_WAL}\" | cut -c17-24)\")
+  CUR=\$(( (s_hi << 32) | (s_mid << 16) | s_lo ))
+  END=\$(( (e_hi << 32) | (e_mid << 16) | e_lo ))
   while [ \"\${CUR}\" -le \"\${END}\" ]; do
-    SEG=\$(printf \"%s%08X\" \"\${PREFIX}\" \"\${CUR}\")
+    SEG=\$(printf '%024X' \"\${CUR}\")
     pgbackrest --stanza=oci archive-get \"\${SEG}\" \"\${WAL_STAGE}/\${SEG}\" || true
     CUR=\$((CUR + 1))
   done

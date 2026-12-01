@@ -108,6 +108,16 @@ func (n *SMTPNotifier) SendEmail(ctx context.Context, to, subject, body string) 
 		return fmt.Errorf("smtp dial %s: %w", n.addr, err)
 	}
 
+	// The dial timeout only bounds connection setup; a relay that accepts
+	// TCP but stalls during the SMTP exchange would otherwise block the
+	// handler indefinitely. Bound the whole exchange with the notification
+	// timeout (and the context deadline when it is tighter).
+	exchangeDeadline := time.Now().Add(n.timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(exchangeDeadline) {
+		exchangeDeadline = dl
+	}
+	_ = conn.SetDeadline(exchangeDeadline)
+
 	hostOnly, _, splitErr := net.SplitHostPort(n.addr)
 	if splitErr != nil {
 		hostOnly = n.addr
@@ -115,26 +125,39 @@ func (n *SMTPNotifier) SendEmail(ctx context.Context, to, subject, body string) 
 	client, err := smtp.NewClient(conn, hostOnly)
 	if err != nil {
 		_ = conn.Close()
-		return fmt.Errorf("smtp client init: %w", err)
+		return safeSMTPError("smtp client initialization", err)
 	}
-	defer func() { _ = client.Close() }()
+	// Drop the connection if the context is cancelled mid-exchange instead
+	// of leaving it to time out on the relay side.
+	canceled := make(chan struct{})
+	defer func() {
+		close(canceled)
+		_ = client.Close()
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-canceled:
+		}
+	}()
 
 	if err := client.Mail(cleanFrom); err != nil {
-		return fmt.Errorf("smtp MAIL FROM: %w", err)
+		return safeSMTPError("smtp MAIL FROM", err)
 	}
 	if err := client.Rcpt(cleanTo); err != nil {
-		return fmt.Errorf("smtp RCPT TO: %w", err)
+		return safeSMTPError("smtp RCPT TO", err)
 	}
 	w, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("smtp DATA: %w", err)
+		return safeSMTPError("smtp DATA", err)
 	}
 	if _, err := w.Write([]byte(msg)); err != nil {
 		_ = w.Close()
-		return fmt.Errorf("smtp write: %w", err)
+		return safeSMTPError("smtp message write", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("smtp close data: %w", err)
+		return safeSMTPError("smtp DATA close", err)
 	}
 	_ = client.Quit()
 
@@ -162,10 +185,10 @@ func HandleEmployeeOnboarded(ctx context.Context, logger *slog.Logger, notifier 
 		return nil
 	}
 	recipient := strings.TrimSpace(p.Email)
-	if recipient == "" && p.FirstName != "" {
-		recipient = strings.ToLower(strings.TrimSpace(p.FirstName)) + "@oci.local"
-	}
 	if recipient == "" {
+		// No verified registration contact on the event; skip rather than
+		// derive a recipient from the employee's first name.
+		logger.Info("skipping onboarding email: event carries no verified employee email", "uuid", msg.UUID)
 		return nil
 	}
 
@@ -215,7 +238,13 @@ func HandleACHSettledEmail(ctx context.Context, logger *slog.Logger, notifier *S
 	if p.CustomerID == "" {
 		return nil
 	}
-	recipient := strings.ToLower(strings.TrimSpace(p.CustomerID)) + "@oci.local"
+	// Only a verified address carried on the settlement event qualifies;
+	// never derive a recipient from the opaque customer identifier.
+	recipient := strings.TrimSpace(p.CustomerEmail)
+	if recipient == "" {
+		logger.Info("skipping ach settled email: event carries no verified customer email", "uuid", msg.UUID)
+		return nil
+	}
 	subject := "OCI ACH Transfer Settled"
 	body := fmt.Sprintf(
 		"Your ACH transfer (%s) for portfolio %s has settled ($%.2f) at %s.\n",
@@ -227,6 +256,22 @@ func HandleACHSettledEmail(ctx context.Context, logger *slog.Logger, notifier *S
 func sanitizeSMTPHeader(v string) string {
 	r := strings.NewReplacer("\r", "", "\n", "")
 	return strings.TrimSpace(r.Replace(v))
+}
+
+// safeSMTPError converts an SMTP exchange error into an operation-specific
+// error without propagating server response text. Rejection responses can
+// echo the full recipient address, and wrapping them would forward the
+// address into retry and dead-letter logging (CWE-532). Local transport
+// errors (timeouts, connection resets) carry no server text and are kept.
+func safeSMTPError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return fmt.Errorf("%s: %w", op, netErr)
+	}
+	return fmt.Errorf("%s: relay rejected the exchange", op)
 }
 
 func redactRecipient(addr string) string {

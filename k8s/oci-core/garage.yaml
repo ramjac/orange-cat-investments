@@ -17,7 +17,7 @@ data:
 
     rpc_bind_addr = "[::]:3901"
     rpc_public_addr = "127.0.0.1:3901"
-    rpc_secret = "4f9e8c2a1b3d5e7f90123456789abcdef0123456789abcdef0123456789abcd0"
+    rpc_secret = "__GARAGE_RPC_SECRET__"
 
     [s3_api]
     s3_region = "garage"
@@ -30,7 +30,7 @@ data:
 
     [admin]
     api_bind_addr = "[::]:3903"
-    admin_token = "oci_garage_admin_token_core_v1"
+    admin_token = "__GARAGE_ADMIN_TOKEN__"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -77,6 +77,36 @@ spec:
         tier: storage
     spec:
       containers:
+        - name: config-render
+          image: busybox:1.36
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Render the config from the template using the managed
+              # credentials so the admin token and RPC secret never appear
+              # in a committed ConfigMap.
+              sed -e "s|__GARAGE_RPC_SECRET__|${GARAGE_RPC_SECRET}|" \
+                  -e "s|__GARAGE_ADMIN_TOKEN__|${GARAGE_ADMIN_TOKEN}|" \
+                  /etc/garage-tpl/garage.toml > /etc/garage/garage.toml
+          env:
+            - name: GARAGE_RPC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: GARAGE_RPC_SECRET
+            - name: GARAGE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: GARAGE_ADMIN_TOKEN
+          volumeMounts:
+            - name: garage-config-tpl
+              mountPath: /etc/garage-tpl
+              readOnly: true
+            - name: garage-config-rendered
+              mountPath: /etc/garage
+      containers:
         - name: garage
           image: dxflrs/garage:v1.0.1
           imagePullPolicy: IfNotPresent
@@ -91,10 +121,8 @@ spec:
             - containerPort: 3903
               name: admin
           volumeMounts:
-            - name: garage-config
-              mountPath: /etc/garage.toml
-              subPath: garage.toml
-              readOnly: true
+            - name: garage-config-rendered
+              mountPath: /etc/garage
             - name: garage-meta
               mountPath: /var/lib/garage/meta
             - name: garage-data
@@ -138,9 +166,13 @@ spec:
               cpu: 100m
               memory: 64Mi
       volumes:
-        - name: garage-config
+        - name: garage-config-tpl
           configMap:
             name: garage-config
+        - name: garage-config-rendered
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
         - name: garage-meta
           persistentVolumeClaim:
             claimName: garage-meta-pvc
@@ -201,7 +233,22 @@ spec:
             - name: GARAGE_ADMIN_URL
               value: "http://garage-service.oci-core.svc.cluster.local:3903"
             - name: GARAGE_ADMIN_TOKEN
-              value: "oci_garage_admin_token_core_v1"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: GARAGE_ADMIN_TOKEN
+            - name: BACKUP_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: BACKUP_S3_ACCESS_KEY
+                  optional: true
+            - name: BACKUP_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: BACKUP_S3_SECRET_KEY
+                  optional: true
             - name: BLOBSTORE_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -222,8 +269,12 @@ spec:
 
               base = os.environ["GARAGE_ADMIN_URL"]
               tok = os.environ["GARAGE_ADMIN_TOKEN"]
-              acc_key = os.environ.get("BLOBSTORE_ACCESS_KEY") or "GK0123456789abcdef01234567"
-              sec_key = os.environ.get("BLOBSTORE_SECRET_KEY") or "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+              acc_key = os.environ.get("BLOBSTORE_ACCESS_KEY")
+              sec_key = os.environ.get("BLOBSTORE_SECRET_KEY")
+              if not acc_key or not sec_key:
+                  sys.exit("BLOBSTORE_ACCESS_KEY/BLOBSTORE_SECRET_KEY must be provisioned via the managed secret")
+              backup_key = os.environ.get("BACKUP_S3_ACCESS_KEY")
+              backup_secret = os.environ.get("BACKUP_S3_SECRET_KEY")
 
               def call(method, path, body=None):
                   data = json.dumps(body).encode() if body is not None else None
@@ -271,3 +322,18 @@ spec:
                       "permissions": {"read": True, "write": True, "owner": True},
                   })
                   print(f"Configured Garage bucket {bucket} ({bid})")
+
+              if backup_key and backup_secret:
+                  try:
+                      call("POST", "/v1/key/import", {"accessKeyId": backup_key, "secretAccessKey": backup_secret, "name": "oci-backup-scoped"})
+                      bid = existing.get("oci-backups")
+                      if bid:
+                          call("POST", "/v1/bucket/allow", {
+                              "bucketId": bid,
+                              "accessKeyId": backup_key,
+                              "permissions": {"read": True, "write": True},
+                          })
+                      print("Configured backup-scoped S3 key for the oci-backups bucket")
+                  except urllib.error.HTTPError as e:
+                      if e.code != 409:
+                          print(f"Backup key import status: {e.code}")

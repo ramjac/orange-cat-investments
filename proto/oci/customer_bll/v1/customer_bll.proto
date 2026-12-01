@@ -13,7 +13,7 @@ service CustomerBLLService {
   rpc GetPortfolioHistory(GetPortfolioHistoryRequest) returns (GetPortfolioHistoryResponse);
   rpc CaptureDailySnapshots(CaptureDailySnapshotsRequest) returns (CaptureDailySnapshotsResponse);
   rpc GetPortfolioMetrics(GetPortfolioMetricsRequest) returns (GetPortfolioMetricsResponse);
-  rpc StreamPortfolioValuation(oci.core_invest.v1.StreamPortfolioValuationRequest) returns (stream oci.core_invest.v1.ValuationEvent);
+  rpc StreamPortfolioValuation(oci.core_invest.v1.StreamPortfolioValuationRequest) returns (stream oci.core_invest.v1.PortfolioValuationEvent);
 
   rpc RegisterCustomer(RegisterCustomerRequest) returns (RegisterCustomerResponse);
   rpc CloseAccount(CloseAccountRequest) returns (CloseAccountResponse);

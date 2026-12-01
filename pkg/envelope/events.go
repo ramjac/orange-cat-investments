@@ -35,21 +35,23 @@ type TradeExecutedPayload struct {
 }
 
 type ACHTransferRequestedPayload struct {
-	TransferID   string  `json:"transfer_id"`
-	CustomerID   string  `json:"customer_id"`
-	PortfolioID  string  `json:"portfolio_id"`
-	BankAccount  string  `json:"bank_account"`
-	AmountUSD    float64 `json:"amount_usd"`
-	TransferType string  `json:"transfer_type"`
+	TransferID    string  `json:"transfer_id"`
+	CustomerID    string  `json:"customer_id"`
+	CustomerEmail string  `json:"customer_email,omitempty"`
+	PortfolioID   string  `json:"portfolio_id"`
+	BankAccount   string  `json:"bank_account"`
+	AmountUSD     float64 `json:"amount_usd"`
+	TransferType  string  `json:"transfer_type"`
 }
 
 type ACHSettledPayload struct {
-	TransferID  string    `json:"transfer_id"`
-	CustomerID  string    `json:"customer_id"`
-	PortfolioID string    `json:"portfolio_id"`
-	AmountUSD   float64   `json:"amount_usd"`
-	Status      string    `json:"status"`
-	SettledAt   time.Time `json:"settled_at"`
+	TransferID    string    `json:"transfer_id"`
+	CustomerID    string    `json:"customer_id"`
+	CustomerEmail string    `json:"customer_email,omitempty"`
+	PortfolioID   string    `json:"portfolio_id"`
+	AmountUSD     float64   `json:"amount_usd"`
+	Status        string    `json:"status"`
+	SettledAt     time.Time `json:"settled_at"`
 }
 
 type StatementGeneratedPayload struct {

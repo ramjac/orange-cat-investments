@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,25 +18,34 @@ type fakeSQLDB struct {
 	stmtsByVer  map[int64][]string
 }
 
-func (f *fakeSQLDB) Exec(_ context.Context, sql string, _ ...any) error {
-	f.execCalls = append(f.execCalls, sql)
+func (f *fakeSQLDB) BeginLockedTx(context.Context) (migrationTx, error) {
+	return &fakeMigrationTx{db: f}, nil
+}
+
+type fakeMigrationTx struct {
+	db *fakeSQLDB
+}
+
+func (t *fakeMigrationTx) Exec(_ context.Context, sql string, _ ...any) error {
+	t.db.execCalls = append(t.db.execCalls, sql)
 	return nil
 }
 
-func (f *fakeSQLDB) QueryApplied(_ context.Context) (map[int64]bool, error) {
-	out := make(map[int64]bool, len(f.applied))
-	for k, v := range f.applied {
-		out[k] = v
-	}
+func (t *fakeMigrationTx) QueryApplied(_ context.Context) (map[int64]bool, error) {
+	out := make(map[int64]bool, len(t.db.applied))
+	maps.Copy(out, t.db.applied)
 	return out, nil
 }
 
-func (f *fakeSQLDB) ApplyMigration(_ context.Context, version int64, statements []string) error {
-	f.applied[version] = true
-	f.appliedSeq = append(f.appliedSeq, version)
-	f.stmtsByVer[version] = append([]string(nil), statements...)
+func (t *fakeMigrationTx) ApplyMigration(_ context.Context, version int64, statements []string) error {
+	t.db.applied[version] = true
+	t.db.appliedSeq = append(t.db.appliedSeq, version)
+	t.db.stmtsByVer[version] = append([]string(nil), statements...)
 	return nil
 }
+
+func (t *fakeMigrationTx) Commit(context.Context) error   { return nil }
+func (t *fakeMigrationTx) Rollback(context.Context) error { return nil }
 
 func TestParseGooseUpStatements(t *testing.T) {
 	t.Run("plain and StatementBegin dollar-quoted blocks", func(t *testing.T) {
@@ -85,10 +95,10 @@ func TestLoadMigrationsAndIdempotentRun(t *testing.T) {
 		"002-alpha.sql": &fstest.MapFile{
 			Data: []byte("-- +goose Up\nALTER TABLE public.a ADD COLUMN b INT;"),
 		},
-		"002-beta.sql": &fstest.MapFile{
+		"003-beta.sql": &fstest.MapFile{
 			Data: []byte("-- +goose Up\n-- +goose StatementBegin\nDO $$\nBEGIN\n  NULL;\nEND $$;\n-- +goose StatementEnd"),
 		},
-		"003-gamma.sql": &fstest.MapFile{
+		"004-gamma.sql": &fstest.MapFile{
 			Data: []byte("-- +goose Up\nCREATE INDEX IF NOT EXISTS idx_a ON public.a(id);"),
 		},
 	}
@@ -101,7 +111,7 @@ func TestLoadMigrationsAndIdempotentRun(t *testing.T) {
 	assert.Equal(t, int64(2), migrations[1].Version)
 	assert.Equal(t, "002-alpha.sql", migrations[1].Filename)
 	assert.Equal(t, int64(3), migrations[2].Version)
-	assert.Equal(t, "002-beta.sql", migrations[2].Filename)
+	assert.Equal(t, "003-beta.sql", migrations[2].Filename)
 	assert.Equal(t, int64(4), migrations[3].Version)
 
 	db := &fakeSQLDB{
@@ -117,4 +127,50 @@ func TestLoadMigrationsAndIdempotentRun(t *testing.T) {
 	db.appliedSeq = nil
 	require.NoError(t, run(context.Background(), db, fsys))
 	assert.Empty(t, db.appliedSeq)
+}
+
+func TestLoadMigrationsPinsLegacyVersions(t *testing.T) {
+	files := []string{
+		"001-portfolio-snapshot-daily-nav.sql",
+		"002-firmware-cosign-signature.sql",
+		"002-monitoring-role.sql",
+		"003-transactional-outbox.sql",
+		"004-tamper-evident-audit-log.sql",
+	}
+	fsys := fstest.MapFS{}
+	for _, name := range files {
+		fsys[name] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;")}
+	}
+
+	migrations, err := loadMigrations(fsys)
+	require.NoError(t, err)
+	require.Len(t, migrations, 5)
+
+	// The legacy files keep the exact version IDs already recorded in
+	// goose_db_version, sorted by version for application.
+	want := []struct {
+		filename string
+		version  int64
+	}{
+		{"001-portfolio-snapshot-daily-nav.sql", 1},
+		{"002-firmware-cosign-signature.sql", 2},
+		{"002-monitoring-role.sql", 3},
+		{"003-transactional-outbox.sql", 4},
+		{"004-tamper-evident-audit-log.sql", 5},
+	}
+	for i, w := range want {
+		assert.Equal(t, w.filename, migrations[i].Filename, "migration %d", i)
+		assert.Equal(t, w.version, migrations[i].Version, "migration %d", i)
+	}
+}
+
+func TestLoadMigrationsRejectsVersionCollision(t *testing.T) {
+	fsys := fstest.MapFS{
+		"002-firmware-cosign-signature.sql": {Data: []byte("-- +goose Up\nSELECT 1;")},
+		"002-a-new.sql":                     {Data: []byte("-- +goose Up\nSELECT 2;")},
+	}
+
+	_, err := loadMigrations(fsys)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "version 2 is used by both")
 }

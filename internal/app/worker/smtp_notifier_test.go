@@ -143,16 +143,31 @@ func TestSMTPNotifier_OnboardingAndTradeEmails_CWE532Redaction(t *testing.T) {
 
 	// 3. ACH settled confirmation email
 	achEnv := envelope.NewEventEnvelope(context.Background(), "evt-ach-1", envelope.TopicACHSettled, "tr-1", ACHSettledPayload{
-		TransferID:  "tr-1",
-		CustomerID:  "arthur",
-		PortfolioID: "port-2",
-		AmountUSD:   1500.00,
-		Status:      "settled",
-		SettledAt:   time.Now().UTC(),
+		TransferID:    "tr-1",
+		CustomerID:    "arthur",
+		CustomerEmail: "arthur@oci.local",
+		PortfolioID:   "port-2",
+		AmountUSD:     1500.00,
+		Status:        "settled",
+		SettledAt:     time.Now().UTC(),
 	})
 	achBytes, err := json.Marshal(achEnv)
 	require.NoError(t, err)
 	require.NoError(t, HandleACHSettledEmail(context.Background(), logger, notifier, message.NewMessage("evt-ach-1", achBytes)))
+
+	// 4. ACH settled event without a verified email must be skipped, not
+	// mailed to an identifier-derived address.
+	achNoEmailEnv := envelope.NewEventEnvelope(context.Background(), "evt-ach-2", envelope.TopicACHSettled, "tr-2", ACHSettledPayload{
+		TransferID:  "tr-2",
+		CustomerID:  "cust-longterm-arthur",
+		PortfolioID: "port-3",
+		AmountUSD:   250.00,
+		Status:      "settled",
+		SettledAt:   time.Now().UTC(),
+	})
+	achNoEmailBytes, err := json.Marshal(achNoEmailEnv)
+	require.NoError(t, err)
+	require.NoError(t, HandleACHSettledEmail(context.Background(), logger, notifier, message.NewMessage("evt-ach-2", achNoEmailBytes)))
 
 	emails := getEmails()
 	require.Len(t, emails, 3)
@@ -176,4 +191,6 @@ func TestSMTPNotifier_OnboardingAndTradeEmails_CWE532Redaction(t *testing.T) {
 	assert.NotContains(t, logs, "125.75")
 	assert.Contains(t, logs, "r***@oci.local")
 	assert.Contains(t, logs, "c***@oci.local")
+	assert.Contains(t, logs, "a***@oci.local")
+	assert.Contains(t, logs, "skipping ach settled email")
 }

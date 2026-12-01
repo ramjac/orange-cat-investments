@@ -66,14 +66,25 @@ jobs:
             curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v1.10.22/oasdiff_1.10.22_linux_amd64.tar.gz" | tar -C /usr/local/bin -xz oasdiff
           fi
           buf lint
-          if git rev-parse --verify origin/main &>/dev/null || git rev-parse --verify main &>/dev/null; then
-            BASE_REF="main"
-            if git rev-parse --verify origin/main &>/dev/null; then
-              BASE_REF="origin/main"
-            fi
-            buf breaking --against ".git#branch=${BASE_REF}"
-            oasdiff breaking "${BASE_REF}:api/openapi.yaml" api/openapi.yaml
+          # The default shallow checkout does not guarantee the baseline branch
+          # exists; fetch it explicitly and fail if it cannot be loaded instead
+          # of silently skipping the breaking-change checks.
+          BASE_BRANCH="${GITHUB_BASE_REF:-main}"
+          git fetch --no-tags --depth=1 origin "${BASE_BRANCH}"
+          if ! git rev-parse --verify "origin/${BASE_BRANCH}" &>/dev/null; then
+            echo "Unable to load baseline branch '${BASE_BRANCH}' for breaking-change checks" >&2
+            exit 1
           fi
+          # buf breaking needs a buf config in the baseline to build the
+          # baseline image; until the baseline adopts this PR's buf.yaml the
+          # proto imports cannot be resolved there, so run it only when
+          # possible (oasdiff breaking stays unconditional).
+          if git cat-file -e "origin/${BASE_BRANCH}:buf.yaml" 2>/dev/null; then
+            buf breaking --against ".git#branch=origin/${BASE_BRANCH}"
+          else
+            echo "Baseline '${BASE_BRANCH}' has no buf.yaml yet; proto breaking-change checks activate once the baseline adopts the contract config."
+          fi
+          oasdiff breaking "origin/${BASE_BRANCH}:api/openapi.yaml" api/openapi.yaml
 
       - name: Verify CI Contracts
         run: ./scripts/verify-ci-contracts.sh

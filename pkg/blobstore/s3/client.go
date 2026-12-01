@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,12 @@ type Store interface {
 	PutBlob(ctx context.Context, bucket, key, contentType string, data []byte) (*BlobMetadata, error)
 	GetBlob(ctx context.Context, bucket, key string) ([]byte, error)
 	PresignGetURL(ctx context.Context, bucket, key string, ttl time.Duration) (string, error)
+	// DeleteBlob removes bucket/key. Missing objects are not an error so
+	// erasure sweeps stay idempotent.
+	DeleteBlob(ctx context.Context, bucket, key string) error
+	// ListBlobs returns every object key in bucket under prefix, following
+	// pagination.
+	ListBlobs(ctx context.Context, bucket, prefix string) ([]string, error)
 }
 
 // Config configures an S3-compatible Garage blobStore client.
@@ -268,6 +275,100 @@ func (c *Client) GetBlob(ctx context.Context, bucket, key string) ([]byte, error
 	}
 
 	return body, nil
+}
+
+// DeleteBlob removes an object from bucket/key. S3 (and Garage) return 204
+// whether or not the object existed, so the operation is safe to retry while
+// sweeping personal data for GDPR erasure.
+func (c *Client) DeleteBlob(ctx context.Context, bucket, key string) error {
+	bucket = strings.TrimSpace(bucket)
+	key = strings.TrimLeft(strings.TrimSpace(key), "/")
+	if bucket == "" || key == "" {
+		return errors.New("bucket and key are required")
+	}
+
+	target := c.objectURL(c.endpoint, bucket, key)
+	req, err := c.newSignedRequest(ctx, http.MethodDelete, target, "", nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := c.httpClient.Do(req) // #nosec G107 -- target URL derived from validated Config.Endpoint
+	if err != nil {
+		return fmt.Errorf("delete blob %s/%s: %w", bucket, key, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("delete blob %s/%s returned HTTP %d: %s", bucket, key, resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return nil
+}
+
+// ListBlobs returns every object key in bucket whose key starts with prefix,
+// following ListObjectsV2 pagination.
+func (c *Client) ListBlobs(ctx context.Context, bucket, prefix string) ([]string, error) {
+	bucket = strings.TrimSpace(bucket)
+	if bucket == "" {
+		return nil, errors.New("bucket is required")
+	}
+
+	var keys []string
+	continuation := ""
+	for {
+		target := c.objectURL(c.endpoint, bucket, "")
+		q := target.Query()
+		q.Set("list-type", "2")
+		if prefix != "" {
+			q.Set("prefix", prefix)
+		}
+		if continuation != "" {
+			q.Set("continuation-token", continuation)
+		}
+		target.RawQuery = q.Encode()
+
+		req, err := c.newSignedRequest(ctx, http.MethodGet, target, "", nil)
+		if err != nil {
+			return nil, err
+		}
+
+		resp, err := c.httpClient.Do(req) // #nosec G107 -- target URL derived from validated Config.Endpoint
+		if err != nil {
+			return nil, fmt.Errorf("list blobs %s/%s: %w", bucket, prefix, err)
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read list response %s/%s: %w", bucket, prefix, err)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("list blobs %s/%s returned HTTP %d: %s", bucket, prefix, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+
+		var listing listBucketResult
+		if err := xml.Unmarshal(body, &listing); err != nil {
+			return nil, fmt.Errorf("parse list response %s/%s: %w", bucket, prefix, err)
+		}
+		for _, obj := range listing.Contents {
+			keys = append(keys, obj.Key)
+		}
+		if !listing.IsTruncated || listing.NextContinuationToken == "" {
+			return keys, nil
+		}
+		continuation = listing.NextContinuationToken
+	}
+}
+
+// listBucketResult is the subset of the S3 ListObjectsV2 response this client
+// consumes.
+type listBucketResult struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	IsTruncated           bool     `xml:"IsTruncated"`
+	NextContinuationToken string   `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key string `xml:"Key"`
+	} `xml:"Contents"`
 }
 
 // PresignGetURL builds a time-limited AWS SigV4 pre-signed GET URL for bucket/key.

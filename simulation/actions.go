@@ -1948,6 +1948,12 @@ func (r *Registry) createChloePersona() *Persona {
 						"quantity":     50.0,
 						"price":        125.75,
 					}
+					// Snapshot existing mail before the order so the receipt
+					// assertion only accepts mail created by this action.
+					var knownMail map[string]struct{}
+					if client.MailpitURL() != "" {
+						knownMail, _ = client.MailpitMessageIDs(ctx, "to:chloe@oci.local")
+					}
 					resp, bytes, err := client.DoCustomer(ctx, "POST", endpoint, payload)
 					if err != nil {
 						return nil, err
@@ -1955,12 +1961,18 @@ func (r *Registry) createChloePersona() *Persona {
 					ok := resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || (resp.StatusCode == http.StatusBadRequest && strings.Contains(string(bytes), "emergency medical hold active"))
 					mailDetail := ""
 					if (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK) && client.MailpitURL() != "" {
-						msgs, mailErr := client.WaitForMailpitMessage(ctx, "to:chloe@oci.local", 6*time.Second)
+						// Correlate the confirmation with this specific order.
+						var orderResp struct {
+							OrderID string `json:"order_id"`
+						}
+						_ = json.Unmarshal(bytes, &orderResp)
+						msg, mailErr := client.WaitForNewMailpitMessage(ctx, "to:chloe@oci.local", knownMail, 6*time.Second,
+							[]string{"OCI Trade Confirmation", "BUY NVDA"}, []string{orderResp.OrderID})
 						if mailErr != nil {
 							ok = false
 							mailDetail = fmt.Sprintf(" [mailpit check failed: %v]", mailErr)
 						} else {
-							mailDetail = fmt.Sprintf(" [mailpit verified %d trade confirmation email(s)]", len(msgs))
+							mailDetail = fmt.Sprintf(" [mailpit verified new trade confirmation %q]", msg.Subject)
 						}
 					}
 					return &ActionResult{
@@ -2327,6 +2339,12 @@ func (r *Registry) createRickPersona() *Persona {
 						"department":    "Workforce Operations",
 						"status":        "onboarding",
 					}
+					// Snapshot existing mail before the webhook so the receipt
+					// assertion only accepts mail created by this onboarding.
+					var knownMail map[string]struct{}
+					if client.MailpitURL() != "" {
+						knownMail, _ = client.MailpitMessageIDs(ctx, "to:rick.newhire@oci.local")
+					}
 					resp, bytes, err := client.Do(ctx, "POST", endpoint, payload)
 					if err != nil {
 						return nil, err
@@ -2334,12 +2352,15 @@ func (r *Registry) createRickPersona() *Persona {
 					ok := resp.StatusCode == http.StatusOK
 					mailDetail := ""
 					if ok && client.MailpitURL() != "" {
-						msgs, mailErr := client.WaitForMailpitMessage(ctx, "to:rick.newhire@oci.local", 6*time.Second)
+						// Correlate with the expected onboarding subject and
+						// the new hire's identity in the body.
+						msg, mailErr := client.WaitForNewMailpitMessage(ctx, "to:rick.newhire@oci.local", knownMail, 6*time.Second,
+							[]string{"Onboarding Checklist Ready"}, []string{"Rick", "Junior Operations Associate"})
 						if mailErr != nil {
 							ok = false
 							mailDetail = fmt.Sprintf(" [mailpit check failed: %v]", mailErr)
 						} else {
-							mailDetail = fmt.Sprintf(" [mailpit verified %d onboarding email(s)]", len(msgs))
+							mailDetail = fmt.Sprintf(" [mailpit verified new onboarding email %q]", msg.Subject)
 						}
 					}
 					return &ActionResult{

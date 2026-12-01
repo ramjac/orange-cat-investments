@@ -19,7 +19,7 @@ data:
     repo1-retention-full=2
     repo1-retention-diff=7
     repo1-cipher-type=aes-256-cbc
-    repo1-cipher-pass=oci-core-pgbackrest-aes256-cipher-key
+    repo1-cipher-pass=__PGBACKREST_CIPHER_PASS__
     compress-type=zst
     process-max=2
     start-fast=y
@@ -42,6 +42,18 @@ spec:
     requests:
       storage: 10Gi
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-core-wal-pvc
+  namespace: oci-core
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -50,7 +62,7 @@ metadata:
   labels:
     app: postgres-core
 spec:
-  serviceName: postgres-core-backend
+  serviceName: postgres-core-service
   replicas: 1
   selector:
     matchLabels:
@@ -171,17 +183,36 @@ spec:
             - /bin/sh
             - -ec
             - |
-              mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest-metrics
+              mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest-metrics /tmp/pgbackrest
               printf "pgbackrest_wal_archive_status 1\n" > /tmp/pgbackrest-metrics/metrics.prom
+              # Render pgbackrest.conf from the template using the managed
+              # cipher passphrase so the encryption key never appears in a
+              # committed ConfigMap.
+              sed -e "s|__PGBACKREST_CIPHER_PASS__|${PGBACKREST_REPO1_CIPHER_PASS}|" \
+                  /etc/pgbackrest/pgbackrest.conf > /tmp/pgbackrest/pgbackrest.conf
+              export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest/pgbackrest.conf
               (
                 while true; do
                   BODY=$(cat /tmp/pgbackrest-metrics/metrics.prom 2>/dev/null || printf "pgbackrest_wal_archive_status 1\n")
                   printf "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" "${#BODY}" "${BODY}" | nc -l -p 9854 >/dev/null 2>&1 || sleep 1
                 done
               ) &
-              export PGBACKREST_REPO1_S3_KEY="${BLOBSTORE_ACCESS_KEY:-GK0123456789abcdef01234567}"
-              export PGBACKREST_REPO1_S3_KEY_SECRET="${BLOBSTORE_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
-              pgbackrest --stanza=oci stanza-create || true
+              # Retry stanza creation until both PostgreSQL and the S3 bucket
+              # bootstrap have settled; a single failed attempt previously
+              # left every later backup and archive without a stanza.
+              stanza_ok=""
+              for i in $(seq 1 30); do
+                if pgbackrest --stanza=oci stanza-create; then
+                  stanza_ok=1
+                  break
+                fi
+                echo "stanza-create failed (attempt ${i}/30); retrying in 10s" >&2
+                sleep 10
+              done
+              if [ -z "${stanza_ok}" ]; then
+                echo "stanza-create failed after 30 attempts; aborting" >&2
+                exit 1
+              fi
               (
                 while true; do
                   ok=1
@@ -220,6 +251,11 @@ spec:
                 secretKeyRef:
                   name: oci-core-secrets
                   key: POSTGRES_PASSWORD
+            - name: PGBACKREST_REPO1_CIPHER_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: PGBACKREST_REPO1_CIPHER_PASS
             - name: PGBACKREST_REPO1_S3_KEY
               valueFrom:
                 secretKeyRef:
@@ -272,7 +308,8 @@ spec:
           configMap:
             name: postgres-core-init-script
         - name: wal-archive
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: postgres-core-wal-pvc
         - name: pg-run
           emptyDir: {}
         - name: pgbackrest-config

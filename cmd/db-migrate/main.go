@@ -39,23 +39,58 @@ type migration struct {
 	Statements []string
 }
 
+// migrationAdvisoryLockKey is a fixed key for the transaction-scoped
+// PostgreSQL advisory lock that serializes the entire migration sequence
+// (version table initialization, version lookup, and application of all
+// pending migrations) across overlapping deployments.
+const migrationAdvisoryLockKey = int64(7011011)
+
 type sqlDB interface {
+	// BeginLockedTx begins a transaction that holds migrationAdvisoryLockKey
+	// for its entire duration. The whole version check / apply sequence must
+	// run inside that transaction so the lock is held even under PgBouncer's
+	// transaction pooling and is released atomically at commit.
+	BeginLockedTx(ctx context.Context) (migrationTx, error)
+}
+
+type migrationTx interface {
 	Exec(ctx context.Context, sql string, arguments ...any) error
 	QueryApplied(ctx context.Context) (map[int64]bool, error)
 	ApplyMigration(ctx context.Context, version int64, statements []string) error
+	Commit(ctx context.Context) error
+	Rollback(ctx context.Context) error
 }
 
 type pgxStore struct {
 	pool *pgxpool.Pool
 }
 
-func (s *pgxStore) Exec(ctx context.Context, sql string, arguments ...any) error {
-	_, err := s.pool.Exec(ctx, sql, arguments...)
+func (s *pgxStore) BeginLockedTx(ctx context.Context) (migrationTx, error) {
+	// pool.BeginTx pins a single physical connection for the lifetime of the
+	// transaction, so the advisory lock stays valid for every statement even
+	// when PgBouncer pools individual connections.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("begin migration transaction: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationAdvisoryLockKey); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	return &pgxMigrationTx{tx: tx}, nil
+}
+
+type pgxMigrationTx struct {
+	tx pgx.Tx
+}
+
+func (t *pgxMigrationTx) Exec(ctx context.Context, sql string, arguments ...any) error {
+	_, err := t.tx.Exec(ctx, sql, arguments...)
 	return err
 }
 
-func (s *pgxStore) QueryApplied(ctx context.Context) (map[int64]bool, error) {
-	rows, err := s.pool.Query(ctx, `SELECT version_id, is_applied FROM public.goose_db_version ORDER BY version_id`)
+func (t *pgxMigrationTx) QueryApplied(ctx context.Context) (map[int64]bool, error) {
+	rows, err := t.tx.Query(ctx, `SELECT version_id, is_applied FROM public.goose_db_version ORDER BY version_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -73,22 +108,14 @@ func (s *pgxStore) QueryApplied(ctx context.Context) (map[int64]bool, error) {
 	return applied, rows.Err()
 }
 
-func (s *pgxStore) ApplyMigration(ctx context.Context, version int64, statements []string) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("begin migration tx %d: %w", version, err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
+func (t *pgxMigrationTx) ApplyMigration(ctx context.Context, version int64, statements []string) error {
 	for i, stmt := range statements {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
+		if _, err := t.tx.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("execute migration %d statement %d: %w", version, i+1, err)
 		}
 	}
 
-	if _, err := tx.Exec(
+	if _, err := t.tx.Exec(
 		ctx,
 		`INSERT INTO public.goose_db_version (version_id, is_applied, tstamp)
 		 VALUES ($1, TRUE, NOW())
@@ -97,8 +124,15 @@ func (s *pgxStore) ApplyMigration(ctx context.Context, version int64, statements
 	); err != nil {
 		return fmt.Errorf("record goose_db_version %d: %w", version, err)
 	}
+	return nil
+}
 
-	return tx.Commit(ctx)
+func (t *pgxMigrationTx) Commit(ctx context.Context) error {
+	return t.tx.Commit(ctx)
+}
+
+func (t *pgxMigrationTx) Rollback(ctx context.Context) error {
+	return t.tx.Rollback(ctx)
 }
 
 func main() {
@@ -178,10 +212,22 @@ func run(ctx context.Context, db sqlDB, migrationsFS fs.FS) error {
 	if err != nil {
 		return err
 	}
-	if err := db.Exec(ctx, versionTableDDL); err != nil {
+
+	// Serialize initialization, version lookup, and every apply under the
+	// advisory lock so overlapping deployments can never both execute the
+	// same unapplied migration.
+	tx, err := db.BeginLockedTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if err := tx.Exec(ctx, versionTableDDL); err != nil {
 		return fmt.Errorf("ensure goose_db_version table: %w", err)
 	}
-	applied, err := db.QueryApplied(ctx)
+	applied, err := tx.QueryApplied(ctx)
 	if err != nil {
 		return fmt.Errorf("query applied migrations: %w", err)
 	}
@@ -195,10 +241,14 @@ func run(ctx context.Context, db sqlDB, migrationsFS fs.FS) error {
 			slog.Warn("skipping migration with zero Up statements", "version", m.Version, "file", m.Filename)
 			continue
 		}
-		if err := db.ApplyMigration(ctx, m.Version, m.Statements); err != nil {
+		if err := tx.ApplyMigration(ctx, m.Version, m.Statements); err != nil {
 			return fmt.Errorf("apply %s (version %d): %w", m.Filename, m.Version, err)
 		}
 		slog.Info("applied migration", "version", m.Version, "file", m.Filename, "statements", len(m.Statements))
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migrations: %w", err)
 	}
 	return nil
 }
@@ -243,19 +293,50 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 		return parsed[i].Filename < parsed[j].Filename
 	})
 
-	// Assign monotonic unique version IDs even when legacy files share a numeric prefix
-	// (for example 002-firmware-cosign-signature.sql and 002-monitoring-role.sql).
-	var prevVersion int64
+	// Assign stable version IDs. The five legacy migrations keep the exact
+	// version IDs the current release already recorded in goose_db_version,
+	// even though two of them share the numeric prefix 002. Recomputing IDs
+	// from directory ordering would renumber existing migrations when a new
+	// file is added, making installed databases skip or replay the wrong
+	// SQL. New migrations take their numeric prefix directly.
 	for i := range parsed {
-		v := parsed[i].RawPrefix
-		if v <= prevVersion {
-			v = prevVersion + 1
+		if pinned, ok := legacyPinnedVersions[parsed[i].Filename]; ok {
+			parsed[i].Version = pinned
+			continue
 		}
-		parsed[i].Version = v
-		prevVersion = v
+		parsed[i].Version = parsed[i].RawPrefix
 	}
 
+	// Version IDs are the goose_db_version primary key; duplicates would
+	// silently suppress a migration, so fail the run instead.
+	seen := make(map[int64]string, len(parsed))
+	for _, m := range parsed {
+		if prev, dup := seen[m.Version]; dup {
+			return nil, fmt.Errorf("migration version %d is used by both %q and %q; choose a unique numeric version prefix", m.Version, prev, m.Filename)
+		}
+		seen[m.Version] = m.Filename
+	}
+
+	// Apply migrations in version order regardless of filename ordering.
+	sort.SliceStable(parsed, func(i, j int) bool {
+		if parsed[i].Version != parsed[j].Version {
+			return parsed[i].Version < parsed[j].Version
+		}
+		return parsed[i].Filename < parsed[j].Filename
+	})
+
 	return parsed, nil
+}
+
+// legacyPinnedVersions pins the five pre-existing migrations to the exact
+// version IDs the current release recorded in public.goose_db_version. These
+// assignments must stay stable as new files are added; do not renumber them.
+var legacyPinnedVersions = map[string]int64{
+	"001-portfolio-snapshot-daily-nav.sql": 1,
+	"002-firmware-cosign-signature.sql":    2,
+	"002-monitoring-role.sql":              3,
+	"003-transactional-outbox.sql":         4,
+	"004-tamper-evident-audit-log.sql":     5,
 }
 
 func parseVersionPrefix(filename string) (int64, bool) {

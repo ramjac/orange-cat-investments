@@ -11,6 +11,7 @@ import (
 	"github.com/ThreeDotsLabs/watermill/message"
 	"github.com/orange-cat-investments/oci/internal/repository/workforce"
 	wfService "github.com/orange-cat-investments/oci/internal/service/workforce"
+	envelope "github.com/orange-cat-investments/oci/pkg/envelope"
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
 	"github.com/orange-cat-investments/oci/pkg/telemetry"
 )
@@ -194,7 +195,7 @@ func (s *OnboardingSaga) Execute(ctx context.Context, req OnboardingRequest) (*O
 		Message:        "Employee onboarding saga completed successfully",
 	}
 
-	s.publishOnboardingEvent(created.EmployeeID, result)
+	s.publishOnboardingEvent(req, result)
 
 	telemetry.RecordOnboardingAttempt(ctx, true)
 	return result, nil
@@ -311,16 +312,28 @@ func (s *OnboardingSaga) getChecklistTasks(ctx context.Context, req OnboardingRe
 	return taskNames
 }
 
-func (s *OnboardingSaga) publishOnboardingEvent(employeeID string, result *OnboardingResult) {
+func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *OnboardingResult) {
 	if s.publisher == nil {
 		return
 	}
-	event := EventEnvelope[OnboardingResult]{
+	// Publish the topic's producer contract (EmployeeOnboardedPayload) so
+	// downstream notification handlers can resolve a verified recipient.
+	// OnboardingResult is a domain aggregate with no contact fields, and
+	// emitting it caused consumers to silently skip the notification.
+	event := EventEnvelope[envelope.EmployeeOnboardedPayload]{
 		EventID:       fmt.Sprintf("evt-onboard-%d", time.Now().UnixNano()),
 		EventType:     "events.workforce.employee_onboarded.v1",
 		OccurredAt:    time.Now().UTC(),
-		CorrelationID: fmt.Sprintf("corr-%s", employeeID),
-		Payload:       *result,
+		CorrelationID: fmt.Sprintf("corr-%s", result.EmployeeID),
+		Payload: envelope.EmployeeOnboardedPayload{
+			EmployeeID:   result.EmployeeID,
+			EmployeeType: req.EmployeeType,
+			FirstName:    req.FirstName,
+			LastName:     req.LastName,
+			Email:        req.Email,
+			RoleTitle:    req.RoleTitle,
+			Department:   req.Department,
+		},
 	}
 	data, _ := json.Marshal(event)
 	msg := message.NewMessage(event.EventID, data)
