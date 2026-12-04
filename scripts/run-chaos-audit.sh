@@ -30,13 +30,15 @@ if ! command -v kubectl >/dev/null 2>&1 && [[ -x "/home/ramjac/.local/bin/kubect
 fi
 
 INGRESS_IP="${OCI_INGRESS_IP:-192.168.1.246}"
+GATEWAY_SCHEME="${OCI_GATEWAY_SCHEME:-https}"
+GATEWAY_PORT="${OCI_GATEWAY_PORT:-31994}"
 GROUP="all"
 ONLY_ID=""
 ALLOW_INTERNAL_SCALE=false
 DRY_RUN=false
-DEV_DWELL=75
-INTERNAL_DWELL=100
-MOCK_DWELL=75
+DEV_DWELL=50
+INTERNAL_DWELL=75
+MOCK_DWELL=50
 OUT_DIR="/tmp/oci-chaos-audit-$(date -u +%Y%m%dT%H%M%SZ)"
 TOKENS_FILE="${TOKENS_FILE:-${REPO_ROOT}/forgejo-sim-tokens.json}"
 SIM_BIN="/tmp/oci-chaos-simulator"
@@ -46,12 +48,14 @@ usage() {
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --group GROUP            Scenario group: all | dev | internal | mocks (default: all)
-  --only ID                Run only a single scenario ID (e.g. A7, B1, C5)
+  --group GROUP            Scenario group: all | dev | internal | mocks | security (default: all)
+  --only ID                Run only a single scenario ID (e.g. A7, B1, C5, D1)
   --allow-internal-scale   Required to scale oci-internal COTS workloads to 0
-  --alert-dwell SEC        Override alert dwell seconds for dev & mocks (default: 75)
-  --internal-dwell SEC     Override alert dwell seconds for oci-internal (default: 100)
+  --alert-dwell SEC        Override alert dwell seconds for dev & mocks (default: 50)
+  --internal-dwell SEC     Override alert dwell seconds for oci-internal (default: 75)
   --ingress-ip IP          Cluster ingress IP (default: 192.168.1.246)
+  --gateway-scheme SCHEME  Gateway URL scheme: http | https (default: https)
+  --gateway-port PORT      Gateway listening port / NodePort (default: 31994)
   --out-dir DIR            Directory for raw evidence JSON/logs/summary
   --dry-run                Validate target guards and print scenarios without mutating cluster
   -h, --help               Show this help
@@ -66,6 +70,8 @@ while [[ $# -gt 0 ]]; do
         --alert-dwell) DEV_DWELL="$2"; MOCK_DWELL="$2"; shift 2 ;;
         --internal-dwell) INTERNAL_DWELL="$2"; shift 2 ;;
         --ingress-ip) INGRESS_IP="$2"; shift 2 ;;
+        --gateway-scheme) GATEWAY_SCHEME="$2"; shift 2 ;;
+        --gateway-port) GATEWAY_PORT="$2"; shift 2 ;;
         --out-dir) OUT_DIR="$2"; shift 2 ;;
         --dry-run) DRY_RUN=true; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -74,8 +80,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${GROUP}" in
-    all|dev|internal|mocks) ;;
-    *) echo "ERROR: Invalid --group '${GROUP}' (expected all|dev|internal|mocks)" >&2; exit 1 ;;
+    all|dev|internal|mocks|security) ;;
+    *) echo "ERROR: Invalid --group '${GROUP}' (expected all|dev|internal|mocks|security)" >&2; exit 1 ;;
 esac
 
 # Active restoration state (tracked for trap cleanup)
@@ -83,6 +89,7 @@ ACTIVE_SCALE_NS=""
 ACTIVE_SCALE_REF=""
 ACTIVE_SCALE_ORIG=1
 ACTIVE_MOCK_FAULTS=false
+ACTIVE_NETPOL_BACKUP=""
 PF_PIDS=()
 
 PROM_PORT=$(( 31000 + RANDOM % 1000 ))
@@ -124,22 +131,27 @@ reset_dev_mock_faults() {
     broker_key="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'CK_OCI_TEST_KEY_01')"
     broker_sec="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'SK_OCI_TEST_SECRET_01')"
 
-    curl -sf --max-time 10 -X DELETE \
-        --resolve "bank-api-dev.sim.oci.local:80:${INGRESS_IP}" \
+    curl -skf --max-time 10 -X DELETE \
+        --resolve "bank-api-dev.sim.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" \
         -H "PLAID-CLIENT-ID: ${bank_cid}" \
         -H "PLAID-SECRET: ${bank_sec}" \
-        "http://bank-api-dev.sim.oci.local/sim/faults" >/dev/null 2>&1 || true
-    curl -sf --max-time 10 -X DELETE \
-        --resolve "broker-api-dev.sim.oci.local:80:${INGRESS_IP}" \
+        "${GATEWAY_SCHEME}://bank-api-dev.sim.oci.local:${GATEWAY_PORT}/sim/faults" >/dev/null 2>&1 || true
+    curl -skf --max-time 10 -X DELETE \
+        --resolve "broker-api-dev.sim.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" \
         -H "APCA-API-KEY-ID: ${broker_key}" \
         -H "APCA-API-SECRET-KEY: ${broker_sec}" \
-        "http://broker-api-dev.sim.oci.local/sim/faults" >/dev/null 2>&1 || true
+        "${GATEWAY_SCHEME}://broker-api-dev.sim.oci.local:${GATEWAY_PORT}/sim/faults" >/dev/null 2>&1 || true
     ACTIVE_MOCK_FAULTS=false
 }
 
 cleanup() {
     local exit_code=$?
     set +e
+    if [[ -n "${ACTIVE_NETPOL_BACKUP}" && -f "${ACTIVE_NETPOL_BACKUP}" ]]; then
+        echo "[cleanup] Restoring backed-up NetworkPolicy from ${ACTIVE_NETPOL_BACKUP}..."
+        kubectl apply -f "${ACTIVE_NETPOL_BACKUP}" >/dev/null 2>&1 || true
+        ACTIVE_NETPOL_BACKUP=""
+    fi
     if [[ -n "${ACTIVE_SCALE_NS}" && -n "${ACTIVE_SCALE_REF}" ]]; then
         echo "[cleanup] Restoring ${ACTIVE_SCALE_REF} in ${ACTIVE_SCALE_NS} to replicas=${ACTIVE_SCALE_ORIG}..."
         kubectl scale "${ACTIVE_SCALE_REF}" -n "${ACTIVE_SCALE_NS}" --replicas="${ACTIVE_SCALE_ORIG}" >/dev/null 2>&1 || true
@@ -161,13 +173,13 @@ trap cleanup EXIT INT TERM
 # ID|GROUP|NS|REF|APP_LABEL|MODE|FAULT_TARGET|FAULT_PAYLOAD|CALLERS_CSV|EXTRA_PROBE|DWELL
 # MODE: scale | mock_fault | fault_suite
 SCENARIOS=(
-    # Group A: oci-dev (18 workloads)
-    "A1|dev|oci-dev|deployment/oci-customer-portal-dev|oci-customer-portal-dev|scale|||ingress:nginx-ingress-microk8s-controller|http://dev.customer.oci.local/|${DEV_DWELL}"
-    "A2|dev|oci-dev|deployment/oci-employee-portal-dev|oci-employee-portal-dev|scale|||ingress:nginx-ingress-microk8s-controller|http://dev.employee.oci.local/|${DEV_DWELL}"
-    "A3|dev|oci-dev|deployment/oci-marketing|oci-marketing|scale|||ingress:nginx-ingress-microk8s-controller|http://dev.oci.local/|${DEV_DWELL}"
-    "A4|dev|oci-dev|deployment/oci-customer-bff-dev|oci-customer-bff-dev|scale|||ingress:nginx-ingress-microk8s-controller||${DEV_DWELL}"
-    "A5|dev|oci-dev|deployment/oci-employee-bff-dev|oci-employee-bff-dev|scale|||ingress:nginx-ingress-microk8s-controller||${DEV_DWELL}"
-    "A6|dev|oci-dev|deployment/oci-pebble-proxy-dev|oci-pebble-proxy-dev|scale|||oci-dev:oci-worker-dev,ingress:nginx-ingress-microk8s-controller|http://dev.pebble-proxy.oci.local/healthz|${DEV_DWELL}"
+    # Group A: oci-dev (20 workloads)
+    "A1|dev|oci-dev|deployment/oci-customer-portal-dev|oci-customer-portal-dev|scale|||envoy-gateway-system:envoy|${GATEWAY_SCHEME}://dev.customer.oci.local:${GATEWAY_PORT}/|${DEV_DWELL}"
+    "A2|dev|oci-dev|deployment/oci-employee-portal-dev|oci-employee-portal-dev|scale|||envoy-gateway-system:envoy|${GATEWAY_SCHEME}://dev.employee.oci.local:${GATEWAY_PORT}/|${DEV_DWELL}"
+    "A3|dev|oci-dev|deployment/oci-marketing|oci-marketing|scale|||envoy-gateway-system:envoy|${GATEWAY_SCHEME}://dev.oci.local:${GATEWAY_PORT}/|${DEV_DWELL}"
+    "A4|dev|oci-dev|deployment/oci-customer-bff-dev|oci-customer-bff-dev|scale|||envoy-gateway-system:envoy||${DEV_DWELL}"
+    "A5|dev|oci-dev|deployment/oci-employee-bff-dev|oci-employee-bff-dev|scale|||envoy-gateway-system:envoy||${DEV_DWELL}"
+    "A6|dev|oci-dev|deployment/oci-pebble-proxy-dev|oci-pebble-proxy-dev|scale|||oci-dev:oci-worker-dev,envoy-gateway-system:envoy|${GATEWAY_SCHEME}://dev.pebble-proxy.oci.local:${GATEWAY_PORT}/healthz|${DEV_DWELL}"
     "A7|dev|oci-dev|deployment/customer-bll|customer-bll|scale|||oci-dev:oci-customer-bff-dev,oci-dev:oci-worker-dev||${DEV_DWELL}"
     "A8|dev|oci-dev|deployment/internal-bll|internal-bll|scale|||oci-dev:oci-employee-bff-dev,oci-dev:oci-worker-dev||${DEV_DWELL}"
     "A9|dev|oci-dev|deployment/workforce-api|workforce-api|scale|||oci-dev:internal-bll,oci-dev:customer-bll,oci-dev:oci-employee-bff-dev,oci-dev:oci-customer-bff-dev||${DEV_DWELL}"
@@ -175,21 +187,24 @@ SCENARIOS=(
     "A11|dev|oci-dev|deployment/core-invest-api|core-invest-api|scale|||oci-dev:customer-bll,oci-dev:internal-bll,oci-dev:oci-customer-bff-dev,oci-dev:oci-worker-dev||${DEV_DWELL}"
     "A12|dev|oci-dev|deployment/ops-api|ops-api|scale|||oci-dev:internal-bll,oci-dev:customer-bll,oci-dev:oci-employee-bff-dev,oci-dev:oci-customer-bff-dev||${DEV_DWELL}"
     "A13|dev|oci-dev|deployment/oci-worker-dev|oci-worker-dev|scale|||oci-dev:customer-bll,oci-dev:internal-bll,oci-dev:rabbitmq|rmq_queues|${DEV_DWELL}"
-    "A14|dev|oci-dev|statefulset/postgres-dev|postgres-dev|scale|||oci-dev:workforce-api,oci-dev:facilities-api,oci-dev:core-invest-api,oci-dev:ops-api,oci-dev:customer-bll,oci-dev:internal-bll||${DEV_DWELL}"
+    "A14|dev|oci-dev|statefulset/postgres-dev|postgres-dev|scale|||oci-dev:workforce-api,oci-dev:facilities-api,oci-dev:core-invest-api,oci-dev:ops-api,oci-dev:pgbouncer||${DEV_DWELL}"
     "A15|dev|oci-dev|deployment/valkey|valkey|scale|||oci-dev:oci-customer-bff-dev,oci-dev:oci-employee-bff-dev,oci-dev:customer-bll,oci-dev:internal-bll||${DEV_DWELL}"
     "A16|dev|oci-dev|deployment/rabbitmq|rabbitmq|scale|||oci-dev:oci-worker-dev,oci-dev:customer-bll,oci-dev:internal-bll||${DEV_DWELL}"
     "A17|dev|oci-dev|deployment/meilisearch|meilisearch|scale|||oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||${DEV_DWELL}"
-    "A18|dev|oci-dev|deployment/zitadel|zitadel|scale|||oci-dev:oci-customer-bff-dev|http://dev.auth.oci.local/debug/healthz|${DEV_DWELL}"
+    "A18|dev|oci-dev|deployment/zitadel|zitadel|scale|||oci-dev:oci-customer-bff-dev|${GATEWAY_SCHEME}://dev.auth.oci.local:${GATEWAY_PORT}/debug/healthz|${DEV_DWELL}"
+    "A19|dev|oci-dev|deployment/pgbouncer|pgbouncer|scale|||oci-dev:workforce-api,oci-dev:facilities-api,oci-dev:core-invest-api,oci-dev:ops-api||${DEV_DWELL}"
+    "A20|dev|oci-dev|statefulset/garage|garage|scale|||oci-dev:postgres-dev,oci-dev:customer-bll,oci-dev:internal-bll|${GATEWAY_SCHEME}://dev.s3.oci.local:${GATEWAY_PORT}/|${DEV_DWELL}"
 
-    # Group B: oci-internal COTS & DB (6 workloads — excludes forgejo-runner)
+    # Group B: oci-internal COTS, Mailpit & DB (7 workloads — excludes forgejo-runner)
     "B1|internal|oci-internal|deployment/forgejo|forgejo|scale|||oci-dev:oci-employee-bff-dev,oci-dev:internal-bll||${INTERNAL_DWELL}"
     "B2|internal|oci-internal|deployment/nextcloud|nextcloud|scale|||oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||${INTERNAL_DWELL}"
     "B3|internal|oci-internal|deployment/snipe-it|snipe-it|scale|||oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||${INTERNAL_DWELL}"
     "B4|internal|oci-internal|deployment/erpnext-frappe|erpnext-frappe|scale|||oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||${INTERNAL_DWELL}"
     "B5|internal|oci-internal|deployment/frappe-hr|frappe-hr|scale|||oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||${INTERNAL_DWELL}"
-    "B6|internal|oci-internal|statefulset/postgres-internal|postgres-internal|scale|||oci-internal:forgejo,oci-internal:nextcloud,oci-internal:snipe-it,oci-internal:erpnext-frappe,oci-dev:oci-employee-bff-dev,oci-dev:internal-bll||${INTERNAL_DWELL}"
+    "B6|internal|oci-internal|statefulset/postgres-internal|postgres-internal|scale|||oci-internal:forgejo,oci-internal:nextcloud,oci-internal:snipe-it,oci-internal:pgbouncer,oci-dev:oci-employee-bff-dev||${INTERNAL_DWELL}"
+    "B7|internal|oci-internal|deployment/mailpit|mailpit|scale|||oci-dev:oci-worker-dev,envoy-gateway-system:envoy|${GATEWAY_SCHEME}://dev.mail.oci.local:${GATEWAY_PORT}/api/v1/messages|${INTERNAL_DWELL}"
 
-    # Group C: external-sim -dev mock faults (9 scenarios + built-in -fault-scenarios gate)
+    # Group C: external-sim -dev mock faults (10 scenarios)
     "C1|mocks|external-sim|deployment/mock-bank-dev|mock-bank-dev|mock_fault|bank|{\"outage\":true}|oci-dev:customer-bll,oci-dev:oci-customer-bff-dev,oci-dev:oci-worker-dev,external-sim:mock-bank-dev|rmq_queues|${MOCK_DWELL}"
     "C2|mocks|external-sim|deployment/mock-bank-dev|mock-bank-dev|mock_fault|bank|{\"latency_ms\":6500}|oci-dev:customer-bll,oci-dev:oci-customer-bff-dev,oci-dev:oci-worker-dev,external-sim:mock-bank-dev|rmq_queues|${MOCK_DWELL}"
     "C3|mocks|external-sim|deployment/mock-bank-dev|mock-bank-dev|mock_fault|bank|{\"reject_transfers\":true}|oci-dev:customer-bll,oci-dev:oci-customer-bff-dev,oci-dev:oci-worker-dev,external-sim:mock-bank-dev|rmq_queues|${MOCK_DWELL}"
@@ -200,6 +215,10 @@ SCENARIOS=(
     "C8|mocks|external-sim|deployment/mock-broker-dev|mock-broker-dev|mock_fault|broker|{\"halted_symbols\":[\"NVDA\",\"AAPL\",\"MSFT\",\"TSLA\",\"AMZN\"]}|oci-dev:customer-bll,oci-dev:oci-customer-bff-dev,external-sim:mock-broker-dev||${MOCK_DWELL}"
     "C9|mocks|external-sim|deployment/mock-broker-dev|mock-broker-dev|scale|||oci-dev:customer-bll,oci-dev:oci-customer-bff-dev||${MOCK_DWELL}"
     "C10|mocks|external-sim|deployment/mock-broker-dev|mock-broker-dev|fault_suite|||oci-dev:customer-bll,oci-dev:oci-customer-bff-dev||15"
+
+    # Group D: Zero-Trust Networking & SPIFFE/dbpool Resilience (2 scenarios)
+    "D1|security|oci-dev|networkpolicy/domain-apis-network-policy|domain-apis-network-policy|netpol_partition|||oci-dev:customer-bll,oci-dev:internal-bll,oci-dev:oci-customer-bff-dev,oci-dev:oci-employee-bff-dev||${DEV_DWELL}"
+    "D2|security|oci-dev|pod-kill/spiffe-dbpool|spiffe-dbpool|pod_kill|||oci-dev:pgbouncer,oci-dev:workforce-api,oci-dev:internal-bll,oci-dev:oci-employee-bff-dev||30"
 )
 
 should_run() {
@@ -287,7 +306,7 @@ fetch_prom_targets() {
 }
 
 fetch_gatus_statuses() {
-    curl -sf --max-time 8 --resolve "status.oci.local:80:${INGRESS_IP}" "http://status.oci.local/api/v1/endpoints/statuses" 2>/dev/null || echo '[]'
+    curl -skf --max-time 8 --resolve "status.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" "${GATEWAY_SCHEME}://status.oci.local:${GATEWAY_PORT}/api/v1/endpoints/statuses" 2>/dev/null || echo '[]'
 }
 
 fetch_loki_count() {
@@ -324,14 +343,16 @@ run_simulator_once() {
     if [[ -f "${TOKENS_FILE}" ]]; then
         extra_flags+=("-tokens-file" "${TOKENS_FILE}")
     fi
-    OCI_INGRESS_IP="${INGRESS_IP}" "${SIM_BIN}" \
+    OCI_INGRESS_IP="${INGRESS_IP}" \
+    MAILPIT_URL="${GATEWAY_SCHEME}://dev.mail.oci.local:${GATEWAY_PORT}" \
+    "${SIM_BIN}" \
         -mode step \
         -iterations 1 \
-        -bff-url "http://dev.api.oci.local" \
-        -cust-bff-url "http://dev.api.oci.local" \
-        -forgejo-url "http://forgejo.oci.local" \
-        -broker-url "http://broker-api-dev.sim.oci.local" \
-        -bank-url "http://bank-api-dev.sim.oci.local" \
+        -bff-url "${GATEWAY_SCHEME}://dev.api.oci.local:${GATEWAY_PORT}" \
+        -cust-bff-url "${GATEWAY_SCHEME}://dev.api.oci.local:${GATEWAY_PORT}" \
+        -forgejo-url "${GATEWAY_SCHEME}://forgejo.oci.local:${GATEWAY_PORT}" \
+        -broker-url "${GATEWAY_SCHEME}://broker-api-dev.sim.oci.local:${GATEWAY_PORT}" \
+        -bank-url "${GATEWAY_SCHEME}://bank-api-dev.sim.oci.local:${GATEWAY_PORT}" \
         "${extra_flags[@]}" \
         -delay 10 \
         -verbose=true > "${log_out}" 2>&1 || true
@@ -405,14 +426,26 @@ for entry in "${SCENARIOS[@]}"; do
             bank_sec="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'sec_oci_sim_test_8829')"
             local_auth_headers=(-H "PLAID-CLIENT-ID: ${bank_cid}" -H "PLAID-SECRET: ${bank_sec}")
         fi
-        echo "[${sid}] Injecting fault on http://${fault_host}/sim/faults: ${sfault_payload}"
-        http_code="$(curl -s -o "${sdir}/fault_inject_resp.txt" -w "%{http_code}" \
-            -X PUT --resolve "${fault_host}:80:${INGRESS_IP}" \
+        echo "[${sid}] Injecting fault on ${GATEWAY_SCHEME}://${fault_host}:${GATEWAY_PORT}/sim/faults: ${sfault_payload}"
+        http_code="$(curl -sk -o "${sdir}/fault_inject_resp.txt" -w "%{http_code}" \
+            -X PUT --resolve "${fault_host}:${GATEWAY_PORT}:${INGRESS_IP}" \
             -H "Content-Type: application/json" \
             "${local_auth_headers[@]}" \
             -d "${sfault_payload}" \
-            "http://${fault_host}/sim/faults")"
+            "${GATEWAY_SCHEME}://${fault_host}:${GATEWAY_PORT}/sim/faults")"
         echo "[${sid}] Fault inject HTTP status: ${http_code}"
+    elif [[ "${smode}" == "netpol_partition" ]]; then
+        ACTIVE_NETPOL_BACKUP="${sdir}/netpol_backup.yaml"
+        echo "[${sid}] Backing up ${sref} in ${sns} and blocking ingress..."
+        kubectl get "${sref}" -n "${sns}" -o yaml > "${ACTIVE_NETPOL_BACKUP}"
+        kubectl patch "${sref}" -n "${sns}" --type=merge -p '{"spec":{"ingress":[]}}' >/dev/null
+        sleep 3
+    elif [[ "${smode}" == "pod_kill" ]]; then
+        echo "[${sid}] Deleting 1 pod each of pgbouncer, workforce-api, internal-bll, oci-employee-bff-dev in oci-dev..."
+        for app_lbl in pgbouncer workforce-api internal-bll oci-employee-bff-dev; do
+            kubectl delete pod -n oci-dev -l "app=${app_lbl}" --wait=false >/dev/null 2>&1 || true
+        done
+        sleep 3
     fi
 
     # 2. Run simulator (or -fault-scenarios gate for C10)
@@ -420,15 +453,17 @@ for entry in "${SCENARIOS[@]}"; do
         echo "[${sid}] Running simulator -fault-scenarios gate..."
         extra_flags=()
         [[ -f "${TOKENS_FILE}" ]] && extra_flags+=("-tokens-file" "${TOKENS_FILE}")
-        OCI_INGRESS_IP="${INGRESS_IP}" "${SIM_BIN}" \
+        OCI_INGRESS_IP="${INGRESS_IP}" \
+        MAILPIT_URL="${GATEWAY_SCHEME}://dev.mail.oci.local:${GATEWAY_PORT}" \
+        "${SIM_BIN}" \
             -mode live \
             -persona cust-longterm-arthur \
             -fault-scenarios \
-            -bff-url "http://dev.api.oci.local" \
-            -cust-bff-url "http://dev.api.oci.local" \
-            -forgejo-url "http://forgejo.oci.local" \
-            -broker-url "http://broker-api-dev.sim.oci.local" \
-            -bank-url "http://bank-api-dev.sim.oci.local" \
+            -bff-url "${GATEWAY_SCHEME}://dev.api.oci.local:${GATEWAY_PORT}" \
+            -cust-bff-url "${GATEWAY_SCHEME}://dev.api.oci.local:${GATEWAY_PORT}" \
+            -forgejo-url "${GATEWAY_SCHEME}://forgejo.oci.local:${GATEWAY_PORT}" \
+            -broker-url "${GATEWAY_SCHEME}://broker-api-dev.sim.oci.local:${GATEWAY_PORT}" \
+            -bank-url "${GATEWAY_SCHEME}://bank-api-dev.sim.oci.local:${GATEWAY_PORT}" \
             "${extra_flags[@]}" \
             -delay 10 > "${sdir}/sim.log" 2>&1 || true
     else
@@ -436,11 +471,11 @@ for entry in "${SCENARIOS[@]}"; do
         run_simulator_once "${sdir}/sim.log"
     fi
 
-    # Extra HTTP probe if configured (SPA / marketing / pebble-proxy / zitadel)
+    # Extra HTTP/HTTPS probe if configured (SPA / marketing / pebble-proxy / zitadel / garage / mailpit)
     probe_result=""
-    if [[ "${sprobe}" == http://* ]]; then
+    if [[ "${sprobe}" == http://* || "${sprobe}" == https://* ]]; then
         probe_host="$(echo "${sprobe}" | sed -E 's|https?://([^/:]+).*|\1|')"
-        probe_code="$(curl -s --max-time 8 -o /dev/null -w "%{http_code}" --resolve "${probe_host}:80:${INGRESS_IP}" "${sprobe}" || echo "000")"
+        probe_code="$(curl -sk --max-time 8 -o /dev/null -w "%{http_code}" --resolve "${probe_host}:${GATEWAY_PORT}:${INGRESS_IP}" "${sprobe}" || echo "000")"
         probe_result="${sprobe} -> HTTP ${probe_code}"
         echo "[${sid}] Extra probe: ${probe_result}"
     fi
@@ -479,7 +514,10 @@ for entry in "${SCENARIOS[@]}"; do
         c_app="${caller#*:}"
         {
             echo "=== CALLER ${c_ns}/${c_app} (since ${T_START_ISO}) ==="
-            if [[ "${c_ns}" == "ingress" ]]; then
+            if [[ "${c_ns}" == "envoy-gateway-system" ]]; then
+                kubectl logs -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=oci-edge-gateway -c envoy --since-time="${T_START_ISO}" --tail=200 2>/dev/null \
+                    | grep -iE '"50[0-9]"|"40[0-9]"|upstream|reset|timeout|refused|UF|URX|UH' | tail -n 40 || true
+            elif [[ "${c_ns}" == "ingress" ]]; then
                 kubectl logs -n ingress -l name=nginx-ingress-microk8s --since-time="${T_START_ISO}" --tail=200 2>/dev/null \
                     | grep -iE "50[0-9]|40[0-9]|error|upstream|refused|timeout|dev\.|forgejo" | tail -n 40 || true
             else
@@ -504,6 +542,25 @@ for entry in "${SCENARIOS[@]}"; do
         fi
         # Give dependent connection pools 5s to stabilize after restore
         sleep 5
+    elif [[ "${smode}" == "netpol_partition" ]]; then
+        echo "[${sid}] Restoring ${sref} in ${sns} from backup..."
+        kubectl apply -f "${ACTIVE_NETPOL_BACKUP}" >/dev/null
+        ACTIVE_NETPOL_BACKUP=""
+        sleep 5
+        recovery_status="NETPOL_RESTORED"
+    elif [[ "${smode}" == "pod_kill" ]]; then
+        echo "[${sid}] Waiting for killed pods in oci-dev to become Ready..."
+        all_ok=true
+        for dep in pgbouncer workforce-api internal-bll oci-employee-bff-dev; do
+            if ! kubectl rollout status "deployment/${dep}" -n oci-dev --timeout=120s >/dev/null 2>&1; then
+                all_ok=false
+            fi
+        done
+        if [[ "${all_ok}" == true ]]; then
+            recovery_status="ALL_READY"
+        else
+            recovery_status="ROLLOUT_TIMEOUT"
+        fi
     elif [[ "${smode}" == "mock_fault" ]]; then
         echo "[${sid}] Resetting -dev mock faults..."
         reset_dev_mock_faults
@@ -514,8 +571,8 @@ for entry in "${SCENARIOS[@]}"; do
     fi
 
     # Post-restore quick recovery check (verify BFF healthz + lightweight action)
-    bff_emp_code="$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" --resolve "dev.employee-bff.oci.local:80:${INGRESS_IP}" "http://dev.employee-bff.oci.local/healthz" || echo "000")"
-    bff_cust_code="$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" --resolve "dev.customer-bff.oci.local:80:${INGRESS_IP}" "http://dev.customer-bff.oci.local/healthz" || echo "000")"
+    bff_emp_code="$(curl -sk --max-time 5 -o /dev/null -w "%{http_code}" --resolve "dev.employee-bff.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" "${GATEWAY_SCHEME}://dev.employee-bff.oci.local:${GATEWAY_PORT}/healthz" || echo "000")"
+    bff_cust_code="$(curl -sk --max-time 5 -o /dev/null -w "%{http_code}" --resolve "dev.customer-bff.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" "${GATEWAY_SCHEME}://dev.customer-bff.oci.local:${GATEWAY_PORT}/healthz" || echo "000")"
     echo "${recovery_status} (emp-bff=${bff_emp_code}, cust-bff=${bff_cust_code})" > "${sdir}/recovery.txt"
 
     # Parse per-scenario summary JSON via python3

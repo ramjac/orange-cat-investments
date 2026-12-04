@@ -41,12 +41,12 @@
 - [x] Commit Checkpoint 0 on `ops/test-node-disk-maintenance`
 
 ### Phase 1: External High-Concurrency Load Testing (Workstation -> `thinker` Envoy Gateway)
-- [ ] Record pre-load sysctls (`nf_conntrack_max`, `somaxconn`, port range) & baseline metrics
-- [ ] Run 1A: 16-worker / 180s Warm Baseline + HTTP vs. HTTPS TLS latency comparison
-- [ ] Run 1B: 32-worker / 300s Heavy Stress + telemetry sampling (CPU/RAM/conntrack/Envoy/PgBouncer/WAL/Prometheus)
-- [ ] Execute concurrent Coraza OWASP CRS WAF attack probe (SQLi/XSS/LFI/RCE/>1MiB) + verify CWE-532 & Prometheus counter
-- [ ] Audit OOMKills, restarts, 429 rate-limit / `X-Forwarded-For` behavior, PgBouncer prepared statements, OPA/audit-chain latency
-- [ ] Prune `oci-dev` DB rows and commit Checkpoint 1
+- [x] Record pre-load sysctls (`somaxconn=4096`, `ip_local_port_range=32768 60999`, `tcp_tw_reuse=2`, `/etc/sysctl.d/99-microk8s-loadtest.conf` absent) & baseline metrics
+- [x] Run 1A: 16-worker / 180s Warm Baseline (`6,320` actions, `88.86%` pass, P50 `149.2ms`) + HTTP (`57.3ms`) vs. HTTPS (`57.2ms`) TLS comparison
+- [x] Run 1B: 32-worker / 300s Heavy Stress (`13,430` actions, `85.00%` pass, P50 `278.3ms`) + telemetry sampling (0 WAL queue, 44% disk, 53G free)
+- [x] Execute concurrent Coraza OWASP CRS WAF attack probe (**25/25 blocked** `403`/`413`, 0 CWE-532 leaks, `oci_waf_blocked_requests_total` verified in Prometheus)
+- [x] Audit OOMKills (`nextcloud` 5x OOMKilled), restarts (`0` in `oci-dev`), CPU throttling (`postgres-dev` 23.2%), `ota_triggered.v1.dlq` (60 msgs), missing `pgbackrest_wal_archive_status` in Prometheus
+- [x] Prune `oci-dev` DB rows and commit Checkpoint 1
 
 ### Phase 2: Chaos & Observability Testing (`oci-dev`, `oci-internal`, `external-sim` `-dev`)
 - [ ] Step 2.1: Empirically verify additive `NetworkPolicy` bypass in `scripts/run-chaos-suite.sh`
@@ -79,3 +79,15 @@
   - Confirmed live Envoy `1.32.2` xDS NACK on `:443`: `error adding listener '0.0.0.0:10443': partial wildcards are not supported in "server_names"` caused by `hostname: "dev.*.oci.local"` on listener `https-dev`. Removed invalid mid-label wildcard -> all 6 Envoy HTTP (`:31719`) & HTTPS (`:31994`) probes returned `200 OK`.
 - **Baseline Simulator:** `79 / 79` actions succeeded (`0` failures) through Envoy Gateway HTTPS `:31994`.
 - **Host Sysctls (`thinker`):** `/etc/sysctl.d/99-microk8s-loadtest.conf` not present (`somaxconn=4096`, `ip_local_port_range=32768 60999`, `tcp_tw_reuse=2`).
+
+### Checkpoint 1 — Phase 1 External Load Testing (2026-12-04 11:32 EST)
+- **HTTP vs. HTTPS (1w, 30s):** HTTP P50 `57.3ms` vs. HTTPS P50 `57.2ms` (negligible TLS termination overhead on Envoy Gateway `1.32.2`).
+- **16w HTTPS (180s):** `80` runs, `6,320` actions, `5,616` succeeded (`88.86%`), `704` failed; P50 `149.2ms`, P95 `7,471ms`, P99 `9,806ms` (tail latency driven by Nextcloud WebDAV OOMs).
+- **32w HTTPS (300s):** `170` runs, `13,430` actions, `11,416` succeeded (`85.00%`), `2,014` failed; P50 `278.3ms`, P95 `9,522ms`, P99 `9,982ms`. Zero restarts in all 21 `oci-dev` pods; disk flat at `41G / 98G (44%, 53G free)`; `oci-dev` WAL queue stayed at `0` files throughout.
+- **Key Bottlenecks/Defects Found:**
+  1. `oci-internal/nextcloud` **OOMKilled 5 times** under concurrent WebDAV writes (`alice_publish_onboarding_doc`, `senior_dev_author_adr`, `elise_write_nextcloud_doc`, `frank_publish_security_doc`).
+  2. `oci-dev/postgres-dev` throttled at `0.232s/s` (`limits.cpu: 500m`), `pgbouncer` (`MAX_DB_CONNECTIONS=30`) evicted server connections amid `zitadel` `age=0s` connection churn.
+  3. `events.facilities.ota_triggered.v1.dlq` accumulated `60` dead-letter messages (`bob_publish_and_rollout_firmware` 151 failures under 32w).
+  4. `pgbackrest_wal_archive_status` returned **0 time series** in Prometheus (monitoring blind spot).
+  5. `envoy`, `shutdown-manager`, `alloy`, `tempo`, `kube-state-metrics` lack `resources.limits.memory` (`+Inf` utilization ratio).
+  6. **Coraza WAF:** `25/25` OWASP CRS attack payloads blocked (`403`/`413`) with `X-OCI-WAF-Rule` headers, zero CWE-532 log leaks, and `oci_waf_blocked_requests_total` verified in Prometheus (no WAF spike alert rule exists).
