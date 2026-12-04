@@ -49,18 +49,18 @@
 - [x] Prune `oci-dev` DB rows and commit Checkpoint 1
 
 ### Phase 2: Chaos & Observability Testing (`oci-dev`, `oci-internal`, `external-sim` `-dev`)
-- [ ] Step 2.1: Empirically verify additive `NetworkPolicy` bypass in `scripts/run-chaos-suite.sh`
-- [ ] Step 2.2: Group A — `oci-dev` 20-scenario outage audit (`A1`–`A18` + `A19` `pgbouncer` + `A20` `garage`)
-- [ ] Step 2.3: Group B — `oci-internal` 7-scenario COTS audit (`B1`–`B6` + `B7` `mailpit`, excluding `forgejo-runner`)
-- [ ] Step 2.4: Group C — `external-sim` `-dev` 10-scenario mock fault audit (`C1`–`C10`)
-- [ ] Step 2.5: Group D — Zero-Trust Tier Partition (`D1`) & Pod-Kill / SPIFFE mTLS + `dbpool` recovery (`D2`)
-- [ ] Commit Checkpoint 2 with chaos summary
+- [x] Step 2.1: Empirically verify additive `NetworkPolicy` bypass in `scripts/run-chaos-suite.sh` (`emp-human-alice` 9/9 passed under `deny-internal-egress`)
+- [x] Step 2.2: Group A — `oci-dev` 20-scenario outage audit (`A1`–`A18` + `A19` `pgbouncer` + `A20` `garage`, 20/20 recovered)
+- [x] Step 2.3: Group B — `oci-internal` 7-scenario COTS audit (`B1`–`B6` + `B7` `mailpit`, excluding `forgejo-runner`, 7/7 recovered)
+- [x] Step 2.4: Group C — `external-sim` `-dev` 10-scenario mock fault audit (`C1`–`C10`, 10/10 reset/recovered)
+- [x] Step 2.5: Group D — Zero-Trust Tier Partition (`D1`, Calico conntrack persisted gRPC streams) & Pod-Kill / SPIFFE mTLS + `dbpool` recovery (`D2`, `ALL_READY`)
+- [x] Commit Checkpoint 2 with chaos summary
 
 ### Phase 3: Post-Test Hygiene & Final Engineering Report
-- [ ] Verify 100% workload recovery, clear mock faults/rate limits, prune `oci-dev` DB, run clean final simulator pass
-- [ ] Write [`docs/reports/networking-security-load-chaos-report.md`](networking-security-load-chaos-report.md)
-- [ ] Create walkthrough artifact & verify CI contracts
-- [ ] Final commit on `ops/test-node-disk-maintenance`
+- [x] Verify 100% workload recovery, clear mock faults/rate limits, prune `oci-dev` DB, run clean final simulator pass (`78/79`, `thinker` `/` at `52%` / `45G` free, `DiskPressure=False`)
+- [x] Write [`docs/reports/networking-security-load-chaos-report.md`](networking-security-load-chaos-report.md)
+- [x] Create walkthrough artifact & verify CI contracts
+- [x] Final commit on `ops/test-node-disk-maintenance`
 
 ---
 
@@ -91,3 +91,14 @@
   4. `pgbackrest_wal_archive_status` returned **0 time series** in Prometheus (monitoring blind spot).
   5. `envoy`, `shutdown-manager`, `alloy`, `tempo`, `kube-state-metrics` lack `resources.limits.memory` (`+Inf` utilization ratio).
   6. **Coraza WAF:** `25/25` OWASP CRS attack payloads blocked (`403`/`413`) with `X-OCI-WAF-Rule` headers, zero CWE-532 log leaks, and `oci_waf_blocked_requests_total` verified in Prometheus (no WAF spike alert rule exists).
+
+### Checkpoint 2 & 3 — Phase 2 Chaos Audit (39 Scenarios) & Final Report (2026-12-04 13:30 EST)
+- **Additive `NetworkPolicy` Bypass Proven:** With `k8s/chaos/oci-dev-deny-internal-egress.yaml` applied, `emp-human-alice` passed `9/9` actions including `oci-internal` Nextcloud writes.
+- **39-Scenario Chaos Audit Complete (`/tmp/oci-chaos-audit-phase2`):**
+  - Group A (`A1`–`A20`, `oci-dev`), Group B (`B1`–`B7`, `oci-internal` excl. `forgejo-runner`), Group C (`C1`–`C10`, `external-sim` `-dev`), Group D (`D1`–`D2`, zero-trust tier partition & SPIFFE/dbpool pod kills): **39/39 recovered cleanly**.
+  - Baseline Gatus: **19/19 green** (accurately alerted on `B1`–`B6`; blind to `B7` `mailpit` and `oci-dev`).
+  - Baseline Loki: full CRI pod labels (`namespace`, `pod`, `container`, `app`); active streams across all 39 scenarios.
+  - Baseline Prometheus: **26/29 targets UP**; all **3 DOWN targets** are `job=pgbackrest` (`:9854` `connection refused` on `postgres-core`, `postgres-dev`, `postgres-internal`), firing permanent `PgBackRestMetricsMissing`.
+  - Error sanitization: **0** internal IP/DB/`dial tcp` leaks in HTTP responses across all 39 scenarios.
+- **Post-Test Hygiene:** `oci-dev` DB pruned (`prune-dev-db.sh`), `thinker` `/` at `48G / 98G (52%, 45G free, DiskPressure=False)`.
+- **Final Report Written:** [`docs/reports/networking-security-load-chaos-report.md`](networking-security-load-chaos-report.md).

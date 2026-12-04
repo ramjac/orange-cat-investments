@@ -147,9 +147,9 @@ reset_dev_mock_faults() {
 cleanup() {
     local exit_code=$?
     set +e
-    if [[ -n "${ACTIVE_NETPOL_BACKUP}" && -f "${ACTIVE_NETPOL_BACKUP}" ]]; then
-        echo "[cleanup] Restoring backed-up NetworkPolicy from ${ACTIVE_NETPOL_BACKUP}..."
-        kubectl apply -f "${ACTIVE_NETPOL_BACKUP}" >/dev/null 2>&1 || true
+    if [[ -n "${ACTIVE_NETPOL_BACKUP}" ]]; then
+        echo "[cleanup] Restoring oci-dev NetworkPolicies from k8s/oci-dev/network-policies.yaml..."
+        kubectl apply -f "${REPO_ROOT}/k8s/oci-dev/network-policies.yaml" >/dev/null 2>&1 || true
         ACTIVE_NETPOL_BACKUP=""
     fi
     if [[ -n "${ACTIVE_SCALE_NS}" && -n "${ACTIVE_SCALE_REF}" ]]; then
@@ -543,8 +543,8 @@ for entry in "${SCENARIOS[@]}"; do
         # Give dependent connection pools 5s to stabilize after restore
         sleep 5
     elif [[ "${smode}" == "netpol_partition" ]]; then
-        echo "[${sid}] Restoring ${sref} in ${sns} from backup..."
-        kubectl apply -f "${ACTIVE_NETPOL_BACKUP}" >/dev/null
+        echo "[${sid}] Restoring ${sref} in ${sns} from k8s/oci-dev/network-policies.yaml..."
+        kubectl apply -f "${REPO_ROOT}/k8s/oci-dev/network-policies.yaml" >/dev/null
         ACTIVE_NETPOL_BACKUP=""
         sleep 5
         recovery_status="NETPOL_RESTORED"
