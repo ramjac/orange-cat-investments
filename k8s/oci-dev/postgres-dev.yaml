@@ -190,7 +190,7 @@ spec:
               # committed ConfigMap.
               sed -e "s|__PGBACKREST_CIPHER_PASS__|${PGBACKREST_REPO1_CIPHER_PASS}|" \
                   /etc/pgbackrest/pgbackrest.conf > /tmp/pgbackrest/pgbackrest.conf
-              export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest/pgbackrest.conf
+              export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest
               (
                 while true; do
                   BODY=$(cat /tmp/pgbackrest-metrics/metrics.prom 2>/dev/null || printf "pgbackrest_wal_archive_status 1\n")
@@ -201,16 +201,16 @@ spec:
               # bootstrap have settled; a single failed attempt previously
               # left every later backup and archive without a stanza.
               stanza_ok=""
-              for i in $(seq 1 30); do
+              for i in $(seq 1 60); do
                 if pgbackrest --stanza=oci stanza-create; then
                   stanza_ok=1
                   break
                 fi
-                echo "stanza-create failed (attempt ${i}/30); retrying in 10s" >&2
+                echo "stanza-create failed (attempt ${i}/60); retrying in 10s" >&2
                 sleep 10
               done
               if [ -z "${stanza_ok}" ]; then
-                echo "stanza-create failed after 30 attempts; aborting" >&2
+                echo "stanza-create failed after 60 attempts; aborting" >&2
                 exit 1
               fi
               (

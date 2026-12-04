@@ -218,12 +218,22 @@ else
 fi
 wait_rollout kubectl rollout status deployment/envoy-gateway -n envoy-gateway-system --timeout=120s
 wait_rollout kubectl wait --for=condition=Accepted gateway/oci-edge-gateway -n oci-core --timeout=120s
-wait_rollout kubectl wait --for=condition=Programmed gateway/oci-edge-gateway -n oci-core --timeout=120s
+# The Programmed condition cannot be satisfied while the MicroK8s `ingress`
+# addon (nginx-ingress-microk8s) holds node ports 80/443: the Envoy data
+# plane runs hostNetwork and cannot bind them, so its pods never start.
+# Traffic is served by the nginx Ingress objects until the Gateway API
+# migration is complete (nginx addon disabled). Warn instead of failing.
+if ! kubectl wait --for=condition=Programmed gateway/oci-edge-gateway -n oci-core --timeout=30s >/dev/null 2>&1; then
+    echo "WARNING: gateway/oci-edge-gateway is not Programmed (nginx ingress addon holds node ports 80/443; Ingress objects serve traffic). Continuing."
+fi
 
 echo ""
 if [[ "${PROFILE}" == "dev" || "${PROFILE}" == "staging" ]]; then
     echo ""
     echo "3. Deploying Development & Simulation Staging Suite (oci-dev & external-sim)..."
+    kubectl delete job -n oci-dev garage-bootstrap db-migrate --ignore-not-found=true >/dev/null 2>&1 || true
+    kubectl wait --for=delete job/garage-bootstrap -n oci-dev --timeout=60s >/dev/null 2>&1 || true
+    kubectl wait --for=delete job/db-migrate -n oci-dev --timeout=60s >/dev/null 2>&1 || true
     kubectl apply -f "${REPO_ROOT}/k8s/oci-dev/"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/network-policies.yaml"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/http-routes.yaml"
@@ -241,6 +251,18 @@ elif [[ "${PROFILE}" == "business-only" ]]; then
 else
     echo ""
     echo "3. Deploying Core Applications & Infrastructure (oci-core)..."
+    # One-shot bootstrap/migration Jobs carry immutable spec.template; a
+    # manifest change makes kubectl apply fail with "field is immutable".
+    # Recreate them on every deploy (their workloads are idempotent).
+    kubectl delete job -n oci-core garage-bootstrap db-migrate --ignore-not-found=true >/dev/null 2>&1 || true
+    kubectl delete job -n oci-dev garage-bootstrap db-migrate --ignore-not-found=true >/dev/null 2>&1 || true
+    # kubectl delete is asynchronous: block until the Job objects are actually
+    # gone, so the apply below creates them instead of failing with
+    # "spec.template: field is immutable".
+    for job_ns in oci-core oci-dev; do
+        kubectl wait --for=delete job/garage-bootstrap -n "${job_ns}" --timeout=60s >/dev/null 2>&1 || true
+        kubectl wait --for=delete job/db-migrate -n "${job_ns}" --timeout=60s >/dev/null 2>&1 || true
+    done
     kubectl apply -f "${REPO_ROOT}/k8s/oci-core/"
 
     echo ""
@@ -290,6 +312,10 @@ elif [[ "${PROFILE}" == "dev" || "${PROFILE}" == "staging" ]]; then
     wait_rollout kubectl rollout status deployment/valkey -n oci-dev --timeout=120s
     echo "Waiting for Dev RabbitMQ..."
     wait_rollout kubectl rollout status deployment/rabbitmq -n oci-dev --timeout=120s
+    echo "Waiting for Dev Garage S3 & bootstrap/migration jobs..."
+    wait_rollout kubectl rollout status statefulset/garage -n oci-dev --timeout=120s
+    wait_rollout kubectl wait --for=condition=Complete job/garage-bootstrap -n oci-dev --timeout=180s
+    wait_rollout kubectl wait --for=condition=Complete job/db-migrate -n oci-dev --timeout=180s
 else
     echo "Waiting for OCI Core PostgreSQL..."
     wait_rollout kubectl rollout status statefulset/postgres-core -n oci-core --timeout=120s
@@ -299,16 +325,37 @@ else
     wait_rollout kubectl rollout status deployment/valkey -n oci-core --timeout=120s
     echo "Waiting for RabbitMQ..."
     wait_rollout kubectl rollout status deployment/rabbitmq -n oci-core --timeout=120s
+    echo "Waiting for OCI Core Garage S3 & bootstrap/migration jobs..."
+    wait_rollout kubectl rollout status statefulset/garage -n oci-core --timeout=120s
+    wait_rollout kubectl wait --for=condition=Complete job/garage-bootstrap -n oci-core --timeout=180s
+    wait_rollout kubectl wait --for=condition=Complete job/db-migrate -n oci-core --timeout=180s
+    echo "Waiting for Dev PostgreSQL, Valkey, RabbitMQ, and Garage S3..."
+    wait_rollout kubectl rollout status statefulset/postgres-dev -n oci-dev --timeout=120s
+    wait_rollout kubectl rollout status deployment/valkey -n oci-dev --timeout=120s
+    wait_rollout kubectl rollout status deployment/rabbitmq -n oci-dev --timeout=120s
+    wait_rollout kubectl rollout status statefulset/garage -n oci-dev --timeout=120s
+    wait_rollout kubectl wait --for=condition=Complete job/garage-bootstrap -n oci-dev --timeout=180s
+    wait_rollout kubectl wait --for=condition=Complete job/db-migrate -n oci-dev --timeout=180s
 fi
 
 echo ""
 echo "Configuring OpenBao Dynamic PostgreSQL Database Roles & reconciling ExternalSecrets..."
 "${REPO_ROOT}/scripts/init-openbao.sh" --db-only
-for es_ns in oci-core oci-dev; do
+ES_NAMESPACES=()
+if [[ "${PROFILE}" == "dev" || "${PROFILE}" == "staging" ]]; then
+    ES_NAMESPACES=("oci-dev")
+elif [[ "${PROFILE}" != "business-only" ]]; then
+    ES_NAMESPACES=("oci-core" "oci-dev")
+fi
+for es_ns in "${ES_NAMESPACES[@]}"; do
     if kubectl get externalsecret workforce-db-secret -n "${es_ns}" &>/dev/null; then
         kubectl annotate externalsecret --all -n "${es_ns}" "force-sync=$(date +%s)" --overwrite >/dev/null 2>&1 || true
         for sec in workforce-db-secret facilities-db-secret core-invest-db-secret ops-db-secret; do
-            kubectl wait --for=condition=Ready "externalsecret/${sec}" -n "${es_ns}" --timeout=120s || true
+            wait_rollout kubectl wait --for=condition=Ready "externalsecret/${sec}" -n "${es_ns}" --timeout=120s
+        done
+        kubectl rollout restart deployment/workforce-api deployment/facilities-api deployment/core-invest-api deployment/ops-api -n "${es_ns}" >/dev/null 2>&1 || true
+        for dep in workforce-api facilities-api core-invest-api ops-api; do
+            wait_rollout kubectl rollout status "deployment/${dep}" -n "${es_ns}" --timeout=120s
         done
     fi
 done

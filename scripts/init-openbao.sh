@@ -96,7 +96,16 @@ path "secret/data/oci-core/*" {
 path "secret/metadata/oci-core/*" {
   capabilities = ["read", "list"]
 }
-path "database/creds/*-core" {
+path "database/creds/workforce-core" {
+  capabilities = ["read"]
+}
+path "database/creds/facilities-core" {
+  capabilities = ["read"]
+}
+path "database/creds/core-invest-core" {
+  capabilities = ["read"]
+}
+path "database/creds/ops-core" {
   capabilities = ["read"]
 }
 HCL
@@ -108,7 +117,16 @@ path "secret/data/oci-dev/*" {
 path "secret/metadata/oci-dev/*" {
   capabilities = ["read", "list"]
 }
-path "database/creds/*-dev" {
+path "database/creds/workforce-dev" {
+  capabilities = ["read"]
+}
+path "database/creds/facilities-dev" {
+  capabilities = ["read"]
+}
+path "database/creds/core-invest-dev" {
+  capabilities = ["read"]
+}
+path "database/creds/ops-dev" {
   capabilities = ["read"]
 }
 HCL
@@ -371,8 +389,8 @@ configure_pg_engine_for_env() {
     done
 }
 
-configure_pg_engine_for_env "oci-core" "postgres-core" "postgres-core-service" "oci" "core" "secret/oci-core/config"
-configure_pg_engine_for_env "oci-dev" "postgres-dev" "postgres-dev-service" "oci_dev" "dev" "secret/oci-dev/config"
+configure_pg_engine_for_env "oci-core" "postgres-core" "postgres-core-backend" "oci" "core" "secret/oci-core/config"
+configure_pg_engine_for_env "oci-dev" "postgres-dev" "postgres-dev-backend" "oci_dev" "dev" "secret/oci-dev/config"
 
 # Remove legacy unmanaged static Secrets so ExternalSecret (creationPolicy: Owner) adopts them cleanly.
 for pair in "oci-core:oci-core-secrets" "oci-dev:oci-dev-secrets" "oci-internal:app-secrets"; do
