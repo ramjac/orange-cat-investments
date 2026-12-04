@@ -426,26 +426,6 @@ paths:
                   total:
                     type: integer
 
-  /workforce/employees/onboard:
-    post:
-      summary: Onboard New Employee
-      operationId: onboardEmployee
-      tags:
-        - Workforce Management
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EmployeeOnboardRequest'
-      responses:
-        '201':
-          description: Employee successfully initiated onboarding
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Employee'
-
   /workforce/employees/{id}:
     parameters:
       - name: id

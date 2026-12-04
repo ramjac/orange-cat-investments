@@ -27,7 +27,8 @@ func main() {
 		delayMs      = flag.Int("delay", 100, "Pause delay between actions in milliseconds")
 		verbose      = flag.Bool("verbose", true, "Print detailed logs for each action execution")
 		listPersonas = flag.Bool("list-personas", false, "List all registered employee personas and exit")
-		seedSearch   = flag.Bool("seed-search", false, "Seed Meilisearch indexes with development fixtures before running simulation")
+		seedSearch     = flag.Bool("seed-search", false, "Seed Meilisearch indexes with development fixtures before running simulation")
+		seedSearchOnly = flag.Bool("seed-search-only", false, "Seed Meilisearch indexes with development fixtures and exit without running persona actions")
 		meiliURL     = flag.String("meili-url", "", "Meilisearch Base URL for search seeding (default from MEILISEARCH_URL or http://localhost:7700)")
 		tokensFile   = flag.String("tokens-file", "", "Path to saved tokens and session state JSON file for persistent runs")
 		forgejoToken = flag.String("forgejo-token", "", "Forgejo REST API authentication token override")
@@ -43,7 +44,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	if *seedSearch {
+	if *seedSearch || *seedSearchOnly {
 		mURL := *meiliURL
 		if mURL == "" {
 			mURL = os.Getenv("MEILISEARCH_URL")
@@ -54,8 +55,14 @@ func main() {
 		mKey := os.Getenv("MEILI_MASTER_KEY")
 		if err := simulation.SeedSearchFixtures(context.Background(), mURL, mKey); err != nil {
 			log.Printf("Warning: failed to seed Meilisearch fixtures: %v", err)
+			if *seedSearchOnly {
+				os.Exit(1)
+			}
 		} else {
 			log.Printf("Successfully seeded Meilisearch development fixtures to %s", mURL)
+			if *seedSearchOnly {
+				os.Exit(0)
+			}
 		}
 	}
 

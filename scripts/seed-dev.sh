@@ -114,7 +114,7 @@ fi
 
 # 3. Seed Meilisearch Development Fixtures
 echo "Seeding development search fixtures into Meilisearch (if available)..."
-python3 "${REPO_ROOT}/scripts/seed-search.py" --url "${DEV_MEILI_URL:-http://localhost:7700}" || true
+go run "${REPO_ROOT}/simulation/cmd/simulator" -seed-search-only -meili-url "${DEV_MEILI_URL:-http://localhost:7700}" || true
 
 echo ""
 echo "================================================================================"
