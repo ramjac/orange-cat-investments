@@ -218,13 +218,28 @@ else
 fi
 wait_rollout kubectl rollout status deployment/envoy-gateway -n envoy-gateway-system --timeout=120s
 wait_rollout kubectl wait --for=condition=Accepted gateway/oci-edge-gateway -n oci-core --timeout=120s
-# The Programmed condition cannot be satisfied while the MicroK8s `ingress`
-# addon (nginx-ingress-microk8s) holds node ports 80/443: the Envoy data
-# plane runs hostNetwork and cannot bind them, so its pods never start.
-# Traffic is served by the nginx Ingress objects until the Gateway API
-# migration is complete (nginx addon disabled). Warn instead of failing.
+# The Programmed condition cannot be satisfied while the Envoy Gateway
+# LoadBalancer external IP is still <pending> (MicroK8s has no external
+# load balancer) or while the MicroK8s `ingress` addon (nginx) holds
+# node ports 80/443. Suppressing that failure is only safe once we have
+# verified the data plane is actually serving: this repo defines only
+# HTTPRoutes (no kind: Ingress manifests), so the nginx addon cannot act
+# as a fallback for the deployed routes. If the Envoy data plane cannot
+# become Ready, record the failure instead of reporting a successful
+# deployment while external traffic is down.
 if ! kubectl wait --for=condition=Programmed gateway/oci-edge-gateway -n oci-core --timeout=30s >/dev/null 2>&1; then
-    echo "WARNING: gateway/oci-edge-gateway is not Programmed (nginx ingress addon holds node ports 80/443; Ingress objects serve traffic). Continuing."
+    envoy_dp_name=$(kubectl get deploy -n envoy-gateway-system \
+        -l "gateway.envoyproxy.io/owning-gateway-name=oci-edge-gateway" \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    if [ -z "${envoy_dp_name}" ]; then
+        echo "ERROR: gateway/oci-edge-gateway is not Programmed and no Envoy data plane deployment exists in envoy-gateway-system."
+        FAILED_ROLLOUTS+=("kubectl wait --for=condition=Programmed gateway/oci-edge-gateway -n oci-core")
+    elif kubectl rollout status "deployment/${envoy_dp_name}" -n envoy-gateway-system --timeout=120s; then
+        echo "WARNING: gateway/oci-edge-gateway is not Programmed (external LB IP pending) but the Envoy data plane is Ready and serving via its NodePorts. Continuing."
+    else
+        echo "ERROR: gateway/oci-edge-gateway is not Programmed and its Envoy data plane deployment ${envoy_dp_name} is not Ready; the deployed HTTPRoutes cannot be served."
+        FAILED_ROLLOUTS+=("kubectl rollout status deployment/${envoy_dp_name} -n envoy-gateway-system")
+    fi
 fi
 
 echo ""
