@@ -192,14 +192,21 @@ spec:
         # Docker-in-Docker sidecar engine providing Docker daemon for container jobs
         - name: daemon
           image: docker:26-dind
+          # The docker-sock emptyDir persists across container restarts, so a
+          # stale /var/run/docker.pid (pointing at PID 1) makes dockerd abort
+          # with "process with PID 1 is still running" and crash-loop forever.
+          # Clean the stale state before starting the daemon.
           command:
-            - dockerd
-            - --host=tcp://0.0.0.0:2375
-            - --host=unix:///var/run/docker.sock
-            - --insecure-registry=localhost:32000
-            - --insecure-registry=127.0.0.1:32000
-            - --insecure-registry=registry.oci.local
-            - --insecure-registry=harbor-service.oci-internal.svc.cluster.local:32000
+            - sh
+            - -c
+            - |
+              rm -f /var/run/docker.pid /var/run/docker.sock
+              exec dockerd --host=tcp://0.0.0.0:2375 \
+                --host=unix:///var/run/docker.sock \
+                --insecure-registry=localhost:32000 \
+                --insecure-registry=127.0.0.1:32000 \
+                --insecure-registry=registry.oci.local \
+                --insecure-registry=harbor-service.oci-internal.svc.cluster.local:32000
           securityContext:
             privileged: true
           env:

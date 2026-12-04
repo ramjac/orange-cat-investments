@@ -2,6 +2,8 @@
 
 Welcome! This repository hosts the software application platform for **Orange Cat Investments (OCI)**. This document serves as instructions and conventions for autonomous software agents (and human engineers) modifying or expanding this codebase.
 
+Agent skills located at `.agents/skills/`.
+
 ---
 
 ## 1. High-Level Architecture Overview
