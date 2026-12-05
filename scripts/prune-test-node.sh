@@ -34,6 +34,8 @@ SKIP_REGISTRY=false
 SKIP_RUNNER=false
 SKIP_DEV_DB=false
 FORCE_RUNNER_PRUNE=false
+GC_RUNNER_QUIESCED=false
+ORIG_RUNNER_REPLICAS=""
 
 usage() {
     cat <<EOF
@@ -76,6 +78,11 @@ cleanup() {
     for pid in "${PF_PIDS[@]}"; do
         kill "${pid}" 2>/dev/null || true
     done
+    if [[ "${GC_RUNNER_QUIESCED}" == true ]]; then
+        echo "  Closing GC window: restoring forgejo-runner replicas -> ${ORIG_RUNNER_REPLICAS:-1}..."
+        kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG_RUNNER_REPLICAS:-1}" 2>/dev/null || true
+        GC_RUNNER_QUIESCED=false
+    fi
 }
 trap cleanup EXIT INT TERM
 
@@ -119,7 +126,6 @@ report_disk_usage "Before cleanup"
 # ------------------------------------------------------------------------------
 echo ""
 echo "[1/6] Checking oci-dev/postgres-dev-0 WAL archive staging directory..."
-DEV_WAL_CIPHER_ERR=false
 DEV_WAL_PRUNED=false
 prune_dev_wal_staging() {
     local wal_size wal_count new_size
@@ -127,19 +133,46 @@ prune_dev_wal_staging() {
     wal_count="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c 'ls -1 /var/lib/postgresql/wal_archive/0* 2>/dev/null | wc -l' || echo '0')"
     echo "  oci-dev/postgres-dev-0 /var/lib/postgresql/wal_archive: ${wal_size} (${wal_count} WAL files)"
 
+    # Historical ERROR [029] entries only WARN: the logs are not cleared after a
+    # recovered incident, and a stale entry must not wipe today's healthy backups
+    # on a later routine run. A destructive stanza reset requires the explicit
+    # --reset-dev-wal-stanza flag.
     if kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c 'grep -q "ERROR: \[029\]" /tmp/pgbackrest-log/*.log 2>/dev/null'; then
-        echo "  DETECTED: PgBackRest ERROR [029] (cipher/info mismatch) in oci-dev/postgres-dev-0."
-        DEV_WAL_CIPHER_ERR=true
+        echo "  WARNING: historical PgBackRest ERROR [029] (cipher/info mismatch) entries in oci-dev/postgres-dev-0 logs (possibly from a previously recovered incident); no automatic wipe - pass --reset-dev-wal-stanza to force."
     fi
 
-    if [[ "${wal_count}" -gt 5 || "${RESET_DEV_WAL_STANZA}" == true || "${DEV_WAL_CIPHER_ERR}" == true ]]; then
+    if [[ "${wal_count}" -gt 5 || "${RESET_DEV_WAL_STANZA}" == true ]]; then
         if [[ "${DRY_RUN}" == true ]]; then
-            echo "  [dry-run] Would delete ${wal_count} staged WAL files (${wal_size}) from /var/lib/postgresql/wal_archive in oci-dev/postgres-dev-0."
-        else
-            echo "  Deleting staged WAL copies from oci-dev/postgres-dev-0 (/var/lib/postgresql/wal_archive/0*)..."
+            echo "  [dry-run] Would delete verified-archived staged WAL files from /var/lib/postgresql/wal_archive in oci-dev/postgres-dev-0."
+        elif [[ "${RESET_DEV_WAL_STANZA}" == true ]]; then
+            # Explicit destructive reset: the caller accepts PITR loss for any
+            # segment that has not yet been archived.
+            echo "  Explicit --reset-dev-wal-stanza requested: deleting ALL ${wal_count} staged WAL files (${wal_size}) from oci-dev/postgres-dev-0..."
             kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- find /var/lib/postgresql/wal_archive -maxdepth 1 -type f -name '0*' -delete
             new_size="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- du -sh /var/lib/postgresql/wal_archive 2>/dev/null | awk '{print $1}' || echo 'unknown')"
             echo "  oci-dev/postgres-dev-0 /var/lib/postgresql/wal_archive now: ${new_size}"
+        else
+            # Routine maintenance: the local archive-push queue can be the ONLY
+            # remaining copy of a segment during an S3 outage or slow archive
+            # drain, so delete only segments already confirmed archived in the
+            # S3 repository (pgbackrest archive-get stop segment).
+            arch_stop="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c 'export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest && pgbackrest --stanza=oci archive-get 2>/dev/null' | awk '/^stop/ {print $2}' || true)"
+            if [[ "${arch_stop}" =~ ^[0-9A-F]{24}$ ]]; then
+                echo "  S3 archive stop segment: ${arch_stop}; deleting only staged WAL segments strictly older than it..."
+                kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
+                    "find /var/lib/postgresql/wal_archive -maxdepth 1 -type f -name '0*' | while IFS= read -r f; do
+                         seg=\"\$(basename \"\$f\")\";
+                         case \"\$seg\" in *.gz) seg=\"\${seg%.gz}\";; *.partial) seg=\"\${seg%.partial}\";; esac;
+                         [ \${#seg} -eq 24 ] || continue;
+                         if awk -v a=\"\$seg\" -v b=\"${arch_stop}\" 'BEGIN { exit !(a < b) }'; then
+                             rm -f -- \"\$f\";
+                         fi
+                     done"
+                new_size="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- du -sh /var/lib/postgresql/wal_archive 2>/dev/null | awk '{print $1}' || echo 'unknown')"
+                echo "  oci-dev/postgres-dev-0 /var/lib/postgresql/wal_archive now: ${new_size}"
+            else
+                echo "  WARNING: could not verify S3 archive status (pgbackrest archive-get unavailable or returned no stop segment); keeping the WAL queue to protect PITR. Use --reset-dev-wal-stanza to force deletion."
+            fi
         fi
     else
         echo "  oci-dev WAL staging directory is already clean (${wal_count} files)."
@@ -201,7 +234,7 @@ else
 fi
 
 # Wait for DiskPressure to clear and retry oci-dev WAL staging prune if postgres-dev-0 was evicted
-if [[ "${DRY_RUN}" != true && ( "${DEV_WAL_PRUNED}" == false || "${RESET_DEV_WAL_STANZA}" == true || "${DEV_WAL_CIPHER_ERR}" == true ) ]]; then
+if [[ "${DRY_RUN}" != true && ( "${DEV_WAL_PRUNED}" == false || "${RESET_DEV_WAL_STANZA}" == true ) ]]; then
     echo ""
     echo "[4a/6] Waiting for node DiskPressure to clear (up to 360s)..."
     for _ in $(seq 1 72); do
@@ -225,8 +258,8 @@ fi
 # Step 4: Reset corrupted oci-dev PgBackRest S3 stanza if requested or detected
 # ------------------------------------------------------------------------------
 echo ""
-if [[ "${RESET_DEV_WAL_STANZA}" == true || "${DEV_WAL_CIPHER_ERR}" == true ]]; then
-    echo "[4/6] Resetting corrupted PgBackRest stanza in oci-dev Garage S3 (oci-dev ONLY)..."
+if [[ "${RESET_DEV_WAL_STANZA}" == true ]]; then
+    echo "[4/6] Resetting PgBackRest stanza in oci-dev Garage S3 (explicit --reset-dev-wal-stanza; oci-dev ONLY)..."
     if [[ "${DRY_RUN}" == true ]]; then
         echo "  [dry-run] Would wait for DiskPressure=False and oci-dev/garage-0 Ready, purge s3://oci-backups/pgbackrest/postgres-dev/ in oci-dev Garage, and run stanza-create."
     else
@@ -315,6 +348,23 @@ PY
         echo "  Re-initializing PgBackRest stanza 'oci' in oci-dev/postgres-dev-0..."
         kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
             'export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest && pgbackrest --stanza=oci stanza-create && pgbackrest --stanza=oci info'
+        # stanza-create restores metadata but NOT a restorable backup, and the
+        # running pgbackrest sidecar skips further backups once last_diff_day
+        # equals today: create and verify a fresh full backup before reporting
+        # recovery, or PITR has no base backup until the next UTC day.
+        echo "  Creating a fresh full backup for stanza 'oci' (required after repository wipe)..."
+        if kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
+            'export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest && pgbackrest --stanza=oci backup --type=full --log-level-console=warn'; then
+            bk_count="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
+                'export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest && pgbackrest --stanza=oci info 2>/dev/null' | grep -cE 'type: (full|diff|incr)' || true)"
+            if [[ "${bk_count}" =~ ^[0-9]+$ && "${bk_count}" -gt 0 ]]; then
+                echo "  Verified ${bk_count} restorable backup(s) for stanza 'oci'."
+            else
+                echo "  ERROR: stanza reset completed but no restorable backup is listed; PITR is unavailable until a backup succeeds."
+            fi
+        else
+            echo "  ERROR: fresh full backup after stanza reset failed; PITR is unavailable until it succeeds."
+        fi
         echo "  Triggering WAL switch to verify live archive-push in oci-dev/postgres-dev-0..."
         kubectl exec -n oci-dev postgres-dev-0 -c postgres -- sh -c \
             'psql -U "$POSTGRES_USER" -d oci_dev -c "SELECT pg_switch_wal();"' >/dev/null
@@ -323,7 +373,7 @@ PY
         echo "  Remaining queued WAL files after switch & archive-push: ${rem_wal}"
     fi
 else
-    echo "[4/6] oci-dev PgBackRest stanza healthy (no ERROR [029] detected; pass --reset-dev-wal-stanza to force)."
+    echo "[4/6] oci-dev PgBackRest stanza healthy (pass --reset-dev-wal-stanza to force a reset)."
 fi
 
 # ------------------------------------------------------------------------------
@@ -384,19 +434,25 @@ def delete_digest(repo, digest):
 
 # Collect referenced localhost:32000/<repo>:<tag> from cluster + k8s/ manifests
 referenced = {}
+referenced_digests = set()
 def add_ref(img):
     if not isinstance(img, str) or not img.startswith("localhost:32000/"):
         return
     rest = img[len("localhost:32000/"):]
     if "@" in rest:
-        rest = rest.split("@", 1)[0]
+        # Digest-pinned image reference: record the exact digest so its
+        # manifest (and Cosign artifacts) are never pruned.
+        repo_name, digest = rest.split("@", 1)
+        if digest.startswith("sha256:"):
+            referenced_digests.add((repo_name, digest))
+        return
     if ":" in rest:
         repo, tag = rest.rsplit(":", 1)
         referenced.setdefault(repo, set()).add(tag)
 
 with open(cluster_json_path) as f:
     txt = f.read()
-for m in re.findall(r'localhost:32000/[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+', txt):
+for m in re.findall(r'localhost:32000/[a-zA-Z0-9._/-]+(?::[a-zA-Z0-9._-]+|@sha256:[0-9a-f]+)', txt):
     add_ref(m)
 with open(manifest_refs_path) as f:
     for line in f:
@@ -423,12 +479,40 @@ for repo in sorted(catalog):
         if t in ref_tags or (t not in sha_tags and t not in cosign_tags):
             keep_tags.add(t)
 
-    # Keep newest N unreferenced sha-* tags (approximate recency by reverse order if no created timestamp)
     unreferenced_sha = [t for t in sha_tags if t not in keep_tags]
+
+    def sha_tag_time(r, t):
+        # tags/list is lexicographic and commit hashes carry no recency, so rank
+        # by the actual push/creation timestamp of each manifest. Unknown
+        # timestamps sort last (treated as oldest).
+        try:
+            from email.utils import parsedate_to_datetime
+            req = urllib.request.Request(f"{base_url}/v2/{r}/manifests/{t}", method="HEAD")
+            req.add_header("Accept", ACCEPT_HEADERS)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                lm = resp.headers.get("X-Registry-Storage-Last-Modified", "")
+            if lm:
+                return parsedate_to_datetime(lm).timestamp()
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(f"{base_url}/v2/{r}/manifests/{t}", method="GET")
+            req.add_header("Accept", ACCEPT_HEADERS)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            created = body.get("created") or ""
+            if created:
+                from datetime import datetime
+                return datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            pass
+        return 0.0
+
+    unreferenced_sha.sort(key=lambda t: sha_tag_time(repo, t), reverse=True)
     if keep_sha > 0 and len(unreferenced_sha) > keep_sha:
-        # Preserve the last keep_sha entries; delete the rest
-        keep_tags.update(unreferenced_sha[-keep_sha:])
-        obsolete_sha = unreferenced_sha[:-keep_sha]
+        # Preserve the keep_sha newest (by actual timestamp); delete the rest
+        keep_tags.update(unreferenced_sha[:keep_sha])
+        obsolete_sha = unreferenced_sha[keep_sha:]
     elif keep_sha == 0:
         obsolete_sha = unreferenced_sha
     else:
@@ -444,6 +528,8 @@ for repo in sorted(catalog):
         d = get_digest(repo, t)
         if d:
             kept_digests.add(d)
+    # Direct digest-pinned cluster references (localhost:32000/<repo>@sha256:...)
+    kept_digests |= {d for (r, d) in referenced_digests if r == repo}
 
     delete_digests = set()
     for t in obsolete_sha:
@@ -481,6 +567,20 @@ PY
         if [[ "${DRY_RUN}" == true ]]; then
             echo "  [dry-run] Would run /bin/registry garbage-collect /etc/docker/registry/config.yml inside container-registry/registry."
         else
+            # Quiesce the registry's known CI writer (forgejo-runner) for the whole
+            # GC window: mark-and-sweep can delete blobs uploaded after the mark
+            # phase, breaking images and Cosign artifacts pushed concurrently.
+            # Normal operation is restored by the exit trap even if interrupted.
+            if kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
+                ORIG_RUNNER_REPLICAS="$(kubectl get deployment forgejo-runner -n oci-internal -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 1)"
+                if [[ "${ORIG_RUNNER_REPLICAS}" != "0" ]]; then
+                    echo "  Pausing forgejo-runner (replicas ${ORIG_RUNNER_REPLICAS} -> 0) for the GC window..."
+                    kubectl scale deployment/forgejo-runner -n oci-internal --replicas=0
+                    kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
+                    sleep 5
+                    GC_RUNNER_QUIESCED=true
+                fi
+            fi
             echo "  Running registry garbage-collect (preserving untagged/Cosign blobs of kept manifests)..."
             kubectl exec -n container-registry deployment/registry -- /bin/registry garbage-collect /etc/docker/registry/config.yml | tail -n 15
         fi

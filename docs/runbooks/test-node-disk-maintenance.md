@@ -37,13 +37,13 @@ When kubelet crosses its `imagefs`/`nodefs` eviction threshold (`<1 GiB` availab
 ```
 
 ### 2.2 Standard Periodic Maintenance
-Prunes idle `forgejo-runner` DinD cache, clears any `oci-dev` WAL staging backlog, deletes `Failed`/`Succeeded` pods, prunes obsolete `:32000` `:sha-*` registry images (keeping all active cluster images, `k8s/` manifest tags, protected tags, Cosign signatures, and the 5 newest unreferenced `:sha-*` tags per repo), runs registry garbage collection, and prunes `oci-dev` DB rows:
+Prunes idle `forgejo-runner` DinD cache, deletes `oci-dev` WAL staging copies **only for segments already confirmed archived in S3** (a full backlog clear requires `--reset-dev-wal-stanza`), deletes `Failed`/`Succeeded` pods, prunes obsolete `:32000` `:sha-*` registry images (keeping all active cluster images — including digest-pinned `@sha256:` references — `k8s/` manifest tags, protected tags, Cosign signatures, and the 5 newest unreferenced `:sha-*` tags per repo ranked by actual manifest push/creation timestamps), runs registry garbage collection with the CI writer quiesced for the GC window, and prunes `oci-dev` DB rows:
 ```bash
 ./scripts/prune-test-node.sh
 ```
 
 ### 2.3 Recovering from `oci-dev` PgBackRest Cipher Mismatch (`ERROR: [029]`)
-If `oci-dev/postgres-dev-0` logs `ERROR: [029]: unable to load info file '/pgbackrest/postgres-dev/archive/oci/archive.info'`, pass `--reset-dev-wal-stanza`:
+If `oci-dev/postgres-dev-0` logs `ERROR: [029]: unable to load info file '/pgbackrest/postgres-dev/archive/oci/archive.info'`, pass `--reset-dev-wal-stanza`. Historical `ERROR: [029]` entries in old log files only produce a warning on routine runs — they never trigger an automatic wipe, so a previously recovered incident cannot delete today's healthy backups:
 ```bash
 ./scripts/prune-test-node.sh --reset-dev-wal-stanza
 ```
@@ -53,7 +53,10 @@ If `oci-dev/postgres-dev-0` logs `ERROR: [029]: unable to load info file '/pgbac
 > * `scripts/prune-test-node.sh` **never** deletes WAL archives, S3 backups, or database rows in `oci-core` or `oci-internal`.
 > * Never touches PostgreSQL's live `PGDATA/pg_wal` directory (only `/var/lib/postgresql/wal_archive/0*` staging copies in `oci-dev`).
 > * Automatically skips `forgejo-runner` Docker pruning if an active CI container is running (`docker ps -q` non-empty).
+> * Verifies remote archival before touching the WAL queue: routine runs delete only staged segments strictly older than the `pgbackrest archive-get` stop segment; if S3 status cannot be verified the queue is left intact to protect point-in-time recovery.
+> * After a `--reset-dev-wal-stanza` repository wipe, creates and verifies a fresh **full** backup before reporting recovery, so PITR never lacks a base backup until the next UTC day.
 > * Runs `/bin/registry garbage-collect` **without** `--delete-untagged` and explicitly preserves Cosign `.sig`/`.att`/`.sbom` artifacts for all kept image digests so Kyverno `verify-oci-image-signatures` in `oci-core` remains intact.
+> * Quiesces `oci-internal/forgejo-runner` (scaled to 0) for the complete GC window and restores its replica count via an exit trap, so mark-and-sweep cannot delete blobs uploaded by concurrent pushes.
 
 ### 2.4 Post-Cleanup Verification
 ```bash

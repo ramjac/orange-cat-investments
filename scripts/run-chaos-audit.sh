@@ -90,6 +90,8 @@ ACTIVE_SCALE_REF=""
 ACTIVE_SCALE_ORIG=1
 ACTIVE_MOCK_FAULTS=false
 ACTIVE_NETPOL_BACKUP=""
+ACTIVE_NETPOL_NS=""
+ACTIVE_NETPOL_REF=""
 PF_PIDS=()
 
 PROM_PORT=$(( 31000 + RANDOM % 1000 ))
@@ -144,13 +146,42 @@ reset_dev_mock_faults() {
     ACTIVE_MOCK_FAULTS=false
 }
 
+# Restore ONLY the pre-test ingress rules of the saved target NetworkPolicy
+# (never the checkout's entire policy bundle, which would overwrite unrelated
+# rules and any cluster-specific changes instead of the pre-test state).
+restore_netpol_backup() {
+    local backup_file="$1" ref="$2" ns="$3"
+    local patch
+    patch="$(python3 - "${backup_file}" <<'PY'
+import json, sys
+try:
+    import yaml
+except ImportError:
+    sys.exit("PyYAML unavailable; refusing to restore NetworkPolicy")
+with open(sys.argv[1]) as f:
+    docs = [d for d in yaml.safe_load_all(f) if d and d.get("kind") == "NetworkPolicy"]
+if not docs:
+    sys.exit("no NetworkPolicy document found in backup")
+ingress = docs[0].get("spec", {}).get("ingress", [])
+print(json.dumps({"spec": {"ingress": ingress}}))
+PY
+)" || return 1
+    [[ -n "${patch}" ]] || return 1
+    kubectl patch "${ref}" -n "${ns}" --type=merge -p "${patch}" >/dev/null
+}
+
 cleanup() {
     local exit_code=$?
     set +e
     if [[ -n "${ACTIVE_NETPOL_BACKUP}" ]]; then
-        echo "[cleanup] Restoring oci-dev NetworkPolicies from k8s/oci-dev/network-policies.yaml..."
-        kubectl apply -f "${REPO_ROOT}/k8s/oci-dev/network-policies.yaml" >/dev/null 2>&1 || true
-        ACTIVE_NETPOL_BACKUP=""
+        echo "[cleanup] Restoring pre-test ingress rules of ${ACTIVE_NETPOL_REF} in ${ACTIVE_NETPOL_NS}..."
+        if restore_netpol_backup "${ACTIVE_NETPOL_BACKUP}" "${ACTIVE_NETPOL_REF}" "${ACTIVE_NETPOL_NS}"; then
+            ACTIVE_NETPOL_BACKUP=""
+            ACTIVE_NETPOL_NS=""
+            ACTIVE_NETPOL_REF=""
+        else
+            echo "[cleanup] WARNING: failed to restore NetworkPolicy ingress from pre-test backup; verify ${ACTIVE_NETPOL_REF} in ${ACTIVE_NETPOL_NS} manually." >&2
+        fi
     fi
     if [[ -n "${ACTIVE_SCALE_NS}" && -n "${ACTIVE_SCALE_REF}" ]]; then
         echo "[cleanup] Restoring ${ACTIVE_SCALE_REF} in ${ACTIVE_SCALE_NS} to replicas=${ACTIVE_SCALE_ORIG}..."
@@ -436,6 +467,8 @@ for entry in "${SCENARIOS[@]}"; do
         echo "[${sid}] Fault inject HTTP status: ${http_code}"
     elif [[ "${smode}" == "netpol_partition" ]]; then
         ACTIVE_NETPOL_BACKUP="${sdir}/netpol_backup.yaml"
+        ACTIVE_NETPOL_NS="${sns}"
+        ACTIVE_NETPOL_REF="${sref}"
         echo "[${sid}] Backing up ${sref} in ${sns} and blocking ingress..."
         kubectl get "${sref}" -n "${sns}" -o yaml > "${ACTIVE_NETPOL_BACKUP}"
         kubectl patch "${sref}" -n "${sns}" --type=merge -p '{"spec":{"ingress":[]}}' >/dev/null
@@ -543,11 +576,30 @@ for entry in "${SCENARIOS[@]}"; do
         # Give dependent connection pools 5s to stabilize after restore
         sleep 5
     elif [[ "${smode}" == "netpol_partition" ]]; then
-        echo "[${sid}] Restoring ${sref} in ${sns} from k8s/oci-dev/network-policies.yaml..."
-        kubectl apply -f "${REPO_ROOT}/k8s/oci-dev/network-policies.yaml" >/dev/null
-        ACTIVE_NETPOL_BACKUP=""
+        if [[ -n "${ACTIVE_NETPOL_BACKUP}" && -s "${ACTIVE_NETPOL_BACKUP}" ]] && \
+           restore_netpol_backup "${ACTIVE_NETPOL_BACKUP}" "${ACTIVE_NETPOL_REF}" "${ACTIVE_NETPOL_NS}"; then
+            echo "[${sid}] Restored pre-test ingress rules of ${ACTIVE_NETPOL_REF} in ${ACTIVE_NETPOL_NS}..."
+            ACTIVE_NETPOL_BACKUP=""
+            ACTIVE_NETPOL_NS=""
+            ACTIVE_NETPOL_REF=""
+            recovery_status="NETPOL_RESTORED"
+        else
+            echo "WARNING: [${sid}] could not restore ${ACTIVE_NETPOL_REF} from pre-test backup; restoring only this policy from the repo bundle." >&2
+            policy_name="${ACTIVE_NETPOL_REF#networkpolicy/}"
+            kubectl apply -f <(python3 - "${REPO_ROOT}/k8s/oci-dev/network-policies.yaml" "${policy_name}" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as f:
+    for d in yaml.safe_load_all(f):
+        if d and d.get("kind") == "NetworkPolicy" and d.get("metadata", {}).get("name") == sys.argv[2]:
+            print(yaml.safe_dump(d, sort_keys=False), end="")
+PY
+) >/dev/null 2>&1 || true
+            ACTIVE_NETPOL_BACKUP=""
+            ACTIVE_NETPOL_NS=""
+            ACTIVE_NETPOL_REF=""
+            recovery_status="NETPOL_RESTORED_FALLBACK"
+        fi
         sleep 5
-        recovery_status="NETPOL_RESTORED"
     elif [[ "${smode}" == "pod_kill" ]]; then
         echo "[${sid}] Waiting for killed pods in oci-dev to become Ready..."
         all_ok=true

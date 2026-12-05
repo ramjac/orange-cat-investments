@@ -449,6 +449,7 @@ spec:
     - name: https-dev
       protocol: HTTPS
       port: 443
+      hostname: "*.dev.oci.local"
       tls:
         mode: Terminate
         certificateRefs:
