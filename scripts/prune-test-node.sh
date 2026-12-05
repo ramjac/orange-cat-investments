@@ -366,6 +366,9 @@ PY
             echo "  ERROR: fresh full backup after stanza reset failed; PITR is unavailable until it succeeds."
         fi
         echo "  Triggering WAL switch to verify live archive-push in oci-dev/postgres-dev-0..."
+        # POSTGRES_USER must expand inside the postgres container (its env var),
+        # not on the maintenance host - the single-quoted command is intentional.
+        # shellcheck disable=SC2016
         kubectl exec -n oci-dev postgres-dev-0 -c postgres -- sh -c \
             'psql -U "$POSTGRES_USER" -d oci_dev -c "SELECT pg_switch_wal();"' >/dev/null
         sleep 5
