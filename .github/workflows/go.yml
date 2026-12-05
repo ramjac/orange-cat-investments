@@ -95,18 +95,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
       - name: Validate OpenAPI specification YAML syntax & structure
-        run: |
-          python3 -c "
-          import yaml
-          with open('api/openapi.yaml') as f:
-              spec = yaml.safe_load(f)
-          assert spec.get('openapi', '').startswith('3.'), f'Invalid OpenAPI version: {spec.get(\"openapi\")}'
-          assert 'info' in spec, 'Missing info block'
-          assert 'paths' in spec, 'Missing paths block'
-          assert len(spec['paths']) > 0, 'No paths defined'
-          print(f'OpenAPI specification validated: {spec[\"info\"][\"title\"]} v{spec[\"info\"][\"version\"]} with {len(spec[\"paths\"])} endpoints')
-          "
+        run: go run ./cmd/validate-openapi api/openapi.yaml
 
   validate-sql:
     name: validate-sql

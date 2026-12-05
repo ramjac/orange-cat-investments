@@ -214,6 +214,66 @@ subjects:
     name: envoy-gateway
     namespace: envoy-gateway-system
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-gateway-config
+  namespace: envoy-gateway-system
+  labels:
+    app: envoy-gateway
+    app.kubernetes.io/part-of: oci-gateway-api
+data:
+  envoy-gateway.yaml: |
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: EnvoyGateway
+    provider:
+      type: Kubernetes
+      kubernetes:
+        shutdownManager:
+          image: docker.io/envoyproxy/gateway:v1.2.4
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: envoy-gateway-certgen
+  namespace: envoy-gateway-system
+  labels:
+    app: envoy-gateway
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: envoy-gateway-certgen
+    spec:
+      serviceAccountName: envoy-gateway
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: certgen
+          image: docker.io/envoyproxy/gateway:v1.2.4
+          imagePullPolicy: IfNotPresent
+          args:
+            - certgen
+          env:
+            - name: ENVOY_GATEWAY_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: KUBERNETES_CLUSTER_DOMAIN
+              value: cluster.local
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -244,6 +304,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - server
+            - --config-path=/config/envoy-gateway.yaml
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -284,6 +345,12 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: certs
+              mountPath: /certs
+              readOnly: true
           resources:
             requests:
               cpu: 100m
@@ -294,6 +361,12 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: config
+          configMap:
+            name: envoy-gateway-config
+        - name: certs
+          secret:
+            secretName: envoy-gateway
 ---
 apiVersion: v1
 kind: Service
@@ -376,7 +449,7 @@ spec:
     - name: https-dev
       protocol: HTTPS
       port: 443
-      hostname: "dev.*.oci.local"
+      hostname: "*.dev.oci.local"
       tls:
         mode: Terminate
         certificateRefs:

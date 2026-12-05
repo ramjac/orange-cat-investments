@@ -208,11 +208,26 @@ if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; t
     fi
 fi
 if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
-    python3 -c '
+    helm_release="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
+        -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null || true)"
+    if [[ -n "${helm_release}" ]]; then
+        # Helm release owns the controller Deployment, certgen Job and ConfigMap:
+        # apply only the repo-owned routing resources so Helm-managed bootstrap
+        # is not diverged from this manifest bundle.
+        echo "  envoy-gateway is Helm-managed (release ${helm_release}); applying only CRD/GatewayClass/Gateway resources..."
+        python3 -c '
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway")]
 print(yaml.safe_dump_all(docs, sort_keys=False))
 ' "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" | kubectl apply -f - || true
+    else
+        # Manifest install: a broken pre-existing install is missing the certgen
+        # Job, EnvoyGateway ConfigMap and config/certificate volume mounts -
+        # re-apply the full bootstrap bundle so those repairs reach the normal
+        # upgrade path, not just fresh installs.
+        echo "  envoy-gateway is a manifest install; applying full bootstrap bundle (certgen Job, ConfigMap, config/cert mounts)..."
+        kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
+    fi
 else
     kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
 fi

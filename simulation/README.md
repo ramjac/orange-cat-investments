@@ -173,6 +173,7 @@ go run ./simulation/cmd/simulator \
 | `-bank-url`    | `""` (→ `http://localhost:8088`) | Target URL for Mock Bank API |
 | `-meili-url`   | `""` (→ `MEILISEARCH_URL` / `http://localhost:7700`) | Meilisearch base URL used when `-seed-search` is set |
 | `-seed-search` | `false` | Seed Meilisearch development fixtures before running simulation |
+| `-seed-search-only` | `false` | Seed Meilisearch development fixtures and exit without running persona actions |
 | `-tokens-file` | `""` | Path to saved tokens and session state JSON file |
 | `-forgejo-token` | `""` | General Forgejo REST API token override |
 | `-forgejo-elise-token` | `""` | Forgejo REST API token override for Elise Dev |

@@ -69,6 +69,7 @@ flowchart LR
 | **One-command test, sync, wait, verify & sim** | `./scripts/deploy-latest.sh` |
 | **Apply Kubernetes manifests (by profile)** | `./scripts/deploy-k8s.sh [--profile all\|dev\|business-only]` |
 | **Verify immutable deployed SHA tags** | `./scripts/verify-deployed-images.sh oci-core sha-<COMMIT>` |
+| **Prune test node disk bloat & reset `oci-dev` WAL** | `./scripts/prune-test-node.sh [--dry-run\|--reset-dev-wal-stanza]` |
 
 ---
 
@@ -88,5 +89,6 @@ flowchart LR
 * **Regenerate Forgejo Simulation Tokens:** Run `./scripts/provision-forgejo-sim-tokens.sh` if `401` errors occur for `emp-human-elise` or `emp-human-marcus`.
 * **Stateful Store Alerts (Valkey, PostgreSQL, Meilisearch):** Follow [Stateful Store Alerts Runbook](../runbooks/stateful-store-alerts.md).
 * **Load Testing & Runner Eviction Recovery:** Follow [Cluster Load Testing Runbook](../runbooks/cluster-load-testing.md) (always execute the simulator externally from a workstation using `OCI_INGRESS_IP`).
+* **Test Node Disk Maintenance & `DiskPressure` Recovery:** Follow [Test Node Disk Maintenance Runbook](../runbooks/test-node-disk-maintenance.md) and `./scripts/prune-test-node.sh` before running sustained load or chaos tests.
 * **Chaos Testing (`oci-dev` only):** Follow [Chaos Engineering Runbook](../runbooks/chaos-engineering.md) and `./scripts/run-chaos-suite.sh`.
 * **Monitoring Blind Spots:** Follow [Kubernetes Monitoring Blind Spots Runbook](../runbooks/k8s-monitoring-blind-spots.md).

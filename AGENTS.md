@@ -87,6 +87,7 @@ OCI is organized as a single **Monorepo** following **Domain-Driven Design (DDD)
 │   ├── ops-api/           # Ops Domain gRPC API (:50054)
 │   ├── pebble-proxy/      # Pebble wearable companion app gateway proxy (:8082)
 │   ├── portal-server/     # Static SPA/marketing file server container with /healthz
+│   ├── validate-openapi/  # OpenAPI 3.1 contract validator CLI
 │   ├── worker/            # Background worker (Outbox Forwarder, Watermill, OTA, CA rotation, ACH/NAV batch)
 │   ├── mock-bank/         # Isolated mock bank API (external-sim)
 │   ├── mock-broker/       # Isolated mock broker API (external-sim)
@@ -247,7 +248,7 @@ Before marking any task as complete or submitting code changes, agents must veri
 2. **OpenAPI Specification Validation:**
    Verify `api/openapi.yaml` for YAML correctness and OpenAPI 3.1 compliance:
    ```bash
-   python3 -c "import yaml; yaml.safe_load(open('api/openapi.yaml'))"
+   go run ./cmd/validate-openapi api/openapi.yaml
    ```
 3. **Go Code Quality, Diagnostics & Race Detection:**
    - Run `go_diagnostics` across all modified Go files to verify zero compilation, type check, or linter errors.
