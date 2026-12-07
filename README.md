@@ -809,7 +809,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md) and end-to-end live demo readiness review).
+Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md) and end-to-end live demo readiness review, and the full-repo security & code review).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -841,6 +841,13 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
    - [ ] **7.59** Mobile Field App (`Flutter`) Auth/CSRF Alignment & Physical Pebble Watch Companion Readiness
    - [ ] **7.60** Forgejo Actions CI Pipeline Completion (Envoy HTTPS Sim Gate, Playwright, Flutter & Pebble)
    - [ ] **7.61** Turnkey Demo Workstation Bootstrap, Smartphone + Physical Pebble Camera Setup Guide & Documentation Sync
+5. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
+   - [ ] **7.62** Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
+   - [ ] **7.63** Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
+   - [ ] **7.64** Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
+   - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
+   - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
+   - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
 
 ---
 
@@ -1016,3 +1023,72 @@ Closes remaining automated test coverage gaps across browsers, mobile, and weara
 * **Verification Gate:**
   * [offline] `scripts/setup-demo-workstation.sh --check-only` and markdown/link checks pass.
   * [cluster] Dry-run the presenter pre-flight and API/UI walkthrough steps against `thinker` with zero broken links, untrusted TLS errors, or failed actions.
+
+---
+
+### Phase 16: Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol Compliance & Hygiene (`7.62`–`7.67`)
+
+Remediates the security, protocol, and hygiene defects identified in the full-repo security & code review. Build, vet, and the full `go test -race ./...` suite passed at review time; the findings below are architectural and provisioning gaps not yet covered by the test suite.
+
+#### 7.62 Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
+* **Depends On:** None.
+* **Current Codebase State:** `internal/app/employeebff/facilities_routes.go` registers `POST /facilities/assets`, `/facilities/assets/{id}/maintenance`, `/facilities/logs/sync`, `/facilities/firmware/releases`, and `/facilities/ota/trigger` (plus `/api/v1` aliases) with **no session authentication, CSRF, or RBAC**, unlike the `quant_routes.go` and `ops_routes.go` groups on the same mux which wrap every route with `SessionAuthMiddleware` + `CSRFProtectMiddleware` + `RequireRoleMiddleware`. `internal/handler/handler.go` likewise registers `POST /api/v1/workforce/incidents`, `PUT /api/v1/workforce/incidents/{id}/status`, `POST /api/v1/workforce/leave-requests`, and `GET /api/v1/workforce/employees` bare, and the handlers in `internal/handler/incident_vhr_handlers.go` perform no internal session checks. The edge `HTTPRoute`s forward `employee-bff.oci.local` at `PathPrefix /` and `employee.oci.local` at `/api/`, and `bff-tier-network-policy` admits ingress from the gateway namespaces and the Cloudflare tunnel, so these routes are edge-reachable: any network client can create firmware releases, trigger OTA rollouts to habitat devices, fabricate safety incidents, and close or resolve real ones. `internal-bll` applies no downstream caller authorization on these gRPC methods.
+* **PR Scope:**
+  1. Wrap all facilities routes with `SessionAuthMiddleware` + `CSRFProtectMiddleware` + `RequireRoleMiddleware("facilities", "engineering", "admin")` following the `handleProtected` pattern in `internal/app/employeebff/quant_routes.go`.
+  2. Apply session auth + CSRF + role wrapping to incident create/update-status, leave-request creation, and employee listing routes in `internal/handler/handler.go` (incident creation may remain open to any authenticated employee; status changes require `ops`/`admin`/`veterinary` roles).
+  3. Add defense-in-depth authorization in `internal-bll` for `CreateFirmwareRelease`, `TriggerOTARollout`, `CreateIncident`, and `UpdateIncidentStatus` (actor metadata via `pkg/grpcutil` + fail-closed OPA/Rego checks).
+* **Verification Gate:**
+  * [offline] New router unit tests assert every employee-BFF mutating route returns `401` without a session and `403` without a valid CSRF header; `go test -race ./...` passes.
+  * [cluster] Unauthenticated `curl` against `https://employee-bff.oci.local/api/v1/facilities/ota/trigger` and `PUT /api/v1/workforce/incidents/{id}/status` returns `401`, and an authenticated facilities-role session succeeds end-to-end on `oci-dev`.
+
+#### 7.63 Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
+* **Depends On:** `7.62`.
+* **Current Codebase State:** `SessionAuthMiddleware` (`internal/app/employeebff/rbac.go`) validates session cookies and Bearer tokens but never verifies the `X-CSRF-Token` header; it only *sets* a CSRF cookie when one is missing. Double-submit enforcement exists solely in the ops and quant route groups, leaving cookie-authenticated workforce mutations (timesheet `POST`/`PUT`, `POST /api/v1/workforce/payroll/run`, review-cycle mutations, leave-status updates) vulnerable to cross-site request forgery, in violation of the AGENTS.md security invariant requiring `X-CSRF-Token` on all state-changing BFF requests. Overlaps the "Complete Double-Submit CSRF" scope of `7.54`.
+* **PR Scope:**
+  1. Introduce a shared protected-route helper in the Employee BFF that applies `CSRFProtectMiddleware` to every `POST`/`PUT`/`PATCH`/`DELETE`, and migrate the workforce, facilities, and incident registrations onto it.
+  2. Coordinate with `7.54` so the portal login flow seeds the CSRF cookie and portal JavaScript sends the `X-CSRF-Token` header on all mutating calls.
+* **Verification Gate:**
+  * [offline] Unit tests assert `403` on every mutating employee-BFF route when the `X-CSRF-Token` header is missing or mismatched.
+  * [cluster] Employee portal mutation flows (timesheets, payroll run, review cycles) pass the Playwright E2E suite with CSRF headers, and a forged cross-origin replay fails.
+
+#### 7.64 Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
+* **Depends On:** None.
+* **Current Codebase State:** `internal/app/customerbff/router.go` uses the deprecated `chimiddleware.RealIP`, which trusts the leftmost `X-Forwarded-For` value regardless of proxy trust (GHSA-3fxj-6jh8-hvhx, flagged by gopls). The login (`5`/`15min`) and deposit (`5`/`15min`) rate limiters key on `cachevalkey.ClientIP(req)`, so an attacker rotating spoofed `X-Forwarded-For` values bypasses per-IP limits; the employee-BFF Pebble ACK limiter uses the same keying.
+* **PR Scope:**
+  1. Replace `chimiddleware.RealIP` with a trusted-proxy-aware extractor that honors only the XFF chain appended by the Envoy Gateway (rightmost untrusted hop) in both BFF routers.
+  2. Apply the corrected client IP function consistently across all `cachevalkey.RateLimitMiddleware` and idempotency-key call sites.
+* **Verification Gate:**
+  * [offline] Unit tests: spoofed `X-Forwarded-For`/`X-Real-IP` headers do not change the rate-limit or idempotency keys.
+  * [cluster] Load tests through Envoy Gateway show per-true-IP limits enforced and spoofed-header floods no longer reset limiters.
+
+#### 7.65 Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
+* **Depends On:** None (related to `7.55`).
+* **Current Codebase State:** `scripts/init-openbao.sh` `read_secret_key` silently falls back to hardcoded default credentials when the OpenBao/ESO lookup comes up empty (Postgres `oci_secure_pass`, `ZITADEL_MASTERKEY`, RabbitMQ, Nextcloud admin password, Meilisearch master key), so a failed seed step deploys the platform on well-known repo-published credentials (fail-open). `k8s/monitoring/monitoring-secrets.yaml` additionally commits a static `kind: Secret` holding the Meilisearch master key (consumed by `prometheus.yaml`), and `k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml` commits a static Secret with Cloudflare placeholders, both violating the "never commit static `kind: Secret` credential manifests" invariant.
+* **PR Scope:**
+  1. Make `read_secret_key` fail-closed for every required secret: abort `init-openbao.sh` (or generate a cryptographically random value) instead of falling back to defaults, and remove all default credential literals from the script.
+  2. Replace `monitoring-secrets.yaml` with an `ExternalSecret` sourced from OpenBao, rotate the Meilisearch master key, and update the Prometheus scrape credentials accordingly.
+  3. Convert `ddns-updater.yaml` to a `*.template.yaml` like the adjacent `cloudflare-tunnel-secret.template.yaml`.
+* **Verification Gate:**
+  * [offline] `scripts/verify-ci-contracts.sh` asserts no `kind: Secret` with `stringData`/`data` values remains under `k8s/` (except `*.template.yaml`) and that `init-openbao.sh` contains no default credential fallbacks.
+  * [cluster] A fresh `oci-dev` seed deploys with all ExternalSecrets bound, the Prometheus Meili scrape target stays `UP`, and no default-credential log lines appear.
+
+#### 7.66 Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
+* **Depends On:** None.
+* **Current Codebase State:** `internal/saga/saga.go` and `internal/service/workforce/timesheets_payroll.go` construct `EventID` values as `evt-onboard-<UnixNano>` / `evt-ts-<UnixNano>` (not UUIDv7), use non-W3C or empty `CorrelationID`s, and emit a timesheet `EventType` (`workforce.timesheet_approved`) that does not match the published topic (`events.workforce.timesheet_approved.v1`), violating the Event Protocol Standard. These business-critical emissions (onboarding/offboarding saga completions, timesheet approvals feeding payroll, CA rotation, report generation) use `_ = publisher.Publish(...)` with no outbox backing (`pkg/outbox` exists and uses `uuid.NewV7` correctly), so a RabbitMQ outage permanently and silently loses events.
+* **PR Scope:**
+  1. Use `uuid.NewV7()` EventIDs, OTel trace-context CorrelationIDs, and topic-matching EventTypes in all envelope constructions (sagas, timesheets, schedulers).
+  2. Route saga completion, timesheet approval, and scheduler events through the transactional outbox pattern (`InsertTx` + `Forwarder`), or at minimum log and retry publish failures instead of discarding them.
+* **Verification Gate:**
+  * [offline] Unit tests assert every emitted `EventEnvelope` has a UUIDv7 `EventID`, a non-empty correlation ID, and an `EventType` equal to the publish topic.
+  * [cluster] A chaos test killing RabbitMQ mid-onboarding-saga shows the event delivered after recovery via outbox drain, with zero lost payroll events.
+
+#### 7.67 Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
+* **Depends On:** None.
+* **Current Codebase State:** Vendor request/response types (`alpaca.*`, `plaid.*`) leak beyond the driver packages into `internal/app/customerbll` (`server.go`, `orders.go`, `banking.go`) and `internal/service/core_invest/mock.go`, against the spirit of AGENTS.md rule 6 (field names are already generic and `upstream.go` redacts vendor text from upstream errors). `internal/app/employeebff/router.go` interpolates the raw `category` query parameter into a Meilisearch filter DSL string and echoes raw upstream errors to clients. The BFF AMQP cache-invalidation listeners (`cmd/customer-bff/main.go`, `cmd/employee-bff/main.go`) contradict the documented "no async queue consumers" BFF invariant without an explicit exception. The project carries 20 lint warnings (unused `writeGRPCError`, `HasPrefix`+`TrimPrefix` → `CutPrefix`, `interface{}` → `any`).
+* **PR Scope:**
+  1. Introduce domain-neutral request/response types at the broker/bank driver boundaries (or document the driver-type exception in AGENTS.md rule 6) so vendor identifiers stay confined to `pkg/broker/alpaca` and `pkg/bank/plaid`.
+  2. Validate the employee search `category` parameter against an allowlist and return generic error messages instead of raw upstream errors.
+  3. Resolve the 20 gopls/lint warnings and document the BFF cache-invalidation AMQP exception in AGENTS.md (or move the listener out of the BFF tier).
+* **Verification Gate:**
+  * [offline] `go vet ./...` and linters run clean; a contract grep asserts no vendor identifiers outside the allowed driver packages, manifests, mocks, and simulation code.
+  * [cluster] Employee portal search continues to function with allowlisted categories on `oci-dev`.
