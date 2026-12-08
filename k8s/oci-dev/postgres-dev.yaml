@@ -124,7 +124,7 @@ spec:
               memory: 256Mi
             limits:
 
-              cpu: 500m
+              cpu: 1000m
 
               memory: 512Mi
 
@@ -183,20 +183,15 @@ spec:
             - /bin/sh
             - -ec
             - |
-              mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest-metrics /tmp/pgbackrest
-              printf "pgbackrest_wal_archive_status 1\n" > /tmp/pgbackrest-metrics/metrics.prom
+              mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest /pgbackrest-metrics
+              printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+              mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
               # Render pgbackrest.conf from the template using the managed
               # cipher passphrase so the encryption key never appears in a
               # committed ConfigMap.
               sed -e "s|__PGBACKREST_CIPHER_PASS__|${PGBACKREST_REPO1_CIPHER_PASS}|" \
                   /etc/pgbackrest/pgbackrest.conf > /tmp/pgbackrest/pgbackrest.conf
               export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest
-              (
-                while true; do
-                  BODY=$(cat /tmp/pgbackrest-metrics/metrics.prom 2>/dev/null || printf "pgbackrest_wal_archive_status 1\n")
-                  printf "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" "${#BODY}" "${BODY}" | nc -l -p 9854 >/dev/null 2>&1 || sleep 1
-                done
-              ) &
               # Retry stanza creation until both PostgreSQL and the S3 bucket
               # bootstrap have settled; a single failed attempt previously
               # left every later backup and archive without a stanza.
@@ -213,6 +208,24 @@ spec:
                 echo "stanza-create failed after 60 attempts; aborting" >&2
                 exit 1
               fi
+              # Verify the stanza and repository are reachable before flipping
+              # the archive status to 1; keep the staleness timestamp fresh
+              # while waiting so PgBackRestArchiveMetricsStale stays quiet.
+              verified=""
+              for i in $(seq 1 12); do
+                if pgbackrest --stanza=oci info >/dev/null 2>&1; then
+                  verified=1
+                  break
+                fi
+                echo "archive verification failed (attempt ${i}/12); retrying in 5s" >&2
+                queued=0
+                for wal in /var/lib/postgresql/wal_archive/0*; do
+                  [ -f "$wal" ] && queued=$((queued+1))
+                done
+                printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$queued" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+                mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
+                sleep 5
+              done
               (
                 while true; do
                   ok=1
@@ -224,7 +237,16 @@ spec:
                       ok=0
                     fi
                   done
-                  printf "pgbackrest_wal_archive_status %d\npgbackrest_last_check_timestamp_seconds %d\n" "$ok" "$(date +%s)" > /tmp/pgbackrest-metrics/metrics.prom
+                  queued=0
+                  for wal in /var/lib/postgresql/wal_archive/0*; do
+                    [ -f "$wal" ] && queued=$((queued+1))
+                  done
+                  status=0
+                  if [ "$ok" = "1" ] && [ -n "$verified" ]; then
+                    status=1
+                  fi
+                  printf "pgbackrest_wal_archive_status %d\npgbackrest_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$status" "$queued" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+                  mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
                   sleep 2
                 done
               ) &
@@ -280,9 +302,6 @@ spec:
                   name: oci-dev-secrets
                   key: BLOBSTORE_SECRET_KEY
                   optional: true
-          ports:
-            - containerPort: 9854
-              name: back-metrics
           volumeMounts:
             - name: postgres-dev-storage
               mountPath: /var/lib/postgresql/data
@@ -293,6 +312,8 @@ spec:
             - name: pgbackrest-config
               mountPath: /etc/pgbackrest
               readOnly: true
+            - name: pgbackrest-metrics
+              mountPath: /pgbackrest-metrics
           resources:
             requests:
               cpu: 25m
@@ -300,6 +321,29 @@ spec:
             limits:
               cpu: 200m
               memory: 256Mi
+        - name: pgbackrest-metrics-server
+          image: docker.io/library/busybox:1.36
+          command:
+            - sh
+            - -ec
+            - |
+              if [ ! -s /pgbackrest-metrics/metrics ]; then
+                printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics
+              fi
+              exec busybox httpd -f -p 9854 -h /pgbackrest-metrics
+          ports:
+            - containerPort: 9854
+              name: back-metrics
+          volumeMounts:
+            - name: pgbackrest-metrics
+              mountPath: /pgbackrest-metrics
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
       volumes:
         - name: postgres-dev-storage
           persistentVolumeClaim:
@@ -315,6 +359,8 @@ spec:
         - name: pgbackrest-config
           configMap:
             name: pgbackrest-dev-config
+        - name: pgbackrest-metrics
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

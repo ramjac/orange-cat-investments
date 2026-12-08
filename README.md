@@ -824,11 +824,11 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
 ### Execution Phases
 
 1. **Phase 12 — Edge Gateway Cutover, Storage Telemetry & High-Concurrency Hardening (`7.48`–`7.52`):** Standard `:80`/`:443` Envoy Gateway cutover and legacy `Ingress` retirement, reliable `PgBackRest` `:9854` WAL metrics and backlog alerting, critical DaemonSet eviction protection and bounded memory limits, Nextcloud/PostgreSQL/`PgBouncer` concurrency tuning + Domain API DB error logging, and concurrent firmware OTA signing/versioning + customer bank account alignment.
-   - [ ] **7.48** Standard Port `80`/`443` Envoy Gateway Cutover, Legacy `Ingress` Retirement & `503` Upstream Mapping
-   - [ ] **7.49** Reliable `PgBackRest` Prometheus Exporter (`:9854`) & WAL Archive Queue Alerting
-   - [ ] **7.50** Critical DaemonSet Eviction Protection, Bounded Container Memory & Node LV Headroom
-   - [ ] **7.51** Nextcloud WebDAV Memory/Worker Tuning, PostgreSQL CPU Headroom, `PgBouncer` Pool Sizing & Domain DB Error Logging
-   - [ ] **7.52** Concurrent Firmware OTA Signing/Versioning Fix & Customer Bank Account Alignment
+   - [x] **7.48** Standard Port `80`/`443` Envoy Gateway Cutover, Legacy `Ingress` Retirement & `503` Upstream Mapping
+   - [x] **7.49** Reliable `PgBackRest` Prometheus Exporter (`:9854`) & WAL Archive Queue Alerting
+   - [x] **7.50** Critical DaemonSet Eviction Protection, Bounded Container Memory & Node LV Headroom
+   - [x] **7.51** Nextcloud WebDAV Memory/Worker Tuning, PostgreSQL CPU Headroom, `PgBouncer` Pool Sizing & Domain DB Error Logging
+   - [x] **7.52** Concurrent Firmware OTA Signing/Versioning Fix & Customer Bank Account Alignment
 2. **Phase 13 — Real Browser Identity (Full ZITADEL OIDC & Forgejo Auth), Portal Completeness & Live COTS Wiring (`7.53`–`7.55`):** Full ZITADEL OIDC Authorization Code + PKCE customer login (no 1-click bypass), Forgejo OAuth2/login + complete Double-Submit CSRF + live worker backtesting in the Employee Portal, and live COTS API token provisioning (`Frappe HR`, `ERPNext`, `Snipe-IT`, `Forgejo`) with zero remaining static secrets.
    - [ ] **7.53** Full ZITADEL OIDC Authorization-Code + PKCE Login for Customer BFF & Customer Portal (Zero 1-Click Bypass)
    - [ ] **7.54** Employee Portal Forgejo OAuth2 / Login Flow, Complete Double-Submit CSRF & Live Backtesting
@@ -848,12 +848,16 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
    - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
    - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
    - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
+6. **Phase 17 — Test Node Storage Durability & Recurring Disk-Pressure Elimination (`7.68`):** Remove the root cause of the recurring `thinker` `DiskPressure` incident so `scripts/prune-test-node.sh` stops being a weekly manual band-aid: expand the undersized root LV into the stranded `ubuntu-vg` capacity, add node filesystem saturation alerting, give the `:32000` registry and `oci-dev` WAL archival bounded retention, and make eviction recovery independent of the pods `DiskPressure` evicts. Root-cause analysis and the full fix inventory live in [`docs/runbooks/test-node-disk-maintenance.md`](docs/runbooks/test-node-disk-maintenance.md) §4.
+   - [ ] **7.68** Test Node Storage Durability: Root LV Headroom, Disk Saturation Alerting, Registry & WAL Retention
 
 ---
 
 ### Phase 12: Edge Gateway Cutover, Storage Telemetry & High-Concurrency Hardening (`7.48`–`7.52`)
 
 Resolves the P0/P1 infrastructure, concurrency, and observability defects identified in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md).
+
+> **Status (branch `phase-12-hardening`):** All five items (`7.48`–`7.52`) are implemented and their offline verification gates pass: `scripts/verify-ci-contracts.sh` (including new checks #37–#39 for the Envoy cutover, PgBackRest exporter/alerting, and DaemonSet eviction protection/memory bounds), `go vet ./...`, `go test -race ./...`, the `scripts/init.sql` assertion check, and OpenAPI validation. Notable outcomes beyond the original scope notes: firmware releases are now rejected at `internal-bll` before outbox persistence when unsigned or missing a valid SHA-256 checksum; simulator firmware versions are collision-free (timestamp + crypto nonce) and signing is mandatory; seeded customer IDs are aligned on the canonical UUIDs (`018e0000-0000-7000-8000-000000000099` Arthur, `018e0000-0000-7000-8000-000000000098` Chloe) shared by the SQL bootstrap seeds, `cmd/mock-bank` ledger ownership, the customer portal, and the simulation driver. Remaining: the per-item `[cluster]` verification gates against `thinker` (and the operator-side `thinker` root LV expansion + prune crontab from `7.50`). Per §7.0 Rule 5, these items move into Section 5 and are removed from Section 7 when the branch merges.
 
 #### 7.48 Standard Port `80`/`443` Envoy Gateway Cutover, Legacy `Ingress` Retirement & `503` Upstream Mapping
 * **Depends On:** None.
@@ -1092,3 +1096,21 @@ Remediates the security, protocol, and hygiene defects identified in the full-re
 * **Verification Gate:**
   * [offline] `go vet ./...` and linters run clean; a contract grep asserts no vendor identifiers outside the allowed driver packages, manifests, mocks, and simulation code.
   * [cluster] Employee portal search continues to function with allowlisted categories on `oci-dev`.
+
+---
+
+### Phase 17: Test Node Storage Durability & Recurring Disk-Pressure Elimination (`7.68`)
+
+Removes the root cause of the recurring `thinker` `DiskPressure` incident so `scripts/prune-test-node.sh` (and its weekly crontab) stops being a manual band-aid. The full root-cause analysis, observed failure signature, and fix inventory are documented in [`docs/runbooks/test-node-disk-maintenance.md`](docs/runbooks/test-node-disk-maintenance.md) §4 ("Root Cause & Permanent Remediation").
+
+#### 7.68 Test Node Storage Durability: Root LV Headroom, Disk Saturation Alerting, Registry & WAL Retention
+* **Depends On:** None.
+* **Current Codebase State:** `thinker`'s `~100 GiB` root LV (`/dev/mapper/ubuntu--vg-ubuntu--lv`) sits on a `931.5 GiB` NVMe with `~828 GiB` unallocated in `ubuntu-vg`, and every growth source (`microk8s-hostpath` PVCs, containerd image layers, `:32000` registry blobs, `oci-dev` WAL staging, journald) shares that one filesystem with zero headroom. Disk pressure has recurred repeatedly: on 2026-12-07 the node reached `0 bytes` available and `scripts/prune-test-node.sh` could only delete `12,501` `Failed`/`Succeeded` pod stubs, because the large consumers (`postgres-dev-0` WAL backlog, `container-registry/registry` blobs, `forgejo-runner` DinD cache) were themselves evicted and unreachable, so pressure returned within minutes. There is no node filesystem saturation alert, no registry retention between manual prunes, and the `oci-dev` PgBackRest `ERROR: [029]` cipher mismatch silently stalls WAL archival (`40+ GB` backlog). See runbook §4 for the complete failure signature and root causes.
+* **PR Scope:**
+  1. Expand `thinker`'s root LV into the stranded volume-group capacity (`sudo lvextend -l +100%FREE -r /dev/mapper/ubuntu--vg-ubuntu--lv`, runbook §3.2) as a documented one-time operator step and record the post-expansion `df -h /` headroom in the runbook.
+  2. Add node filesystem saturation alerting (`NodeFilesystemAlmostFree` / kubelet `nodefs` usage at `80%`/`90%`) to `k8s/monitoring/prometheus.yaml` so saturation is caught before kubelet evictions fire.
+  3. Add bounded retention for the two unbounded in-cluster growth sources: a recurring `:32000` registry GC/retention Job (or a registry storage quota) and a fix for the `oci-dev` PgBackRest `ERROR: [029]` cipher mismatch so WAL archival never silently stalls.
+  4. Set ephemeral-storage `requests`/`limits` on high-growth pods and add a host-level (SSH) disk-recovery path that does not depend on pods `DiskPressure` evicted, breaking the recovery chicken-and-egg.
+* **Verification Gate:**
+  * [offline] `scripts/verify-ci-contracts.sh` confirms the new `nodefs` saturation alert rules and the registry retention Job manifests are present and syntactically valid.
+  * [cluster] `thinker` reports `DiskPressure=False` with `>100 GiB` free root headroom after the LV expansion, the `nodefs` alert fires in Prometheus at the `80%` threshold in a staged test, and a simulated WAL backlog is reclaimed automatically without invoking `scripts/prune-test-node.sh`.

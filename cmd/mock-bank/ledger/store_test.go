@@ -16,7 +16,7 @@ func TestLedgerStore_SeedAndAccounts(t *testing.T) {
 		t.Errorf("unexpected Arthur balance: %+v", acc)
 	}
 
-	arthurAccounts := store.GetAccountsByOwner("cust-longterm-arthur")
+	arthurAccounts := store.GetAccountsByOwner(DefaultArthurOwnerID)
 	if len(arthurAccounts) != 2 {
 		t.Errorf("expected 2 accounts for Arthur, got %d", len(arthurAccounts))
 	}

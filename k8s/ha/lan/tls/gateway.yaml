@@ -230,7 +230,7 @@ data:
       type: Kubernetes
       kubernetes:
         shutdownManager:
-          image: docker.io/envoyproxy/gateway:v1.2.4
+          image: docker.io/envoyproxy/gateway:v1.9.4
 ---
 apiVersion: batch/v1
 kind: Job
@@ -254,7 +254,7 @@ spec:
         runAsUser: 65532
       containers:
         - name: certgen
-          image: docker.io/envoyproxy/gateway:v1.2.4
+          image: docker.io/envoyproxy/gateway:v1.9.4
           imagePullPolicy: IfNotPresent
           args:
             - certgen
@@ -265,6 +265,14 @@ spec:
                   fieldPath: metadata.namespace
             - name: KUBERNETES_CLUSTER_DOMAIN
               value: cluster.local
+          # Phase 12 (7.50): bound the one-shot certgen bootstrap Job.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -300,7 +308,7 @@ spec:
         runAsUser: 65532
       containers:
         - name: envoy-gateway
-          image: docker.io/envoyproxy/gateway:v1.2.4
+          image: docker.io/envoyproxy/gateway:v1.9.4
           imagePullPolicy: IfNotPresent
           args:
             - server
@@ -401,6 +409,103 @@ spec:
   controllerName: gateway.envoyproxy.io/gatewayclass-controller
   description: "OCI Zero-Trust Enterprise GatewayClass (Envoy Gateway)"
 ---
+# ==============================================================================
+# Envoy Gateway Data Plane Customization (Phase 12 / 7.48 + 7.50)
+# ==============================================================================
+# Binds the OCI edge gateway to the standard :80/:443 node ports so external
+# traffic reaches Envoy Gateway directly after the MicroK8s nginx-ingress
+# addon retirement (microk8s disable ingress). Envoy Gateway shifts privileged
+# listener ports by +10000 inside the unprivileged proxy container
+# (80 -> 10080, 443 -> 10443); the hostPort mappings below restore the
+# standard edge ports on every node. Bounded CPU/memory for the envoy and
+# shutdown-manager containers replaces the previous +Inf limits.
+# Requires the gateway.envoyproxy.io EnvoyProxy CRD (installed with the
+# Envoy Gateway control plane).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: oci-edge-envoy-proxy
+  namespace: oci-core
+  labels:
+    owner: emp-human-frank
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        container:
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              template:
+                spec:
+                  containers:
+                    - name: envoy
+                      ports:
+                        - containerPort: 10080
+                          hostPort: 80
+                          protocol: TCP
+                        - containerPort: 10443
+                          hostPort: 443
+                          protocol: TCP
+                    - name: shutdown-manager
+                      resources:
+                        requests:
+                          cpu: 10m
+                          memory: 32Mi
+                        limits:
+                          cpu: 200m
+                          memory: 128Mi
+---
+# ==============================================================================
+# Edge Unavailable-Backend 503 Mapping (Phase 12 / 7.48)
+# ==============================================================================
+# Envoy Gateway hardcodes an HTTP 500 direct_response for any route whose
+# backends resolve to 0 endpoints (scale-to-zero deployments), instead of the
+# 503 Service Unavailable that clients, Gatus probes, and the load-test
+# harness expect (upstream issues envoyproxy/gateway#6068 and #10604; the
+# behavior is unchanged through v1.9.x). Remapping it via
+# responseOverride.statusCode requires Envoy Gateway >= v1.3, so the control
+# plane is pinned at v1.9.4 (see the image references above and
+# scripts/deploy-k8s.sh). No released Envoy Gateway version can isolate the
+# zero-endpoint direct response from genuine upstream 500s (the `source`
+# match field is unreleased), so this override maps every edge 500 to 503:
+# retryable semantics for clients, and HighHTTP5xxErrorRate alerting is
+# unaffected because both codes remain 5xx.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: oci-edge-unavailable-503
+  namespace: oci-core
+  labels:
+    owner: emp-human-frank
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: oci-edge-gateway
+  responseOverride:
+    - match:
+        statusCodes:
+          - type: Value
+            value: 500
+      response:
+        statusCode: 503
+        contentType: text/plain
+        body:
+          type: Inline
+          inline: "Service Unavailable: no healthy upstream endpoints"
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -413,6 +518,11 @@ metadata:
     cert-manager.io/cluster-issuer: oci-lan-issuer
 spec:
   gatewayClassName: oci-gateway-class
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: oci-edge-envoy-proxy
   listeners:
     - name: http
       protocol: HTTP

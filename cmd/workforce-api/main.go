@@ -57,7 +57,8 @@ func main() {
 	defer pool.Close()
 	logger.Info("connected Workforce Domain API to PostgreSQL pool successfully")
 
-	repo := workforce.NewRepository(pool)
+	// Phase 12 (7.51): structured slog.Error diagnostics for pgxpool/PgBouncer failures.
+	repo := workforce.NewRepository(dbpool.WithLogging(pool, "workforce"))
 	svc := workforce_svc.NewService(repo)
 
 	var tlsConfig *tls.Config

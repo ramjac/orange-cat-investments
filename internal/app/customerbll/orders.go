@@ -93,7 +93,13 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	case "market":
 		quote, qErr := s.trustedMarketQuote(ctx, in.Symbol, in.Side)
 		if qErr != nil || quote <= 0 {
-			s.log().Error("trusted market quote unavailable; failing closed", "error", qErr, "symbol", in.Symbol)
+			// Sanitize before logging: the broker driver embeds vendor
+			// names in its API errors (Phase 12 / 7.51 vendor hygiene).
+			quoteErr := "non-positive quote from broker"
+			if qErr != nil {
+				quoteErr = sanitizeVendorNames(qErr.Error())
+			}
+			s.log().Error("trusted market quote unavailable; failing closed", "error", quoteErr, "symbol", in.Symbol)
 			return nil, status.Error(codes.Unavailable, "trusted market quote unavailable; market order notional cannot be estimated")
 		}
 		referencePrice = quote

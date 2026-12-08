@@ -1,3 +1,34 @@
+# ==============================================================================
+# Nextcloud WebDAV Memory / Worker Tuning (Phase 12 / 7.51)
+# ==============================================================================
+# Under 16w/32w concurrent WebDAV load the default Apache prefork worker pool
+# multiplied past the container memory limit and the kubelet OOMKilled
+# nextcloud 5x. Cap mpm_prefork MaxRequestWorkers and the per-process PHP
+# memory_limit so concurrent WebDAV writes queue in Apache instead of
+# OOMKill-ing the pod (8 workers x 512M ceiling with typical per-request RSS
+# far below, inside the 2Gi container limit).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nextcloud-tuning
+  namespace: oci-internal
+  labels:
+    app: nextcloud
+data:
+  mpm_prefork.conf: |
+    <IfModule mpm_prefork_module>
+        StartServers             2
+        MinSpareServers          2
+        MaxSpareServers          6
+        MaxRequestWorkers        8
+        MaxConnectionsPerChild   100
+    </IfModule>
+  oci-tuning.ini: |
+    ; Phase 12 (7.51): bound per-process PHP memory so concurrent WebDAV
+    ; writes cannot multiply past the 2Gi container memory limit.
+    memory_limit = 512M
+    max_execution_time = 120
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -59,6 +90,17 @@ spec:
           volumeMounts:
             - name: nextcloud-data
               mountPath: /var/www/html
+            # Phase 12 (7.51): static tuning files. subPath ConfigMap mounts
+            # are intentional for single additive config files (no secret or
+            # certificate material) and apply on pod restart.
+            - name: nextcloud-tuning
+              mountPath: /etc/apache2/mods-available/mpm_prefork.conf
+              subPath: mpm_prefork.conf
+              readOnly: true
+            - name: nextcloud-tuning
+              mountPath: /usr/local/etc/php/conf.d/oci-tuning.ini
+              subPath: oci-tuning.ini
+              readOnly: true
           resources:
             requests:
               cpu: 250m
@@ -92,6 +134,9 @@ spec:
         - name: nextcloud-data
           persistentVolumeClaim:
             claimName: nextcloud-data-pvc
+        - name: nextcloud-tuning
+          configMap:
+            name: nextcloud-tuning
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

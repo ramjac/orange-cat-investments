@@ -36,7 +36,7 @@ func TestClient_LinkAndAccounts(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Create link token
-	linkToken, err := client.CreateLinkToken(ctx, "cust-longterm-arthur")
+	linkToken, err := client.CreateLinkToken(ctx, ledger.DefaultArthurOwnerID)
 	if err != nil {
 		t.Fatalf("failed to create link token: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestClient_LinkAndAccounts(t *testing.T) {
 	}
 
 	// 2. Exchange public token
-	accessToken, err := client.ExchangePublicToken(ctx, "public_token_sample", "cust-longterm-arthur")
+	accessToken, err := client.ExchangePublicToken(ctx, "public_token_sample", ledger.DefaultArthurOwnerID)
 	if err != nil {
 		t.Fatalf("failed to exchange public token: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestClient_LinkAndAccounts(t *testing.T) {
 	}
 
 	// 3. Get accounts by owner
-	accounts, err := client.GetAccounts(ctx, "cust-longterm-arthur")
+	accounts, err := client.GetAccounts(ctx, ledger.DefaultArthurOwnerID)
 	if err != nil {
 		t.Fatalf("failed to get accounts: %v", err)
 	}

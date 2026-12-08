@@ -201,11 +201,53 @@ fi
 
 echo ""
 echo "Deploying Kubernetes Gateway API v1 CRDs, Envoy Gateway Controller & Edge Gateway (oci-edge-gateway)..."
+# Phase 12 (7.48): the Envoy data plane binds standard :80/:443 via hostPort
+# (EnvoyProxy oci-edge-envoy-proxy). The MicroK8s nginx-ingress addon holds
+# those same node ports, so the cutover requires disabling it first. The
+# addon runs as a DaemonSet in the 'ingress' namespace on MicroK8s (older
+# layouts may carry a kube-system Deployment), so check both locations.
+if kubectl get daemonset nginx-ingress-microk8s-controller -n ingress &>/dev/null ||
+   kubectl get deployment nginx-ingress-microk8s-controller -n kube-system &>/dev/null; then
+    echo "WARNING: MicroK8s nginx-ingress addon is still enabled and holds node ports 80/443."
+    echo "         Envoy Gateway :80/:443 cutover (Phase 12 / 7.48) requires: microk8s disable ingress"
+    echo "         Envoy pods will stay in Pending/ContainerCreating (host port already allocated) until then."
+fi
+# Phase 12 (7.48): the 500->503 zero-endpoint responseOverride
+# (BackendTrafficPolicy oci-edge-unavailable-503) requires Envoy Gateway
+# >= v1.3 (responseOverride.statusCode was added in v1.3.0; v1.2.x hardcodes
+# a 500 direct_response for 0-endpoint backends with no remap path, see
+# envoyproxy/gateway#6068 / #10604). Pin the control plane to the current
+# stable release; the image references in k8s/ha/lan/tls/gateway.yaml
+# (certgen Job, controller Deployment, shutdownManager) stay in sync.
+EG_HELM_VERSION="v1.9.4"
 if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     if command -v helm &>/dev/null; then
-        helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.2.4 \
+        helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version "${EG_HELM_VERSION}" \
             -n envoy-gateway-system --create-namespace --wait || true
     fi
+else
+    # Upgrade an existing Helm-managed control plane in place when its image
+    # predates the pinned version; helm upgrade also refreshes the
+    # gateway.envoyproxy.io CRDs that EnvoyProxy/BackendTrafficPolicy need.
+    running_eg_image="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
+        -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
+    if [[ "${running_eg_image}" != *"${EG_HELM_VERSION}"* ]] && command -v helm &>/dev/null; then
+        existing_eg_release="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
+            -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null || true)"
+        if [[ -n "${existing_eg_release}" ]]; then
+            echo "  Upgrading Helm-managed envoy-gateway (${running_eg_image:-<unknown image>}) -> ${EG_HELM_VERSION}..."
+            helm upgrade "${existing_eg_release}" oci://docker.io/envoyproxy/gateway-helm --version "${EG_HELM_VERSION}" \
+                -n envoy-gateway-system --wait || true
+        else
+            echo "WARNING: envoy-gateway runs ${running_eg_image:-<unknown image>} but is not Helm-managed;"
+            echo "         the manifest bundle below rolls the control plane forward to ${EG_HELM_VERSION}."
+        fi
+    fi
+fi
+if ! kubectl get crd envoyproxies.gateway.envoyproxy.io &>/dev/null; then
+    echo "WARNING: EnvoyProxy CRD (gateway.envoyproxy.io) not installed; the EnvoyProxy and"
+    echo "         BackendTrafficPolicy documents in gateway.yaml cannot apply until the"
+    echo "         Envoy Gateway CRDs are present (a Helm install/upgrade installs them)."
 fi
 if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     helm_release="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
@@ -217,7 +259,7 @@ if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; the
         echo "  envoy-gateway is Helm-managed (release ${helm_release}); applying only CRD/GatewayClass/Gateway resources..."
         python3 -c '
 import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway")]
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway", "EnvoyProxy", "BackendTrafficPolicy")]
 print(yaml.safe_dump_all(docs, sort_keys=False))
 ' "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" | kubectl apply -f - || true
     else

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/orange-cat-investments/oci/pkg/envelope"
@@ -69,6 +70,15 @@ func (s *Server) CreateFirmwareRelease(ctx context.Context, in *facilitiesv1.Cre
 	if s.facClient == nil {
 		return nil, status.Error(codes.Unavailable, "facilities client not configured")
 	}
+	// Phase 12 (7.52): fail fast on unsigned or malformed OTA releases before
+	// the domain API persists them and emits events.facilities.ota_triggered.v1,
+	// which oci-worker would otherwise reject into the DLQ under concurrent load.
+	if strings.TrimSpace(in.CosignSignature) == "" {
+		return nil, status.Error(codes.InvalidArgument, "cosign_signature is required for firmware releases")
+	}
+	if !isSHA256Hex(in.Checksum) {
+		return nil, status.Error(codes.InvalidArgument, "checksum must be a 64-character SHA-256 hex digest")
+	}
 	res, err := s.facClient.CreateFirmwareRelease(ctx, in)
 	if err != nil {
 		return res, s.logDomainError("facilities-api", "CreateFirmwareRelease", err)
@@ -84,6 +94,23 @@ func (s *Server) CreateFirmwareRelease(ctx context.Context, in *facilitiesv1.Cre
 		}
 	}
 	return res, nil
+}
+
+// isSHA256Hex reports whether value is a 64-character SHA-256 hex digest
+// (case-insensitive, surrounding whitespace tolerated).
+func isSHA256Hex(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) != 64 {
+		return false
+	}
+	for _, r := range trimmed {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) ListFirmwareReleases(ctx context.Context, in *facilitiesv1.ListFirmwareReleasesRequest) (*facilitiesv1.ListFirmwareReleasesResponse, error) {

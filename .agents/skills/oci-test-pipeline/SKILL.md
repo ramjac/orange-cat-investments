@@ -16,9 +16,9 @@ Use this skill to verify the current state of the OCI codebase. Follow these seq
 
 ## Guiding Rules (Stay Focused)
 
-1. **Do not get sidetracked:** Focus exclusively on the testing, deployment, and simulation sequence. Do not refactor unrelated components, reformat clean files, or pursue tangential ideas.
+1. **Do not get sidetracked:** Focus exclusively on the testing, deployment, and simulation sequence. Do not refactor unrelated components, reformat clean files, or pursue tangential ideas. Do not look whether deployment is needed or not. Do not try to figure out what the currently running versions are before running this deployment. Doing has repeatedly caused you to become sidetracked and fail before. Only engage in such analysis if deployment fails.
 2. **Always use the exact test command:** Always run the complete test suite with `go test -v -race ./...`. Do not switch to testing individual sub-packages or running ad-hoc command variants with custom flags.
-3. **No rabbit holes on cluster outages:** If the test Kubernetes cluster is offline or unreachable, record the status and proceed immediately to simulation.
+3. **No rabbit holes on cluster outages:** If the test Kubernetes cluster is offline or unreachable, record the status and report that you can't proceed.
 
 ---
 

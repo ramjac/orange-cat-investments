@@ -57,7 +57,8 @@ func main() {
 	defer pool.Close()
 	logger.Info("connected Core Invest Domain API to PostgreSQL pool successfully")
 
-	repo := core_invest_repo.NewRepository(pool)
+	// Phase 12 (7.51): structured slog.Error diagnostics for pgxpool/PgBouncer failures.
+	repo := core_invest_repo.NewRepository(dbpool.WithLogging(pool, "core_invest"))
 	svc := core_invest_svc.NewService(repo)
 
 	var tlsConfig *tls.Config

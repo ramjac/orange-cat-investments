@@ -42,6 +42,12 @@ Prunes idle `forgejo-runner` DinD cache, deletes `oci-dev` WAL staging copies **
 ./scripts/prune-test-node.sh
 ```
 
+**Scheduled maintenance (Phase 12 / 7.50):** install the following crontab entry on the operator host that holds `thinker-kube.config` so disk reclamation never depends on manual intervention (weekly, Sunday 04:30 local, logged for audit):
+```cron
+30 4 * * 0 cd /home/ramjac/orange-cat-investments && KUBECONFIG=/home/ramjac/orange-cat-investments/thinker-kube.config ./scripts/prune-test-node.sh >> /tmp/prune-test-node.cron.log 2>&1
+```
+The script is idempotent and skips destructive steps when a CI job is active or S3 archival cannot be verified, so unattended weekly runs are safe. The one-time root LV expansion (§3.2) is *not* scheduled; it is a permanent host operation.
+
 ### 2.3 Recovering from `oci-dev` PgBackRest Cipher Mismatch (`ERROR: [029]`)
 If `oci-dev/postgres-dev-0` logs `ERROR: [029]: unable to load info file '/pgbackrest/postgres-dev/archive/oci/archive.info'`, pass `--reset-dev-wal-stanza`. Historical `ERROR: [029]` entries in old log files only produce a warning on routine runs — they never trigger an automatic wipe, so a previously recovered incident cannot delete today's healthy backups:
 ```bash
@@ -104,3 +110,47 @@ sudo lvextend -L +200G -r /dev/mapper/ubuntu--vg-ubuntu--lv
 # Verify new filesystem capacity
 df -h /
 ```
+
+---
+
+## 4. Root Cause & Permanent Remediation (Why Disk Pressure Recurs)
+
+> [!NOTE]
+> `scripts/prune-test-node.sh` and the weekly crontab in §2.2 are a **band-aid, not a fix**. Disk pressure on `thinker` has recurred repeatedly even after automated pruning, because the script can only reclaim space on pods that are still `Running` — and the largest consumers sit on pods that `DiskPressure` itself evicts. This section records the underlying root causes and the permanent remediation so recurring manual/cron cleanup is no longer required.
+
+### 4.1 Observed Failure Signature (2026-12-07 incident)
+
+| Symptom | Observation |
+| :--- | :--- |
+| Root filesystem saturated | `nodefs` `105 GiB` capacity, `0 bytes` available, `~100 GiB` used |
+| Pressure returns after prune | Deleting `12,501` `Failed`/`Succeeded` pod stubs cleared `DiskPressure` for only a few minutes before it flipped back to `True` |
+| Reclaim targets unreachable | `postgres-dev-0` (WAL staging), `container-registry/registry` (`:32000` blobs), and `forgejo-runner` (DinD cache) were all `Evicted`/`ContainerStatusUnknown`, so prune steps 1, 2, 5, and 6 were skipped |
+| kubelet thrashing | Repeated `EvictionThresholdMet: Attempting to reclaim ephemeral-storage` and `InvalidDiskCapacity: invalid capacity 0 on image filesystem` |
+
+### 4.2 Root Causes
+
+1. **Undersized root LV with stranded capacity.** Ubuntu's default installer provisions a `~100 GiB` root LV (`/dev/mapper/ubuntu--vg-ubuntu--lv`) on a `931.5 GiB` NVMe, leaving `~828 GiB` unallocated in `ubuntu-vg`. Every growth source — `microk8s-hostpath` PVCs, containerd image layers, `:32000` registry blobs, WAL staging, and journald — shares that one small filesystem with **zero headroom**.
+2. **No storage quota on `microk8s-hostpath`.** PVCs are unbounded, so a single runaway directory (e.g. the `oci-dev` WAL staging backlog) can consume the entire volume.
+3. **Unbounded growth with no built-in retention.**
+   * The `:32000` registry accumulates `16+` images per CI commit plus Cosign `.sig`/`.att`/`.sbom` artifacts; nothing prunes between manual runs.
+   * `oci-dev` PgBackRest `ERROR: [029]` (cipher mismatch after secret rotation) silently stalls WAL archival, letting `/var/lib/postgresql/wal_archive` grow `40+ GB`.
+   * `forgejo-runner` BuildKit/DinD layers accumulate `10–15+ GB`.
+   * Eviction storms leave thousands of `Failed`/`Succeeded` pod objects in MicroK8s `dqlite` and kubelet pod directories.
+4. **Recovery chicken-and-egg.** At `100%` disk the kubelet taints the node `node.kubernetes.io/disk-pressure:NoSchedule` and evicts the very pods that hold or reclaim the bloat. Those pods cannot reschedule, so the automated prune script can only delete pod stubs — the large consumers remain and the disk refills.
+5. **No early warning.** Usage goes `0% → 100% → evictions` with no alert at `80%`, so every occurrence is a reactive incident rather than a scheduled reclaim.
+
+### 4.3 Permanent Remediation (eliminate the weekly manual prune)
+
+| # | Fix | Type | Effect |
+| :--- | :--- | :--- | :--- |
+| 1 | **Expand the root LV** (`sudo lvextend -L +200G -r /dev/mapper/ubuntu--vg-ubuntu--lv`, or `-l +100%FREE` to consume all free space — §3.2) | One-time host op | Converts `~828 GiB` of stranded capacity into headroom; the single highest-impact change |
+| 2 | **Node disk-usage alerting** — Prometheus `NodeFilesystemAlmostFree` / kubelet `nodefs` usage at `80%`/`90%` (monitoring stack, Phase 14) | Manifest | Catches saturation before kubelet evictions fire |
+| 3 | **Registry retention/GC as a recurring in-cluster Job** (or a registry storage quota) | Manifest | Stops `:32000` blob accumulation between runs |
+| 4 | **Fix the PgBackRest `ERROR: [029]` cipher mismatch** at secret rotation so WAL archival never silently stalls | Code/config | Removes the `40+ GB` WAL backlog source |
+| 5 | **Ephemeral-storage `requests`/`limits` on high-growth pods** + eviction protection for reclaim-critical DaemonSets | Manifest | Makes kubelet accounting correct and keeps reclaim paths schedulable under pressure |
+| 6 | **Host-level (SSH) recovery path** that does not depend on evicted pods | Script/runbook | Breaks the chicken-and-egg when the disk is already full |
+
+Keep the weekly `prune-test-node.sh` crontab (§2.2) as **defense-in-depth**, but after fixes 1–4 land the script should become a rare manual fallback rather than a weekly necessity.
+
+> [!IMPORTANT]
+> Items 1–6 are open operational work and are **not** yet implemented. Until the root LV is expanded (fix 1), `thinker` will keep returning to `DiskPressure` no matter how often the prune script runs.

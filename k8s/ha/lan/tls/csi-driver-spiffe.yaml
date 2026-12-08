@@ -199,6 +199,10 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: cert-manager-csi-driver-spiffe
+      # SPIFFE mTLS SVID mounts must survive kubelet DiskPressure evictions:
+      # without system-node-critical priority every SPIFFE-backed pod stalls
+      # in ContainerCreating during node disk pressure incidents (Phase 12 / 7.50).
+      priorityClassName: system-node-critical
       containers:
         - name: node-driver-registrar
           securityContext:

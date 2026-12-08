@@ -1,6 +1,7 @@
 # Persona: Chloe Spark
 
-* **Customer ID:** `cust-active-chloe`
+* **Customer ID:** `018e0000-0000-7000-8000-000000000098` (canonical, matches `core_invest.investment_portfolios.customer_id` and mock-bank ledger ownership)
+* **Simulation Persona Handle:** `cust-active-chloe`
 * **Customer Type:** Retail Investor
 * **Investor Profile:** Short-Term Momentum & High-Frequency Alpha Trader
 * **Target Fund:** OCI Tactical Zoomies Alpha
