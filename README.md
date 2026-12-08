@@ -809,7 +809,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md) and end-to-end live demo readiness review, and the full-repo security & code review).
+Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -850,6 +850,10 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
    - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
 6. **Phase 17 — Test Node Storage Durability & Recurring Disk-Pressure Elimination (`7.68`):** Remove the root cause of the recurring `thinker` `DiskPressure` incident so `scripts/prune-test-node.sh` stops being a weekly manual band-aid: expand the undersized root LV into the stranded `ubuntu-vg` capacity, add node filesystem saturation alerting, give the `:32000` registry and `oci-dev` WAL archival bounded retention, and make eviction recovery independent of the pods `DiskPressure` evicts. Root-cause analysis and the full fix inventory live in [`docs/runbooks/test-node-disk-maintenance.md`](docs/runbooks/test-node-disk-maintenance.md) §4.
    - [ ] **7.68** Test Node Storage Durability: Root LV Headroom, Disk Saturation Alerting, Registry & WAL Retention
+7. **Phase 18 — Sustained-Concurrency Hardening: COTS Edge Path Resilience, Simulation Bank Link Bootstrap & Load Harness Readiness (`7.69`–`7.71`):** Harden the edge-to-COTS request path and the load-test harness itself from the 2026-12-08 32-worker/600s sustained load test against `thinker` (`oci-dev` + `oci-internal`): transient Envoy `no_healthy_upstream` 503s on the Forgejo/Nextcloud routes and Employee BFF proxy latency that survive `7.51`, simulation bank-account link failures that regressed against `7.52`'s gate (414/414 `arthur_schedule_recurring_ach_deposit` failures), and harness/runbook gaps that block full verification (unprovisioned cosign key, disabled `metrics-server`, stale NGINX-era runbook prose).
+   - [ ] **7.69** COTS Edge Path Resilience Under Sustained Concurrency (Envoy Upstream Health & Employee BFF Proxy Budget)
+   - [ ] **7.70** Simulation Customer Bank Account Link Bootstrap & Retention Safety (`oci-dev`)
+   - [ ] **7.71** Load Test Harness & Runbook Readiness (Cosign Key Provisioning, `metrics-server`, Envoy Doc Sync)
 
 ---
 
@@ -1114,3 +1118,42 @@ Removes the root cause of the recurring `thinker` `DiskPressure` incident so `sc
 * **Verification Gate:**
   * [offline] `scripts/verify-ci-contracts.sh` confirms the new `nodefs` saturation alert rules and the registry retention Job manifests are present and syntactically valid.
   * [cluster] `thinker` reports `DiskPressure=False` with `>100 GiB` free root headroom after the LV expansion, the `nodefs` alert fires in Prometheus at the `80%` threshold in a staged test, and a simulated WAL backlog is reclaimed automatically without invoking `scripts/prune-test-node.sh`.
+
+---
+
+### Phase 18: Sustained-Concurrency Hardening: COTS Edge Path Resilience, Simulation Bank Link Bootstrap & Load Harness Readiness (`7.69`–`7.71`)
+
+Hardens the edge-to-COTS request path and the load-test harness from the findings of the 2026-12-08 32-worker/600s sustained load test against `thinker` (worker logs under `/tmp/oci_load_test`, methodology in [`docs/runbooks/cluster-load-testing.md`](docs/runbooks/cluster-load-testing.md)): transient Envoy upstream unhealthiness and Employee BFF proxy latency that survive `7.51`'s tuning, simulation bank-link state that regressed against `7.52`'s gate, and harness/runbook gaps that block full post-test verification.
+
+#### 7.69 COTS Edge Path Resilience Under Sustained Concurrency (Envoy Upstream Health & Employee BFF Proxy Budget)
+* **Depends On:** `7.48`, `7.51`.
+* **Current Codebase State:** The 2026-12-08 32-worker/600s sustained load test against `thinker` (414 completed runs, 32,706 actions, 90.1% success) exposed a degraded edge-to-COTS path that survives `7.51`'s tuning (this run recorded `0` `nextcloud` OOMKills) but was not addressed by it. The Envoy data plane returned `503` `no_healthy_upstream` ~973 times (sustained 65–100/min across the whole run, collapsing only as workers drained) on the `oci-internal` routes for `forgejo.oci.local` and `nextcloud.oci.local` even though both backends kept Ready endpoints and zero pod restarts for the entire campaign; `oci-internal` has no `BackendTrafficPolicy`/`BackendConfigPolicy` objects (no active health checks, no outlier detection, no per-host connection limits). BFF-proxied COTS writes hit the simulator's 10s client deadline at sustained rates (~65–87 timeout errors/min, dominated by Employee BFF → Nextcloud document creation), and runbook-method latency shows Employee BFF (HR & sagas) at P50 2,254ms / P95 4,472ms and Ops/wearables at P50 2,274ms versus Customer BFF P50 32–58ms and Facilities P50 113ms. After the run, direct probes returned 200 and Envoy upstream logs were clean, indicating transient per-request upstream unhealthiness under concurrency rather than a backend outage; `7.48` only mapped `0`-endpoint `UH` responses to `503` and did not address `UH` while endpoints are Ready.
+* **PR Scope:**
+  1. Add `BackendTrafficPolicy` (or `EnvoyProxy` cluster tuning) for the `oci-internal` COTS routes (Forgejo, Nextcloud): active health checks, outlier detection with bounded ejection, and connection/pending-request limits sized for 32+ concurrent simulator workers; document the chosen values in [`docs/runbooks/cluster-load-testing.md`](docs/runbooks/cluster-load-testing.md).
+  2. Give the Employee BFF's Nextcloud/Forgejo proxy calls an explicit per-hop timeout/retry budget (complete or fail fast well inside the simulator's 10s client deadline, with bounded retries and connection reuse) so proxied COTS writes stop consuming the full client deadline.
+  3. Root-cause the ~2.3s P50 of the Ops/wearables domain (not COTS-proxied) — `ops-api`/`oci-pebble-proxy` DB or Valkey contention under concurrency — and fix or document the bottleneck.
+* **Verification Gate:**
+  * [offline] `scripts/verify-ci-contracts.sh` confirms the new `BackendTrafficPolicy` manifests for the `oci-internal` COTS routes are present and pass `kubectl --dry-run` validation.
+  * [cluster] A repeat 32-worker/600s load run records `0` Envoy `no_healthy_upstream` 503s on the `forgejo.oci.local` / `nextcloud.oci.local` routes, `0` client-deadline timeouts on BFF-proxied COTS writes, and Employee BFF domain P95 < 1,000ms.
+
+#### 7.70 Simulation Customer Bank Account Link Bootstrap & Retention Safety (`oci-dev`)
+* **Depends On:** `7.52`.
+* **Current Codebase State:** Despite `7.52`'s canonical customer ID alignment and its 100%-pass cluster gate for `arthur_schedule_recurring_ach_deposit`, the 2026-12-08 32-worker/600s load test failed that action on all 414 completed runs with `422 no linked bank accounts found for customer`, while the CI simulation gate against the same deployment passed immediately beforehand. Candidate causes to root-cause: (a) `cmd/mock-bank`'s in-memory link/ledger state (`external-sim` is stateless in-memory by design) is wiped on pod restart and not re-established before deposit scheduling; (b) runtime-created bank-link rows in `postgres-dev` are not protected as seed rows, so `dev-db-retention` / `scripts/prune-dev-db.sh` campaigns drop them between runs; (c) concurrent workers racing the same persona's link-creation path.
+* **PR Scope:**
+  1. Root-cause the 414/414 failures: inspect the `customer-bll` bank-link lookup, the `postgres-dev` link tables, and `mock-bank` ledger state after a load campaign and a retention run.
+  2. Make the persona bank-account link an idempotent guaranteed pre-step: seed protected baseline link rows (all 3 SQL bootstrap copies + `scripts/seed-dev.sql`) or have the simulator link-then-verify before scheduling, with retry on `422`.
+  3. Ensure `dev-db-retention` / `scripts/prune-dev-db.sh` treat bank-link rows as protected seed rows and extend the dry-run seed-preservation assertions to cover them.
+* **Verification Gate:**
+  * [offline] `go test -race ./simulation/...` passes and the retention dry-run assertions cover the protected bank-link rows.
+  * [cluster] A 32-worker/600s load campaign, and a repeat run after retention pruning, achieve `100%` pass on `arthur_schedule_recurring_ach_deposit`.
+
+#### 7.71 Load Test Harness & Runbook Readiness (Cosign Key Provisioning, `metrics-server`, Envoy Doc Sync)
+* **Depends On:** `7.48`, `7.52`.
+* **Current Codebase State:** The external load-test harness has three execution/verification gaps: (1) `COSIGN_KEY_FILE` is not provisioned on the external workstation, so `bob_publish_and_rollout_firmware` fails fast on all 414 runs (by design per `7.52`, but the simulation signing key has no generation/storage/documentation path for load-test workstations); (2) MicroK8s `metrics-server` is not running (no pod in `kube-system`, `kubectl top` returns `Metrics API not available`), so the post-test resource verification in [`docs/runbooks/cluster-load-testing.md`](docs/runbooks/cluster-load-testing.md) §4/§6 cannot run as written; (3) runbook §1.2 still describes the retired NGINX dialing path (`OCI_INGRESS_IP:80`, "NGINX / MicroK8s Ingress") even though `7.48` cut the edge over to Envoy `:443` (only `scripts/run-load-test.sh` was updated).
+* **PR Scope:**
+  1. Add a cosign signing-key bootstrap for the simulation firmware action (e.g., `scripts/generate-cosign-sim-key.sh` generating a gitignored ECDSA key at a documented path, referenced by `COSIGN_KEY_FILE` in the load-test runbook and the CI sim gate) so external load-test runs stop failing the OTA action `100%`.
+  2. Re-enable the MicroK8s `metrics-server` addon on `thinker` as a documented operator step (runbook §2) and add a runbook pre-flight check that `kubectl top nodes` responds before workers are dispatched.
+  3. Update `docs/runbooks/cluster-load-testing.md` (§1.2 and related references) for the Envoy `:443` cutover: `OCI_INGRESS_IP` dials the Envoy Gateway standard ports preserving SNI/Host, and record the 2026-12-08 run as the reference baseline (32w/600s, verified analysis commands).
+* **Verification Gate:**
+  * [offline] Markdown/link checks pass and shellcheck is clean on the new key-bootstrap script.
+  * [cluster] `kubectl top nodes` responds on `thinker`, and a 1-worker load-test run with `COSIGN_KEY_FILE` set completes `bob_publish_and_rollout_firmware` without fail-fast.
