@@ -37,10 +37,13 @@ type Client struct {
 	httpClient    *http.Client
 	perHopTimeout time.Duration
 
-	// nativeWebDAVMode latches true once a custom REST probe (/nextcloud/api/v1/*
-	// or /apps/groupfolders/*) returns an HTML/404/405 fallback, avoiding wasted
-	// round-trips against vanilla Nextcloud 28 on every subsequent call.
-	nativeWebDAVMode atomic.Bool
+	// Per-API capability latches: each custom REST area (/nextcloud/api/v1/documents,
+	// /nextcloud/api/v1/calendar, /apps/groupfolders) falls back independently once its
+	// own endpoint proves unavailable (vanilla Nextcloud HTML fallback or unserved
+	// route), so one missing app or resource 404 cannot disable the other areas.
+	docsAPIUnavailable         atomic.Bool
+	calendarAPIUnavailable     atomic.Bool
+	groupFoldersAPIUnavailable atomic.Bool
 	// knownWebDAVDirs caches WebDAV collection paths already verified via MKCOL.
 	knownWebDAVDirs sync.Map
 
@@ -250,11 +253,17 @@ func readBoundedBody(r io.Reader) []byte {
 	return b
 }
 
-func isNonJSONFallback(resp *http.Response, body []byte) bool {
+// isEndpointAbsent reports whether a response proves the custom REST endpoint
+// itself is not served (vanilla Nextcloud HTML fallback, unknown route, or
+// unsupported method). A JSON 404 is the API's own error response for a
+// missing resource and must not be treated as endpoint absence; otherwise a
+// single missing document would permanently disable live remote data for all
+// document, calendar, and group-folder APIs.
+func isEndpointAbsent(resp *http.Response, body []byte) bool {
 	if resp == nil {
 		return false
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+	if resp.StatusCode == http.StatusMethodNotAllowed {
 		return true
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -263,6 +272,9 @@ func isNonJSONFallback(resp *http.Response, body []byte) bool {
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '<' {
+		return true
+	}
+	if resp.StatusCode == http.StatusNotFound && !strings.Contains(ct, "json") {
 		return true
 	}
 	return false
@@ -481,7 +493,7 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 		return &created, nil
 	}
 
-	if c.nativeWebDAVMode.Load() {
+	if c.docsAPIUnavailable.Load() {
 		return publishViaWebDAV()
 	}
 
@@ -508,8 +520,8 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.docsAPIUnavailable.Store(true)
 		return publishViaWebDAV()
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
@@ -544,7 +556,7 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 
 // ListGroupFolders returns departmental group folders configured in Nextcloud.
 func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
-	if c.nativeWebDAVMode.Load() {
+	if c.groupFoldersAPIUnavailable.Load() {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		res := make([]GroupFolder, len(c.folders))
@@ -561,7 +573,7 @@ func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if resp.StatusCode == http.StatusOK && !isNonJSONFallback(resp, bodyBytes) {
+	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			OCS struct {
 				Data map[string]GroupFolder `json:"data"`
@@ -581,8 +593,8 @@ func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
 			}
 		}
 	}
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.groupFoldersAPIUnavailable.Store(true)
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		res := make([]GroupFolder, len(c.folders))
@@ -597,7 +609,7 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 	if mountPoint == "" {
 		return nil, errors.New("mount_point cannot be empty")
 	}
-	if c.nativeWebDAVMode.Load() {
+	if c.groupFoldersAPIUnavailable.Load() {
 		if err := c.ensureWebDAVDir(ctx, fmt.Sprintf("/remote.php/dav/files/%s/%s", c.webdavUser(), mountPoint)); err != nil {
 			return nil, fmt.Errorf("failed to provision WebDAV folder %s: %w", mountPoint, err)
 		}
@@ -613,8 +625,8 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 		defer resp.Body.Close()
 
 		bodyBytes := readBoundedBody(resp.Body)
-		if isNonJSONFallback(resp, bodyBytes) {
-			c.nativeWebDAVMode.Store(true)
+		if isEndpointAbsent(resp, bodyBytes) {
+			c.groupFoldersAPIUnavailable.Store(true)
 			if err := c.ensureWebDAVDir(ctx, fmt.Sprintf("/remote.php/dav/files/%s/%s", c.webdavUser(), mountPoint)); err != nil {
 				return nil, fmt.Errorf("failed to provision WebDAV folder %s: %w", mountPoint, err)
 			}
@@ -640,7 +652,7 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 
 // ListDocuments retrieves intranet documents with optional department, category, or search filters.
 func (c *Client) ListDocuments(ctx context.Context, department, category, query string) ([]Document, error) {
-	if c.nativeWebDAVMode.Load() {
+	if c.docsAPIUnavailable.Load() {
 		return filterDocuments(c.snapshotDocuments(), department, category, query), nil
 	}
 
@@ -677,7 +689,7 @@ func (c *Client) ListDocuments(ctx context.Context, department, category, query 
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if resp.StatusCode == http.StatusOK && !isNonJSONFallback(resp, bodyBytes) {
+	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			Documents []Document `json:"documents"`
 		}
@@ -689,8 +701,8 @@ func (c *Client) ListDocuments(ctx context.Context, department, category, query 
 			return filterDocuments(list, department, category, query), nil
 		}
 	}
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.docsAPIUnavailable.Store(true)
 		return filterDocuments(c.snapshotDocuments(), department, category, query), nil
 	}
 	return nil, fmt.Errorf("nextcloud ListDocuments returned status %d: %s", resp.StatusCode, string(bodyBytes))
@@ -701,7 +713,7 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	if id == "" {
 		return nil, errors.New("document id cannot be empty")
 	}
-	if c.nativeWebDAVMode.Load() {
+	if c.docsAPIUnavailable.Load() {
 		c.mu.RLock()
 		doc, ok := c.docs[id]
 		c.mu.RUnlock()
@@ -729,14 +741,14 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if resp.StatusCode == http.StatusOK && !isNonJSONFallback(resp, bodyBytes) {
+	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var doc Document
 		if err := json.Unmarshal(bodyBytes, &doc); err == nil && doc.DocumentID != "" {
 			return &doc, nil
 		}
 	}
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.docsAPIUnavailable.Store(true)
 		c.mu.RLock()
 		doc, ok := c.docs[id]
 		c.mu.RUnlock()
@@ -749,7 +761,7 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 
 // ListCalendarEvents returns scheduled shifts, maintenance windows, and company milestones.
 func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department string, fromDate, toDate time.Time) ([]CalendarEvent, error) {
-	if c.nativeWebDAVMode.Load() {
+	if c.calendarAPIUnavailable.Load() {
 		c.mu.RLock()
 		list := make([]CalendarEvent, 0, len(c.events))
 		for _, ev := range c.events {
@@ -789,7 +801,7 @@ func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department st
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if resp.StatusCode == http.StatusOK && !isNonJSONFallback(resp, bodyBytes) {
+	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			Events []CalendarEvent `json:"events"`
 		}
@@ -801,8 +813,8 @@ func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department st
 			return filterCalendarEvents(list, calendar, department), nil
 		}
 	}
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.calendarAPIUnavailable.Store(true)
 		c.mu.RLock()
 		list := make([]CalendarEvent, 0, len(c.events))
 		for _, ev := range c.events {
@@ -835,7 +847,7 @@ func (c *Client) CreateCalendarEvent(ctx context.Context, event CalendarEvent) (
 		event.EndTime = event.StartTime.Add(2 * time.Hour)
 	}
 
-	if c.nativeWebDAVMode.Load() {
+	if c.calendarAPIUnavailable.Load() {
 		c.mu.Lock()
 		if c.events == nil {
 			c.events = make(map[string]CalendarEvent)
@@ -868,8 +880,8 @@ func (c *Client) CreateCalendarEvent(ctx context.Context, event CalendarEvent) (
 	defer resp.Body.Close()
 
 	bodyBytes := readBoundedBody(resp.Body)
-	if isNonJSONFallback(resp, bodyBytes) {
-		c.nativeWebDAVMode.Store(true)
+	if isEndpointAbsent(resp, bodyBytes) {
+		c.calendarAPIUnavailable.Store(true)
 		c.mu.Lock()
 		if c.events == nil {
 			c.events = make(map[string]CalendarEvent)
