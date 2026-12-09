@@ -219,6 +219,27 @@ fi
 # image references in k8s/ha/lan/tls/gateway.yaml (certgen Job, controller
 # Deployment, shutdownManager) stay in sync.
 EG_HELM_VERSION="v1.9.4"
+# Install/upgrade the matching Gateway API and Envoy Gateway CRDs BEFORE
+# upgrading the controller or applying EnvoyProxy custom resources: Helm 3's
+# `helm upgrade` leaves chart CRDs unchanged, and the manifest-only path does
+# not bundle gateway.envoyproxy.io CRDs.
+echo "  Ensuring Envoy Gateway ${EG_HELM_VERSION} CRDs are installed/up to date..."
+eg_crds_applied=0
+if command -v helm &>/dev/null; then
+    if helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
+        --version "${EG_HELM_VERSION}" \
+        --set crds.gatewayAPI.enabled=true \
+        --set crds.envoyGateway.enabled=true \
+        | kubectl apply --force-conflicts --server-side -f -; then
+        eg_crds_applied=1
+    fi
+fi
+if [[ "${eg_crds_applied}" -eq 0 ]]; then
+    kubectl apply --force-conflicts --server-side \
+        -f "https://github.com/envoyproxy/gateway/releases/download/${EG_HELM_VERSION}/envoy-gateway-crds.yaml"
+fi
+kubectl wait --for=condition=Established crd/envoyproxies.gateway.envoyproxy.io --timeout=60s
+
 if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     if command -v helm &>/dev/null; then
         helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version "${EG_HELM_VERSION}" \
@@ -226,8 +247,7 @@ if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; t
     fi
 else
     # Upgrade an existing Helm-managed control plane in place when its image
-    # predates the pinned version; helm upgrade also refreshes the
-    # gateway.envoyproxy.io CRDs that EnvoyProxy/BackendTrafficPolicy need.
+    # predates the pinned version.
     running_eg_image="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
         -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
     if [[ "${running_eg_image}" != *"${EG_HELM_VERSION}"* ]] && command -v helm &>/dev/null; then
@@ -242,11 +262,6 @@ else
             echo "         the manifest bundle below rolls the control plane forward to ${EG_HELM_VERSION}."
         fi
     fi
-fi
-if ! kubectl get crd envoyproxies.gateway.envoyproxy.io &>/dev/null; then
-    echo "WARNING: EnvoyProxy CRD (gateway.envoyproxy.io) not installed; the EnvoyProxy and"
-    echo "         BackendTrafficPolicy documents in gateway.yaml cannot apply until the"
-    echo "         Envoy Gateway CRDs are present (a Helm install/upgrade installs them)."
 fi
 if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     helm_release="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
