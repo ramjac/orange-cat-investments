@@ -76,6 +76,7 @@ func (s *Server) CreateFirmwareRelease(ctx context.Context, in *facilitiesv1.Cre
 	if strings.TrimSpace(in.CosignSignature) == "" {
 		return nil, status.Error(codes.InvalidArgument, "cosign_signature is required for firmware releases")
 	}
+	in.Checksum = strings.TrimSpace(in.Checksum)
 	if !isSHA256Hex(in.Checksum) {
 		return nil, status.Error(codes.InvalidArgument, "checksum must be a 64-character SHA-256 hex digest")
 	}

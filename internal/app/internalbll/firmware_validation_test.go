@@ -107,8 +107,9 @@ func TestCreateFirmwareRelease_RejectsUnsignedOrMalformed(t *testing.T) {
 }
 
 // TestCreateFirmwareRelease_ForwardsSignedRelease verifies that a release with
-// a non-empty signature and a valid SHA-256 hex checksum is forwarded to the
-// domain API unchanged.
+// a non-empty signature and a whitespace-padded SHA-256 hex checksum is accepted
+// and forwarded with the checksum trimmed, so it fits the domain API's
+// facilities.firmware_releases.checksum VARCHAR(64) column.
 func TestCreateFirmwareRelease_ForwardsSignedRelease(t *testing.T) {
 	const validChecksum = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
 	stub := &stubRecordingFacilitiesClient{}
@@ -126,4 +127,5 @@ func TestCreateFirmwareRelease_ForwardsSignedRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, stub.calls, 1)
 	assert.Same(t, req, stub.calls[0])
+	assert.Equal(t, validChecksum, stub.calls[0].Checksum)
 }
