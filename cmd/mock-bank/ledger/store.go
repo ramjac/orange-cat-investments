@@ -216,7 +216,7 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 	if direction == "debit" {
 		// Pulling funds from customer bank into OCI
 		if s.autoReplenish && amount <= acc.seedAvailable && acc.AvailableBalance < amount {
-			acc.AvailableBalance = acc.seedAvailable
+			replenishAvailableToSeed(acc)
 		}
 		if acc.AvailableBalance < amount {
 			// Failed (rejected) transfers do not consume the reference: a
@@ -243,7 +243,7 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 			// Proactively replenish so downstream pre-authorization checks (GetAccounts)
 			// also observe a healthy balance under sustained concurrency, while single
 			// debits exceeding seedAvailable (e.g. Chloe's $50,000 NSF check) still reject.
-			acc.AvailableBalance = acc.seedAvailable
+			replenishAvailableToSeed(acc)
 		}
 	}
 
@@ -263,6 +263,18 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 	cp := *transfer
 	return &cp, false, nil
+}
+
+// replenishAvailableToSeed restores the account's available balance to its
+// seeded baseline and credits the identical delta to the current balance.
+// Settlement draws the current balance down for every settled debit, so
+// replenishing only the available balance would otherwise drive the current
+// balance negative under sustained load even while the available balance stays
+// healthy. Callers must hold s.mu.
+func replenishAvailableToSeed(acc *BankAccount) {
+	delta := acc.seedAvailable - acc.AvailableBalance
+	acc.AvailableBalance = acc.seedAvailable
+	acc.CurrentBalance += delta
 }
 
 // findByReferenceLocked returns the first accepted (non-failed) transfer that
