@@ -434,6 +434,11 @@ spec:
     type: Kubernetes
     kubernetes:
       envoyDeployment:
+        # HostPorts 80/443 cannot be bound twice on a single-node cluster;
+        # Recreate terminates the existing proxy pod to release the ports
+        # before scheduling its replacement instead of deadlocking a surge.
+        strategy:
+          type: Recreate
         container:
           resources:
             requests:
