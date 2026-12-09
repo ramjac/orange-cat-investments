@@ -228,6 +228,9 @@ spec:
               done
               (
                 while true; do
+                  if [ -z "$verified" ] && pgbackrest --stanza=oci info >/dev/null 2>&1; then
+                    verified=1
+                  fi
                   ok=1
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] || continue
