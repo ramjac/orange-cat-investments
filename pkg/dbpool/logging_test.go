@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -68,7 +71,7 @@ func TestWithLoggingNilReturnsNil(t *testing.T) {
 
 func TestWithLoggingLogsQueryFailures(t *testing.T) {
 	buf := captureSlog(t)
-	dbErr := errors.New("connection refused: pgbouncer")
+	dbErr := fmt.Errorf("dial tcp pgbouncer: %w", syscall.ECONNREFUSED)
 	wrapped := WithLogging(&failingExecutor{err: dbErr}, "workforce")
 
 	_, err := wrapped.Query(context.Background(), "SELECT 1", 1)
@@ -77,7 +80,7 @@ func TestWithLoggingLogsQueryFailures(t *testing.T) {
 	assert.Contains(t, output, "domain database operation failed")
 	assert.Contains(t, output, "domain=workforce")
 	assert.Contains(t, output, "operation=Query")
-	assert.Contains(t, output, "connection refused")
+	assert.Contains(t, output, "error_class=connection_refused")
 }
 
 func TestWithLoggingLogsExecAndBeginFailures(t *testing.T) {
@@ -94,11 +97,12 @@ func TestWithLoggingLogsExecAndBeginFailures(t *testing.T) {
 	assert.Contains(t, output, "operation=Exec")
 	assert.Contains(t, output, "operation=Begin")
 	assert.Contains(t, output, "domain=ops")
+	assert.Contains(t, output, "error_class=database_error")
 }
 
 func TestWithLoggingLogsQueryRowScanFailures(t *testing.T) {
 	buf := captureSlog(t)
-	dbErr := errors.New("server closed the connection unexpectedly")
+	dbErr := fmt.Errorf("server closed connection: %w", io.ErrUnexpectedEOF)
 	wrapped := WithLogging(&failingExecutor{err: dbErr}, "core_invest")
 
 	row := wrapped.QueryRow(context.Background(), "SELECT stream_id FROM core_invest.camera_streams")
@@ -106,7 +110,35 @@ func TestWithLoggingLogsQueryRowScanFailures(t *testing.T) {
 	require.Error(t, err)
 	output := buf.String()
 	assert.Contains(t, output, "operation=QueryRow")
-	assert.Contains(t, output, "server closed the connection unexpectedly")
+	assert.Contains(t, output, "error_class=unexpected_eof")
+}
+
+func TestWithLoggingRedactsRawErrorPayloads(t *testing.T) {
+	buf := captureSlog(t)
+
+	// PostgreSQL errors can echo invalid input values in Message/Detail.
+	pgErr := &pgconn.PgError{
+		Code:    "22P02",
+		Message: `invalid input syntax for type uuid: "secret-ssn-123-45-6789"`,
+		Detail:  `Key (token)=(super-secret-bearer-token) already exists.`,
+	}
+	wrappedPG := WithLogging(&failingExecutor{err: pgErr}, "workforce")
+	_, err := wrappedPG.Exec(context.Background(), "UPDATE workforce.employees SET email = $1")
+	require.Error(t, err)
+
+	// pgx encoding errors include the offending bound argument value.
+	encErr := errors.New(`cannot encode "top-secret-password" into text`)
+	wrappedEnc := WithLogging(&failingExecutor{err: encErr}, "core_invest")
+	scanErr := wrappedEnc.QueryRow(context.Background(), "SELECT id FROM core_invest.accounts").Scan(new(string))
+	require.Error(t, scanErr)
+
+	output := buf.String()
+	assert.Contains(t, output, "error_class=pg_data")
+	assert.Contains(t, output, "sqlstate=22P02")
+	assert.Contains(t, output, "error_class=database_error")
+	assert.NotContains(t, output, "secret-ssn-123-45-6789")
+	assert.NotContains(t, output, "super-secret-bearer-token")
+	assert.NotContains(t, output, "top-secret-password")
 }
 
 func TestWithLoggingSilentOnSuccessAndErrNoRows(t *testing.T) {

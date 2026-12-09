@@ -3,7 +3,8 @@ package ops
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"testing"
 
@@ -52,7 +53,7 @@ func captureDefaultSlog(t *testing.T) *bytes.Buffer {
 // structured slog.Error diagnostic through the dbpool logging wrapper.
 func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	buf := captureDefaultSlog(t)
-	dbErr := errors.New("server closed the connection unexpectedly")
+	dbErr := fmt.Errorf("server closed the connection unexpectedly: %w", io.ErrUnexpectedEOF)
 	repo := NewRepository(dbpool.WithLogging(&loggingStubExecutor{err: dbErr}, "ops"))
 
 	ticket, err := repo.AcknowledgeITTicket(context.Background(), "ticket-001", "emp-human-frank")
@@ -62,5 +63,5 @@ func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	output := buf.String()
 	assert.Contains(t, output, "domain database operation failed")
 	assert.Contains(t, output, "domain=ops")
-	assert.Contains(t, output, "server closed the connection unexpectedly")
+	assert.Contains(t, output, "error_class=unexpected_eof")
 }

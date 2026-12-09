@@ -3,7 +3,6 @@ package facilities_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"log/slog"
 	"testing"
 
@@ -53,7 +52,7 @@ func captureDefaultSlog(t *testing.T) *bytes.Buffer {
 // structured slog.Error diagnostic through the dbpool logging wrapper.
 func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	buf := captureDefaultSlog(t)
-	dbErr := errors.New("failed to connect to `host=pgbouncer user=oci port=5432`: dial error")
+	dbErr := &pgconn.ConnectError{}
 	repo := facilities.NewRepository(dbpool.WithLogging(&loggingStubExecutor{err: dbErr}, "facilities"))
 
 	asset, err := repo.GetAssetByID(context.Background(), "asset-001")
@@ -64,5 +63,5 @@ func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	assert.Contains(t, output, "domain database operation failed")
 	assert.Contains(t, output, "domain=facilities")
 	assert.Contains(t, output, "operation=QueryRow")
-	assert.Contains(t, output, "dial error")
+	assert.Contains(t, output, "error_class=connect_error")
 }

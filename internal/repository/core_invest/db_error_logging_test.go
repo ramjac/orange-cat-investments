@@ -3,7 +3,7 @@ package core_invest_test
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -53,7 +53,7 @@ func captureDefaultSlog(t *testing.T) *bytes.Buffer {
 // structured slog.Error diagnostic through the dbpool logging wrapper.
 func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	buf := captureDefaultSlog(t)
-	dbErr := errors.New("timeout: failed to acquire connection from pool")
+	dbErr := fmt.Errorf("failed to acquire connection from pool: %w", context.DeadlineExceeded)
 	repo := core_invest.NewRepository(dbpool.WithLogging(&loggingStubExecutor{err: dbErr}, "core_invest"))
 
 	stream, err := repo.CreateCameraStream(context.Background(), &core_invest.CameraStream{
@@ -70,5 +70,5 @@ func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	assert.Contains(t, output, "domain database operation failed")
 	assert.Contains(t, output, "domain=core_invest")
 	assert.Contains(t, output, "operation=QueryRow")
-	assert.Contains(t, output, "failed to acquire connection")
+	assert.Contains(t, output, "error_class=context_deadline_exceeded")
 }

@@ -3,8 +3,9 @@ package workforce
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
+	"syscall"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -53,7 +54,7 @@ func captureDefaultSlog(t *testing.T) *bytes.Buffer {
 // slog.Error diagnostic instead of failing silently.
 func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	buf := captureDefaultSlog(t)
-	dbErr := errors.New("dial tcp 10.43.0.15:5432: connect: connection refused")
+	dbErr := fmt.Errorf("dial tcp 10.43.0.15:5432: connect: %w", syscall.ECONNREFUSED)
 	repo := NewRepository(dbpool.WithLogging(&loggingStubExecutor{err: dbErr}, "workforce"))
 
 	employees, err := repo.ListEmployees(context.Background(), "", "")
@@ -65,5 +66,5 @@ func TestDBFailureEmitsStructuredErrorLog(t *testing.T) {
 	assert.Contains(t, output, "domain database operation failed")
 	assert.Contains(t, output, "domain=workforce")
 	assert.Contains(t, output, "operation=Query")
-	assert.Contains(t, output, "connection refused")
+	assert.Contains(t, output, "error_class=connection_refused")
 }

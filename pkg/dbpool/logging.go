@@ -2,8 +2,12 @@ package dbpool
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
+	"syscall"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -68,28 +72,91 @@ func (l *loggingExecutor) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (l *loggingExecutor) logFailure(operation, sql string, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, pgx.ErrNoRows) {
 		return
 	}
-	slog.Error("domain database operation failed",
+	class, sqlState := classifyDBError(err)
+	attrs := []any{
 		"domain", l.domain,
 		"operation", operation,
 		"sql", summarizeSQL(sql),
-		"error", err)
+		"error_class", class,
+	}
+	if sqlState != "" {
+		attrs = append(attrs, "sqlstate", sqlState)
+	}
+	slog.Error("domain database operation failed", attrs...)
 }
 
 func (l *loggingExecutor) rowLogger(operation, sql string) func(error) {
 	return func(err error) {
-		if err == nil || err == pgx.ErrNoRows {
-			// ErrNoRows is an expected control-flow result for single-row
-			// lookups, not an infrastructure failure.
-			return
+		// ErrNoRows is an expected control-flow result for single-row
+		// lookups, not an infrastructure failure; logFailure skips it.
+		l.logFailure(operation, sql, err)
+	}
+}
+
+// classifyDBError maps a database error to an allowlisted error class and
+// optional 5-character SQLSTATE code without ever emitting raw error strings
+// (which can include bound parameter values or echoed user input, CWE-532).
+func classifyDBError(err error) (string, string) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return classifySQLState(pgErr.Code), pgErr.Code
+	}
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		return "connect_error", ""
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context_deadline_exceeded", ""
+	case errors.Is(err, context.Canceled):
+		return "context_canceled", ""
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused", ""
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset", ""
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected_eof", ""
+	case errors.Is(err, pgx.ErrTxClosed):
+		return "tx_closed", ""
+	case errors.Is(err, pgx.ErrTxCommitRollback):
+		return "tx_commit_rollback", ""
+	case errors.Is(err, pgx.ErrTooManyRows):
+		return "too_many_rows", ""
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "network_timeout", ""
 		}
-		slog.Error("domain database operation failed",
-			"domain", l.domain,
-			"operation", operation,
-			"sql", summarizeSQL(sql),
-			"error", err)
+		return "network_error", ""
+	}
+	return "database_error", ""
+}
+
+func classifySQLState(code string) string {
+	if len(code) < 2 {
+		return "pg_error"
+	}
+	switch code[:2] {
+	case "08":
+		return "pg_connection"
+	case "22":
+		return "pg_data"
+	case "23":
+		return "pg_integrity"
+	case "28":
+		return "pg_auth"
+	case "40":
+		return "pg_tx_rollback"
+	case "53":
+		return "pg_insufficient_resources"
+	case "57":
+		return "pg_operator_intervention"
+	default:
+		return "pg_error"
 	}
 }
 
