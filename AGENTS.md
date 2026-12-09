@@ -284,3 +284,7 @@ Before marking any task as complete or submitting code changes, agents must veri
   When performing integration tests, cluster provisioning, or remote verification on dedicated local testing hardware, always check for the presence of `local-server-notes.md` in the repository root.
   * This file is gitignored to keep private hostnames, SSH user details, network specifics, and cluster configurations private.
   * Agents should inspect `local-server-notes.md` first to obtain connectivity details, active container/Kubernetes runtime specifications (e.g. MicroK8s, Docker), and local execution parameters before executing commands or tests against local infrastructure.
+
+## 6. Session Scratchpad
+
+* **`scratchpad.md` (repository root):** Agents maintain this file with the current task summary and todo list for non-trivial work. Check it first when resuming; if the task matches, pick up where it left off. It is working state, not documentation.
