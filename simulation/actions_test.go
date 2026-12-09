@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/secure-systems-lab/go-securesystemslib/encrypted"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -453,6 +454,122 @@ func TestBobPublishAndRolloutFirmwareAction_RequiresSigningKey(t *testing.T) {
 	assert.False(t, res.Success)
 	assert.Contains(t, res.Details, "COSIGN_KEY_FILE")
 	assert.False(t, createdRel, "unsigned releases must never reach the BFF")
+}
+
+// writeEncryptedTestCosignKey writes an ECDSA key encrypted in the Cosign
+// generate-key-pair envelope format (ENCRYPTED COSIGN PRIVATE KEY) and returns
+// its path.
+func writeEncryptedTestCosignKey(t *testing.T, passphrase string) string {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	require.NoError(t, err)
+	privDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+	envelope, err := encrypted.Encrypt(privDER, []byte(passphrase))
+	require.NoError(t, err)
+	encPEM := pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED COSIGN PRIVATE KEY", Bytes: envelope})
+	keyPath := filepath.Join(t.TempDir(), "cosign-encrypted.pem")
+	require.NoError(t, os.WriteFile(keyPath, encPEM, 0o600))
+	return keyPath
+}
+
+func bobFirmwareAction(t *testing.T) Action {
+	t.Helper()
+	bob, ok := NewRegistry().Get("emp-human-bob")
+	require.True(t, ok)
+	for _, act := range bob.Actions {
+		if act.Name == "bob_publish_and_rollout_firmware" {
+			return act
+		}
+	}
+	t.Fatal("bob_publish_and_rollout_firmware action not found")
+	return Action{}
+}
+
+// TestBobPublishAndRolloutFirmwareAction_EncryptedCosignKey verifies the review
+// fix: a standard encrypted `cosign generate-key-pair` key plus COSIGN_PASSWORD
+// signs the firmware release instead of failing to parse the PEM.
+func TestBobPublishAndRolloutFirmwareAction_EncryptedCosignKey(t *testing.T) {
+	keyPath := writeEncryptedTestCosignKey(t, "s3cr3t-ci-passphrase")
+	t.Setenv("COSIGN_KEY_FILE", keyPath)
+	t.Setenv("COSIGN_PASSWORD", "s3cr3t-ci-passphrase")
+
+	fwAction := bobFirmwareAction(t)
+
+	var releasePayload map[string]any
+	forgejoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/packages/oci/generic/edge-firmware/") {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer forgejoSrv.Close()
+
+	bffSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/facilities/firmware/releases":
+			_ = json.NewDecoder(r.Body).Decode(&releasePayload)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"release_id":"rel-sim-001"}`))
+		case "/api/v1/facilities/ota/trigger":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"triggered","jobs":[{"job_id":"job-1"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer bffSrv.Close()
+
+	client := &Client{
+		bffURL:     bffSrv.URL,
+		forgejoURL: forgejoSrv.URL,
+		httpClient: bffSrv.Client(),
+		personaTokens: map[string]string{
+			"emp-human-bob": "test-pat",
+		},
+	}
+
+	res, err := fwAction.Execute(context.Background(), client)
+	require.NoError(t, err)
+	require.True(t, res.Success, "encrypted cosign key must sign successfully: %s", res.Details)
+
+	sig, _ := releasePayload["cosign_signature"].(string)
+	assert.NotEmpty(t, sig, "firmware release signed with encrypted key must carry a signature")
+	_, decErr := base64.StdEncoding.DecodeString(sig)
+	assert.NoError(t, decErr, "cosign_signature must be valid base64")
+}
+
+// TestBobPublishAndRolloutFirmwareAction_EncryptedKeyWithoutPassphrase verifies
+// the fail-closed contract: an encrypted key without COSIGN_PASSWORD refuses to
+// publish rather than emitting an unsigned or mis-signed release.
+func TestBobPublishAndRolloutFirmwareAction_EncryptedKeyWithoutPassphrase(t *testing.T) {
+	keyPath := writeEncryptedTestCosignKey(t, "some-passphrase")
+	t.Setenv("COSIGN_KEY_FILE", keyPath)
+	t.Setenv("COSIGN_PASSWORD", "")
+
+	fwAction := bobFirmwareAction(t)
+
+	var createdRel bool
+	bffSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		createdRel = true
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer bffSrv.Close()
+
+	client := &Client{
+		bffURL:     bffSrv.URL,
+		httpClient: bffSrv.Client(),
+		personaTokens: map[string]string{
+			"emp-human-bob": "test-pat",
+		},
+	}
+
+	res, err := fwAction.Execute(context.Background(), client)
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.Contains(t, res.Details, "passphrase")
+	assert.False(t, createdRel, "encrypted key without passphrase must never reach the BFF")
 }
 
 func TestAliceApproveTimesheetAction_Errors(t *testing.T) {

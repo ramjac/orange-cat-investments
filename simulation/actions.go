@@ -968,7 +968,7 @@ func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 			if readErr != nil {
 				return failUnsigned(fmt.Sprintf("cannot read COSIGN_KEY_FILE=%s: %v", privKeyPath, readErr)), nil
 			}
-			cosignSig, signErr := cosignverify.SignBlob(keyBytes, firmwarePayload)
+			cosignSig, signErr := cosignverify.SignBlobWithPassphrase(keyBytes, firmwarePayload, []byte(os.Getenv("COSIGN_PASSWORD")))
 			if signErr != nil {
 				return failUnsigned(fmt.Sprintf("firmware signing failed: %v", signErr)), nil
 			}

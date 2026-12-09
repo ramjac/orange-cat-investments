@@ -293,6 +293,7 @@ jobs:
           if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
             COSIGN_KEY_FILE="$(mktemp)"
             export COSIGN_KEY_FILE
+            export COSIGN_PASSWORD="${COSIGN_PASSWORD:-}"
             echo "${COSIGN_PRIVATE_KEY}" > "${COSIGN_KEY_FILE}"
             chmod 600 "${COSIGN_KEY_FILE}"
             trap 'rm -f "${COSIGN_KEY_FILE}"' EXIT

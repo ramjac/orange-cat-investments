@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/secure-systems-lab/go-securesystemslib/encrypted"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -98,4 +99,71 @@ func TestLoadPublicKeyFromEnvOrPath(t *testing.T) {
 	gotEnv, err := LoadPublicKeyFromEnvOrPath("")
 	require.NoError(t, err)
 	assert.Equal(t, pubPEM, gotEnv)
+}
+
+func encryptCosignKeyPEM(t *testing.T, privPEM []byte, pemType string, passphrase string) []byte {
+	t.Helper()
+	block, _ := pem.Decode(privPEM)
+	require.NotNil(t, block)
+	envelope, err := encrypted.Encrypt(block.Bytes, []byte(passphrase))
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: pemType, Bytes: envelope})
+}
+
+func TestSignBlobWithPassphrase_EncryptedCosignKey(t *testing.T) {
+	privPEM, pubPEM := generateECDSAPEMPair(t)
+	encryptedPEM := encryptCosignKeyPEM(t, privPEM, cosignEncryptedPrivateKeyPemType, "s3cr3t-passphrase")
+	payload := []byte("OCI-FIRMWARE-EDGE-CAMERA-v2.2.0-BIN")
+
+	sig, err := SignBlobWithPassphrase(encryptedPEM, payload, []byte("s3cr3t-passphrase"))
+	require.NoError(t, err)
+	assert.NoError(t, VerifyBlobSignature(pubPEM, payload, sig))
+}
+
+func TestSignBlobWithPassphrase_EncryptedSigstoreKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	privDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+	pubDER, err := x509.MarshalPKIXPublicKey(priv.Public().(ed25519.PublicKey))
+	require.NoError(t, err)
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+
+	encryptedPEM := encryptCosignKeyPEM(t, privPEM, sigstoreEncryptedPrivateKeyPemType, "legacy-pass")
+	payload := []byte("OCI-PEBBLE-WATCH-v1.5.0-PBW")
+
+	sig, err := SignBlobWithPassphrase(encryptedPEM, payload, []byte("legacy-pass"))
+	require.NoError(t, err)
+	assert.NoError(t, VerifyBlobSignature(pubPEM, payload, sig))
+}
+
+func TestSignBlobWithPassphrase_WrongPassphraseFails(t *testing.T) {
+	privPEM, _ := generateECDSAPEMPair(t)
+	encryptedPEM := encryptCosignKeyPEM(t, privPEM, cosignEncryptedPrivateKeyPemType, "right-pass")
+
+	_, err := SignBlobWithPassphrase(encryptedPEM, []byte("payload"), []byte("wrong-pass"))
+	assert.Error(t, err)
+}
+
+func TestSignBlob_EncryptedKeyRequiresPassphrase(t *testing.T) {
+	privPEM, _ := generateECDSAPEMPair(t)
+	encryptedPEM := encryptCosignKeyPEM(t, privPEM, cosignEncryptedPrivateKeyPemType, "some-pass")
+
+	_, err := SignBlob(encryptedPEM, []byte("payload"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "passphrase")
+}
+
+func TestSignBlobWithPassphrase_UnencryptedKeyIgnoresPassphrase(t *testing.T) {
+	privPEM, pubPEM := generateECDSAPEMPair(t)
+	payload := []byte("OCI-FIRMWARE-EDGE-CAMERA-v2.2.0-BIN")
+
+	sig, err := SignBlobWithPassphrase(privPEM, payload, nil)
+	require.NoError(t, err)
+	assert.NoError(t, VerifyBlobSignature(pubPEM, payload, sig))
+
+	sigWithPass, err := SignBlobWithPassphrase(privPEM, payload, []byte("ignored"))
+	require.NoError(t, err)
+	assert.NoError(t, VerifyBlobSignature(pubPEM, payload, sigWithPass))
 }
