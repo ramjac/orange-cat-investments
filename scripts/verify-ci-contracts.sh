@@ -1479,7 +1479,7 @@ for p in ("scripts/deploy-k8s.sh", ".forgejo/workflows/ci.yaml"):
 for p in ("k8s/oci-dev/oci-employee-bff.yaml", "k8s/oci-core/oci-employee-bff.yaml"):
     if "cpu: 250m\n              memory: 256Mi" in read(p):
         errors.append(f"{p} limits.cpu must be raised above 250m")
-for p in ("scripts/init.sql", "scripts/migrations/005-linked-bank-accounts-and-ops-indexes.sql"):
+for p in ("scripts/init.sql", "scripts/migrations/006-linked-bank-accounts-and-ops-indexes.sql"):
     if "core_invest.linked_bank_accounts" not in read(p):
         errors.append(f"{p} missing core_invest.linked_bank_accounts")
 for p in ("scripts/prune-dev-db.sh", "k8s/oci-dev/dev-db-retention-cronjob.yaml"):

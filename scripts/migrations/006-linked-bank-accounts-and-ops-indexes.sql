@@ -1,4 +1,4 @@
--- 005-linked-bank-accounts-and-ops-indexes.sql
+-- 006-linked-bank-accounts-and-ops-indexes.sql
 -- Idempotent migration (Phase 18 / 7.69-7.70): core_invest.linked_bank_accounts
 -- plus secondary indexes for ops.it_tickets / ops.ticket_comments.
 
