@@ -92,11 +92,26 @@ restore_baseline_policies() {
 
 # Restart client Deployments so established conntrack-tracked flows (gRPC
 # HTTP/2 streams, HTTP keep-alive pools) are torn down and re-dialled through
-# the currently patched NetworkPolicies.
+# the currently patched NetworkPolicies. Captures pre-restart pods, triggers a
+# rollout restart, and waits for the old pods to terminate while the partition
+# is still active so a slow or unready replacement cannot let the original pod
+# bypass the partition.
 restart_deployments() {
-  local deploy
+  local deploy selector
+  local -a old_pods
   for deploy in "$@"; do
-    safe_kubectl rollout restart "deployment/${deploy}" -n "${NAMESPACE}" || true
+    selector="$(safe_kubectl get deployment "${deploy}" -n "${NAMESPACE}" -o json | python3 -c '
+import json, sys
+labels = (json.load(sys.stdin).get("spec") or {}).get("selector", {}).get("matchLabels") or {}
+if not labels:
+    sys.exit(1)
+print(",".join(f"{k}={v}" for k, v in sorted(labels.items())))
+')"
+    mapfile -t old_pods < <(safe_kubectl get pods -n "${NAMESPACE}" -l "${selector}" -o name)
+    safe_kubectl rollout restart "deployment/${deploy}" -n "${NAMESPACE}"
+    if [[ "${#old_pods[@]}" -gt 0 ]]; then
+      safe_kubectl delete "${old_pods[@]}" -n "${NAMESPACE}" --ignore-not-found --wait=true --timeout=60s
+    fi
   done
 }
 
