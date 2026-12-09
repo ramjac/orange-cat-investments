@@ -30,6 +30,9 @@ spec:
       labels:
         app: alloy
     spec:
+      # Telemetry fan-in must survive kubelet DiskPressure evictions
+      # (Phase 12 / 7.50).
+      priorityClassName: system-node-critical
       containers:
         - name: alloy
           image: grafana/alloy:v1.0.0
@@ -43,6 +46,13 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/alloy
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
       volumes:
         - name: config
           configMap:

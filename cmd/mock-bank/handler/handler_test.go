@@ -45,7 +45,7 @@ func TestHandler_LinkAndExchange(t *testing.T) {
 	defer ts.Close()
 
 	// 1. Create Link Token
-	body := bytes.NewReader([]byte(`{"client_user_id":"cust-longterm-arthur"}`))
+	body := bytes.NewReader([]byte(`{"client_user_id":"018e0000-0000-7000-8000-000000000099"}`))
 	resp, err := http.Post(ts.URL+"/link/token/create", "application/json", body)
 	if err != nil {
 		t.Fatalf("failed to create link token: %v", err)
@@ -59,7 +59,7 @@ func TestHandler_LinkAndExchange(t *testing.T) {
 	}
 
 	// 2. Exchange public token
-	exchangeBody := bytes.NewReader([]byte(`{"public_token":"public-test-token","client_user_id":"cust-longterm-arthur"}`))
+	exchangeBody := bytes.NewReader([]byte(`{"public_token":"public-test-token","client_user_id":"018e0000-0000-7000-8000-000000000099"}`))
 	resp2, err := http.Post(ts.URL+"/item/public_token/exchange", "application/json", exchangeBody)
 	if err != nil {
 		t.Fatalf("failed to exchange public token: %v", err)

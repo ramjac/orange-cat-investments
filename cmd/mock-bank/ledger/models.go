@@ -48,7 +48,7 @@ type BankAccount struct {
 	CurrentBalance   float64 `json:"current_balance"`
 	AvailableBalance float64 `json:"available_balance"`
 	Currency         string  `json:"currency"` // USD
-	OwnerID          string  `json:"owner_id"` // Persona customer_id (e.g. cust-longterm-arthur)
+	OwnerID          string  `json:"owner_id"` // Canonical customer UUID (see DefaultArthurOwnerID / DefaultChloeOwnerID)
 	Name             string  `json:"name"`     // Friendly name: "Chase Premier Checking"
 }
 

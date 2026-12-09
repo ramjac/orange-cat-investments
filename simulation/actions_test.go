@@ -2,8 +2,17 @@ package simulation
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -316,7 +325,21 @@ func TestAliceApproveTimesheetAction_Paths(t *testing.T) {
 	assert.Contains(t, res2.Details, "Approved workforce timesheet ts-existing-101")
 }
 
+func writeTestCosignKey(t *testing.T) string {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	require.NoError(t, err)
+	privDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+	keyPath := filepath.Join(t.TempDir(), "cosign.pem")
+	require.NoError(t, os.WriteFile(keyPath, privPEM, 0o600))
+	return keyPath
+}
+
 func TestBobPublishAndRolloutFirmwareAction(t *testing.T) {
+	t.Setenv("COSIGN_KEY_FILE", writeTestCosignKey(t))
+
 	r := NewRegistry()
 	bob, ok := r.Get("emp-human-bob")
 	require.True(t, ok)
@@ -333,6 +356,7 @@ func TestBobPublishAndRolloutFirmwareAction(t *testing.T) {
 	var uploadedPkg bool
 	var createdRel bool
 	var triggeredOTA bool
+	var releasePayload map[string]any
 
 	forgejoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/packages/oci/generic/edge-firmware/") {
@@ -348,6 +372,7 @@ func TestBobPublishAndRolloutFirmwareAction(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/facilities/firmware/releases":
 			createdRel = true
+			_ = json.NewDecoder(r.Body).Decode(&releasePayload)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"release_id":"rel-sim-001"}`))
 		case "/api/v1/facilities/ota/trigger":
@@ -375,6 +400,59 @@ func TestBobPublishAndRolloutFirmwareAction(t *testing.T) {
 	assert.True(t, uploadedPkg)
 	assert.True(t, createdRel)
 	assert.True(t, triggeredOTA)
+
+	// Phase 12 (7.52): the release must carry a valid Cosign signature and a
+	// collision-free version (timestamp + crypto-random nonce) so concurrent
+	// simulator workers never violate UNIQUE (device_type, version).
+	sig, _ := releasePayload["cosign_signature"].(string)
+	assert.NotEmpty(t, sig, "firmware release must be signed")
+	_, decErr := base64.StdEncoding.DecodeString(sig)
+	assert.NoError(t, decErr, "cosign_signature must be valid base64")
+	version, _ := releasePayload["version"].(string)
+	assert.Regexp(t, `^2\.2\.\d+-[0-9a-f]{8}$`, version, "version must be collision-free")
+	checksum, _ := releasePayload["checksum_sha256"].(string)
+	assert.Len(t, checksum, 64)
+}
+
+// TestBobPublishAndRolloutFirmwareAction_RequiresSigningKey verifies the
+// Phase 12 (7.52) fail-fast contract: without COSIGN_KEY_FILE the action
+// refuses to publish an unsigned release instead of letting oci-worker DLQ it.
+func TestBobPublishAndRolloutFirmwareAction_RequiresSigningKey(t *testing.T) {
+	t.Setenv("COSIGN_KEY_FILE", "")
+
+	r := NewRegistry()
+	bob, _ := r.Get("emp-human-bob")
+	require.NotNil(t, bob)
+
+	var fwAction Action
+	for _, act := range bob.Actions {
+		if act.Name == "bob_publish_and_rollout_firmware" {
+			fwAction = act
+			break
+		}
+	}
+	require.NotNil(t, fwAction.Execute)
+
+	var createdRel bool
+	bffSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		createdRel = true
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer bffSrv.Close()
+
+	client := &Client{
+		bffURL:     bffSrv.URL,
+		httpClient: bffSrv.Client(),
+		personaTokens: map[string]string{
+			"emp-human-bob": "test-pat",
+		},
+	}
+
+	res, err := fwAction.Execute(context.Background(), client)
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.Contains(t, res.Details, "COSIGN_KEY_FILE")
+	assert.False(t, createdRel, "unsigned releases must never reach the BFF")
 }
 
 func TestAliceApproveTimesheetAction_Errors(t *testing.T) {

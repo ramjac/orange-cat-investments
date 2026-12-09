@@ -4,15 +4,32 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-TARGET_HOST="${1:-"192.168.1.246"}"
+# Phase 12 (7.48): edge traffic terminates on Envoy Gateway at standard
+# :80/:443 after the MicroK8s nginx-ingress retirement. All URLs below use the
+# https:// scheme; the simulator dials *.oci.local through OCI_INGRESS_IP while
+# preserving SNI/Host, so load reaches the Envoy :443 listener directly.
+TARGET_HOST="${1:-192.168.1.246}"
 CONCURRENCY="${2:-32}"
 DURATION_SECONDS="${3:-600}"
 TOKENS_FILE="${TOKENS_FILE:-${REPO_ROOT}/forgejo-sim-tokens.json}"
-FORGEJO_URL="${FORGEJO_URL:-http://forgejo.oci.local}"
-BROKER_URL="${BROKER_URL:-http://broker-api-dev.sim.oci.local}"
-BANK_URL="${BANK_URL:-http://bank-api-dev.sim.oci.local}"
-BFF_URL="${BFF_URL:-http://dev.api.oci.local}"
-CUST_BFF_URL="${CUST_BFF_URL:-http://dev.api.oci.local}"
+FORGEJO_URL="${FORGEJO_URL:-https://forgejo.oci.local}"
+BROKER_URL="${BROKER_URL:-https://broker-api-dev.sim.oci.local}"
+BANK_URL="${BANK_URL:-https://bank-api-dev.sim.oci.local}"
+BFF_URL="${BFF_URL:-https://dev.api.oci.local}"
+CUST_BFF_URL="${CUST_BFF_URL:-https://dev.api.oci.local}"
+MAILPIT_URL="${MAILPIT_URL:-https://dev.mail.oci.local}"
+export MAILPIT_URL
+
+# Phase 12 (7.52): firmware OTA actions sign release payloads with this ECDSA
+# key. When unset (or unreadable) the simulator fails bob_publish_and_rollout_firmware
+# fast instead of publishing unsigned releases that oci-worker would reject
+# into events.facilities.ota_triggered.v1.dlq.
+export COSIGN_KEY_FILE="${COSIGN_KEY_FILE:-}"
+if [[ -z "${COSIGN_KEY_FILE}" ]]; then
+    echo "WARNING: COSIGN_KEY_FILE is unset; bob_publish_and_rollout_firmware will fail fast (unsigned releases are refused)." >&2
+elif [[ ! -f "${COSIGN_KEY_FILE}" ]]; then
+    echo "WARNING: COSIGN_KEY_FILE=${COSIGN_KEY_FILE} not found; bob_publish_and_rollout_firmware will fail fast." >&2
+fi
 
 SIMULATOR_BIN="/tmp/simulator"
 if [[ ! -x "${SIMULATOR_BIN}" ]]; then
@@ -27,10 +44,12 @@ fi
 echo "================================================================================"
 echo "  Orange Cat Investments (OCI) - External Cluster Load Test"
 echo "================================================================================"
-echo "Target Cluster Ingress : ${TARGET_HOST}:80 (NGINX / MicroK8s)"
+echo "Target Cluster Ingress : ${TARGET_HOST}:443 (Envoy Gateway / oci-edge-gateway)"
 echo "Concurrency Workers    : ${CONCURRENCY} parallel instances"
 echo "Duration               : ${DURATION_SECONDS} seconds ($(( DURATION_SECONDS / 60 )) minutes)"
 echo "Mode                   : Live ingress traffic against oci-dev & external-sim"
+echo "Mailpit API            : ${MAILPIT_URL}"
+echo "Cosign Key File        : ${COSIGN_KEY_FILE:-<unset, firmware OTA action will fail>}"
 echo "Start Time             : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 echo "================================================================================"
 

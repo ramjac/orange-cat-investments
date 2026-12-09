@@ -9,18 +9,26 @@ The suite runs via `scripts/run-chaos-suite.sh`, which wraps `kubectl` to ensure
 - Only the `oci-dev` namespace is targeted.
 - `external-sim` resources are only targeted if they explicitly include the `-dev` suffix.
 
-A robust `trap` ensures that on `EXIT`, `INT`, or `ERR`, all applied chaos policies are deleted and original configurations (like replica counts) are restored.
+A robust `trap` ensures that on `EXIT`, `INT`, or `ERR`, the baseline zero-trust policies are restored (`kubectl apply -f k8s/oci-dev/network-policies.yaml`) and original configurations (like replica counts) are restored.
+
+## NetworkPolicy Partitioning Method (Phase 12 / 7.48)
+
+Kubernetes `NetworkPolicy` is **additive (union of allow rules)**. A standalone "deny" policy applied next to the Phase 9 zero-trust baseline blocks nothing: a pod matched by *any* existing allow policy stays reachable, and `NotIn` selectors actually widen access. The suite therefore **patches the existing zero-trust policy objects in place** instead of creating new deny policies:
+
+- Every patch is a JSON patch prefixed with a `test` precondition, so structural drift in `k8s/oci-dev/network-policies.yaml` fails loudly instead of silently mis-partitioning.
+- The BLL → Domain API partition *replaces* the `tier: bll` ingress peer with a label no pod carries; removing the peer outright would leave an empty `from` list, which NetworkPolicy semantics treat as allow-all.
+- Long-lived gRPC HTTP/2 streams and keep-alive HTTP pools survive policy edits because Calico/conntrack keeps tracking `ESTABLISHED` flows. After each patch the suite **restarts the client-side Deployments** (`oci-customer-bff-dev`, `oci-employee-bff-dev`, `customer-bll`, `internal-bll`) so new connections are forced through the patched policies, then waits for the rollout to recover after the baseline is restored.
 
 ## Scenarios
 The chaos suite encompasses the following test cases:
 
 1. **COTS outage**
-   - Applies the `k8s/chaos/oci-dev-deny-internal-egress.yaml` network policy to block egress from `internal-bll` to `oci-internal` systems (e.g., Nextcloud, ERPNext).
+   - Patches `bll-services-network-policy` to remove the `oci-internal` namespace egress allow rule, cutting `customer-bll`/`internal-bll` egress to `oci-internal` systems (e.g., Nextcloud, ERPNext), then restarts the BLL deployments.
    - **Verification:** Employee-portal COTS integrations degrade with clean errors.
 
 2. **Tier partitions**
-   - Applies temporary `NetworkPolicy` rules in `oci-dev` that block communication paths between layers (BFF → BLL and BLL → Domain API).
-   - **Verification:** Ensures bounded gRPC errors and verifies graceful system recovery upon policy removal.
+   - Patches the existing zero-trust policies in `oci-dev` (`bll-services-network-policy` ingress, `domain-apis-network-policy` ingress) to block communication paths between layers (BFF → BLL and BLL → Domain API), restarting client Deployments to break conntrack-pinned streams.
+   - **Verification:** Ensures bounded gRPC errors and verifies graceful system recovery upon policy restoration.
 
 3. **Database restart**
    - Briefly scales `statefulset/postgres-dev` down to `0` and then back to `1`.

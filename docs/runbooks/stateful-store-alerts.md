@@ -13,6 +13,7 @@ This runbook documents the Prometheus alerting rules for OCI's stateful data sto
 | `PostgresXIDWraparoundRisk` | `postgresql_alerts` | `critical` | `database` | `pg_database_age > 1500000000` (1.5B XIDs) | `5m` |
 | `PostgresLowCacheHitRatio` | `postgresql_alerts` | `warning` | `database` | 5m buffer cache hit ratio `< 0.99` (when active) | `10m` |
 | `PostgresWALArchiveFailing` | `postgresql_alerts` | `critical` | `database` | `rate(pg_stat_archiver_failed_count[5m]) > 0 or pgbackrest_wal_archive_status == 0` | `2m` |
+| `PostgresWALQueueBacklog` | `postgresql_alerts` | `critical` | `database` | `pgbackrest_wal_ready_files > 100` | `5m` |
 | `MeilisearchDown` | `meilisearch_alerts` | `critical` | `search` | `up{job="meilisearch"} == 0` | `1m` |
 | `MeilisearchDiskUsageHigh` | `meilisearch_alerts` | `warning` | `search` | `meilisearch-data-pvc` used / capacity `> 0.80` | `5m` |
 
@@ -116,6 +117,21 @@ This runbook documents the Prometheus alerting rules for OCI's stateful data sto
 * **Remediation:**
   1. Verify Garage S3 (`garage-service:3900`) health and `oci-backups` bucket accessibility.
   2. Inspect `pgbackrest` sidecar logs (`kubectl -n oci-core logs statefulset/postgres-core -c pgbackrest`) for cipher key or credential mismatches.
+
+### `PostgresWALQueueBacklog`
+* **Severity:** `critical`
+* **Threshold:** `pgbackrest_wal_ready_files > 100` for **5 minutes**.
+* **Impact:** WAL segments are accumulating in `/var/lib/postgresql/wal_archive` because PgBackRest `archive-push` is falling behind; Point-In-Time Recovery (PITR) RPO is at risk and a sustained backlog can fill the WAL volume.
+* **Triage:**
+  ```bash
+  # Queued segment count as reported by the metric and on disk
+  kubectl -n oci-core exec statefulset/postgres-core -c pgbackrest -- sh -c 'ls /var/lib/postgresql/wal_archive/0* 2>/dev/null | wc -l'
+  kubectl -n oci-core logs statefulset/postgres-core -c pgbackrest --tail=100
+  kubectl -n oci-core exec statefulset/postgres-core -c pgbackrest -- pgbackrest --stanza=oci info
+  ```
+* **Remediation:**
+  1. Fix Garage S3 (`garage-service:3900`) / `oci-backups` repository connectivity, or the cipher passphrase and credential mismatches shown in the `pgbackrest` sidecar logs, so `archive-push` can drain the queue.
+  2. In `oci-dev`, if the backlog cannot be drained, reset the dev WAL stanza with `./scripts/prune-test-node.sh --reset-dev-wal-stanza` per the [Test Node Disk Maintenance Runbook](./test-node-disk-maintenance.md).
 
 ### Point-In-Time Recovery (PITR) Restore Drill (`PgBackRest`)
 To execute a controlled PITR restore drill in `oci-dev` (or recover to a specific timestamp before an accidental `DROP TABLE`):

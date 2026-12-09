@@ -57,7 +57,8 @@ func main() {
 	defer pool.Close()
 	logger.Info("connected Facilities Domain API to PostgreSQL pool successfully")
 
-	repo := facilities_repo.NewRepository(pool)
+	// Phase 12 (7.51): structured slog.Error diagnostics for pgxpool/PgBouncer failures.
+	repo := facilities_repo.NewRepository(dbpool.WithLogging(pool, "facilities"))
 	svc := facilities_svc.NewService(repo)
 
 	var tlsConfig *tls.Config

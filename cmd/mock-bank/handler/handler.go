@@ -76,7 +76,7 @@ func (h *Handler) handleCreateLinkToken(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	if req.ClientUserID == "" {
-		req.ClientUserID = "cust-longterm-arthur"
+		req.ClientUserID = ledger.DefaultArthurOwnerID
 	}
 
 	tok := h.store.CreateLinkToken(req.ClientUserID)
@@ -104,7 +104,7 @@ func (h *Handler) handleExchangePublicToken(w http.ResponseWriter, r *http.Reque
 	}
 
 	if req.ClientUserID == "" {
-		req.ClientUserID = "cust-longterm-arthur"
+		req.ClientUserID = ledger.DefaultArthurOwnerID
 	}
 
 	accessTok, err := h.store.ExchangePublicToken(req.PublicToken, req.ClientUserID)
@@ -156,7 +156,7 @@ func (h *Handler) handleGetAccounts(w http.ResponseWriter, r *http.Request) {
 		accounts = h.store.GetAccountsByOwner(ownerID)
 	} else {
 		// Default to Arthur's accounts
-		accounts = h.store.GetAccountsByOwner("cust-longterm-arthur")
+		accounts = h.store.GetAccountsByOwner(ledger.DefaultArthurOwnerID)
 	}
 
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -190,7 +190,7 @@ func (h *Handler) handleGetBalances(w http.ResponseWriter, r *http.Request) {
 			accounts = h.store.GetAccountsByIDs(req.AccountIDs)
 		} else {
 			// fallback default
-			accounts = h.store.GetAccountsByOwner("cust-longterm-arthur")
+			accounts = h.store.GetAccountsByOwner(ledger.DefaultArthurOwnerID)
 		}
 	}
 

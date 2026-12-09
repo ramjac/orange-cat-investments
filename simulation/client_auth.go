@@ -28,7 +28,7 @@ func (c *Client) authenticateCustomer(ctx context.Context, p *Persona) error {
 
 	email := p.AuthEmail()
 	loginPayload := map[string]string{
-		"customer_id": p.ID,
+		"customer_id": p.CanonicalCustomerID(),
 		"name":        p.Name,
 		"email":       email,
 		"persona":     p.ID,

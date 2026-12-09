@@ -1,6 +1,7 @@
 # Persona: Arthur Pendelton
 
-* **Customer ID:** `cust-longterm-arthur`
+* **Customer ID:** `018e0000-0000-7000-8000-000000000099` (canonical, matches `core_invest.investment_portfolios.customer_id` and mock-bank ledger ownership)
+* **Simulation Persona Handle:** `cust-longterm-arthur`
 * **Customer Type:** Retail Investor
 * **Investor Profile:** Long-Term Value & Passive Growth
 * **Target Fund:** OCI Alpha Growth Fund

@@ -2,6 +2,7 @@ package simulation
 
 import (
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -926,19 +927,50 @@ func (r *Registry) createBobReviewCalendarAction() Action {
 func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 	return Action{
 		Name:        "bob_publish_and_rollout_firmware",
-		Description: "Builds, optionally signs, uploads an edge camera firmware bundle to Forgejo Package Registry, registers the release, and triggers an OTA rollout",
+		Description: "Builds, signs, uploads an edge camera firmware bundle to Forgejo Package Registry, registers the release, and triggers an OTA rollout",
 		Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
-			version := fmt.Sprintf("2.2.%d", time.Now().UTC().Unix()%100000)
+			// Phase 12 (7.52): facilities.firmware_releases enforces UNIQUE
+			// (device_type, version); the previous 1-second Unix()%100000 versions
+			// collided across concurrent simulator workers. A timestamp plus a
+			// crypto-random nonce is collision-free across processes.
+			nonce := make([]byte, 4)
+			if _, nonceErr := crand.Read(nonce); nonceErr != nil {
+				return nil, fmt.Errorf("generating firmware version nonce: %w", nonceErr)
+			}
+			version := fmt.Sprintf("2.2.%d-%s", time.Now().UTC().Unix(), hex.EncodeToString(nonce))
 			fileName := fmt.Sprintf("edge-camera-%s.bin", version)
 			firmwarePayload := []byte(fmt.Sprintf("OCI-FW-V2\ndevice_type=edge_camera\nversion=%s\n", version))
 			sum := sha256.Sum256(firmwarePayload)
 			checksumHex := hex.EncodeToString(sum[:])
 
-			var cosignSig string
-			if privKeyPath := strings.TrimSpace(os.Getenv("COSIGN_KEY_FILE")); privKeyPath != "" {
-				if keyBytes, readErr := os.ReadFile(privKeyPath); readErr == nil {
-					cosignSig, _ = cosignverify.SignBlob(keyBytes, firmwarePayload)
+			// Phase 12 (7.52): oci-worker rejects unsigned OTA events into
+			// events.facilities.ota_triggered.v1.dlq, and internal-bll now rejects
+			// them with 400 before outbox persistence. Fail fast here instead of
+			// publishing a release that can never roll out.
+			const relEndpoint = "/api/v1/facilities/firmware/releases"
+			failUnsigned := func(details string) *ActionResult {
+				return &ActionResult{
+					PersonaID:   "emp-human-bob",
+					PersonaName: "Bob Builder",
+					ActionName:  "bob_publish_and_rollout_firmware",
+					Endpoint:    relEndpoint,
+					Success:     false,
+					StatusCode:  0,
+					Details:     details,
+					Timestamp:   time.Now().UTC(),
 				}
+			}
+			privKeyPath := strings.TrimSpace(os.Getenv("COSIGN_KEY_FILE"))
+			if privKeyPath == "" {
+				return failUnsigned("COSIGN_KEY_FILE is unset; refusing to publish an unsigned firmware release (oci-worker would DLQ it)"), nil
+			}
+			keyBytes, readErr := os.ReadFile(privKeyPath)
+			if readErr != nil {
+				return failUnsigned(fmt.Sprintf("cannot read COSIGN_KEY_FILE=%s: %v", privKeyPath, readErr)), nil
+			}
+			cosignSig, signErr := cosignverify.SignBlob(keyBytes, firmwarePayload)
+			if signErr != nil {
+				return failUnsigned(fmt.Sprintf("firmware signing failed: %v", signErr)), nil
 			}
 
 			binaryURL := fmt.Sprintf("http://forgejo-service.oci-internal.svc.cluster.local:3000/api/packages/oci/generic/edge-firmware/%s/%s", version, fileName)
@@ -959,7 +991,6 @@ func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 				"cosign_signature": cosignSig,
 				"status":           "published",
 			}
-			relEndpoint := "/api/v1/facilities/firmware/releases"
 			relResp, relBytes, err := client.Do(ctx, http.MethodPost, relEndpoint, relPayload)
 			if err != nil {
 				return nil, err
@@ -1523,6 +1554,7 @@ func (r *Registry) createArthurPersona() *Persona {
 		Role:          "customer",
 		Email:         "arthur@oci.local",
 		ActivityLevel: 1.0,
+		CustomerID:    ArthurCustomerID,
 		Actions: []Action{
 			{
 				Name:        "arthur_review_performance_reports",
@@ -1601,7 +1633,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/deposits"
 					payload := map[string]any{
-						"customer_id":  "cust-longterm-arthur",
+						"customer_id":  ArthurCustomerID,
 						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
 						"amount_usd":   500.00,
 						"frequency":    "monthly",
@@ -1627,7 +1659,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Name:        "arthur_audit_linked_bank_accounts",
 				Description: "Audits linked commercial bank accounts and available balances via Customer BFF",
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
-					endpoint := "/api/v1/customer/bank-accounts?customer_id=cust-longterm-arthur"
+					endpoint := "/api/v1/customer/bank-accounts?customer_id=" + ArthurCustomerID
 					resp, bytes, err := client.DoCustomer(ctx, "GET", endpoint, nil)
 					if err != nil {
 						return nil, err
@@ -1648,7 +1680,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Name:        "arthur_verify_portfolio_holdings",
 				Description: "Verifies equity asset allocation and real-time portfolio market value via Customer BFF",
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
-					endpoint := "/api/v1/customer/portfolio?customer_id=cust-longterm-arthur"
+					endpoint := "/api/v1/customer/portfolio?customer_id=" + ArthurCustomerID
 					resp, bytes, err := client.DoCustomer(ctx, "GET", endpoint, nil)
 					if err != nil {
 						return nil, err
@@ -1671,7 +1703,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/link/token/create"
 					payload := map[string]any{
-						"client_user_id": "cust-longterm-arthur",
+						"client_user_id": ArthurCustomerID,
 						"client_name":    "Arthur Pendelton",
 					}
 					resp, bytes, err := client.DoBank(ctx, "POST", endpoint, payload)
@@ -1696,7 +1728,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/support/tickets"
 					payload := map[string]any{
-						"customer_id": "cust-longterm-arthur",
+						"customer_id": ArthurCustomerID,
 						"category":    "Trading",
 						"title":       "Delayed Fill Confirmation for SPY Order",
 						"body":        "I noticed an order submitted at market open took longer than anticipated to confirm fill status.",
@@ -1781,7 +1813,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/statements/generate"
 					payload := map[string]any{
-						"customer_id":  "018e0000-0000-7000-8000-000000000099",
+						"customer_id":  ArthurCustomerID,
 						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
 						"type":         "monthly",
 						"period_month": 3,
@@ -1858,7 +1890,7 @@ func (r *Registry) createArthurPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/statements/generate"
 					payload := map[string]any{
-						"customer_id":  "018e0000-0000-7000-8000-000000000099",
+						"customer_id":  ArthurCustomerID,
 						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
 						"type":         "1099_b",
 						"tax_year":     2025,
@@ -1881,7 +1913,7 @@ func (r *Registry) createArthurPersona() *Persona {
 					}
 
 					// Audit list statements
-					listEndpoint := "/api/v1/customer/statements?customer_id=018e0000-0000-7000-8000-000000000099"
+					listEndpoint := "/api/v1/customer/statements?customer_id=" + ArthurCustomerID
 					listResp, listBytes, listErr := client.DoCustomer(ctx, "GET", listEndpoint, nil)
 					if listErr != nil {
 						return nil, listErr
@@ -1914,6 +1946,7 @@ func (r *Registry) createChloePersona() *Persona {
 		Role:          "customer",
 		Email:         "chloe@oci.local",
 		ActivityLevel: 1.0,
+		CustomerID:    ChloeCustomerID,
 		Actions: []Action{
 			{
 				Name:        "chloe_scan_activity_streams",
@@ -2101,7 +2134,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/deposits"
 					payload := map[string]any{
-						"customer_id":  "cust-active-chloe",
+						"customer_id":  ChloeCustomerID,
 						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"amount_usd":   50000.00,
 						"frequency":    "one_time",
@@ -2157,7 +2190,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/privacy/gdpr-erasure"
 					payload := map[string]any{
-						"customer_id":  "018e0000-0000-7000-8000-000000000098",
+						"customer_id":  ChloeCustomerID,
 						"confirmation": "DELETE",
 						"reason":       "Customer privacy request under GDPR Article 17",
 					}

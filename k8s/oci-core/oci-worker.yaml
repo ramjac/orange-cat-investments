@@ -81,6 +81,17 @@ spec:
                   name: oci-core-secrets
                   key: INTERNAL_SERVICE_KEY
                   optional: true
+            # Phase 12 (7.52): Forgejo package registry token used by the OTA
+            # firmware supply-chain verification download. Synced from the
+            # OpenBao KV oci-core/config via the oci-core-secrets ExternalSecret;
+            # optional so workers fall back to unauthenticated reads until a
+            # Forgejo token is provisioned.
+            - name: FORGEJO_PACKAGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FORGEJO_PACKAGE_TOKEN
+                  optional: true
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs

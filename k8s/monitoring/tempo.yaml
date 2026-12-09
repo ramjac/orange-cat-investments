@@ -51,6 +51,13 @@ spec:
               subPath: tempo.yaml
             - name: tempo-data
               mountPath: /var/tempo
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
       volumes:
         - name: tempo-config
           configMap:

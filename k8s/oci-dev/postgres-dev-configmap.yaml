@@ -902,7 +902,7 @@ data:
             '018e0000-0000-7000-8000-000000000005', 103, 'oci-internal/customer-support',
             'Inquiry on Portfolio Trade Settlement Batch #412',
             'Can support verify the settlement status of my latest NVDA recurring allocation order?',
-            'in_progress', 'medium', 'trading', 'customer', 'cust-longterm-arthur', 'emp-human-elise', 'cust-longterm-arthur', false
+            'in_progress', 'medium', 'trading', 'customer', '018e0000-0000-7000-8000-000000000099', 'emp-human-elise', '018e0000-0000-7000-8000-000000000099', false
         )
     ON CONFLICT (ticket_id) DO NOTHING;
 

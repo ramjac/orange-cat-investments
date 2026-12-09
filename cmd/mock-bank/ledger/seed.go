@@ -25,7 +25,7 @@ func (s *LedgerStore) Seed() {
 		CurrentBalance:   48500.00,
 		AvailableBalance: 48250.00,
 		Currency:         "USD",
-		OwnerID:          "cust-longterm-arthur",
+		OwnerID:          DefaultArthurOwnerID,
 		Name:             "Chase Checking (****4821)",
 	}
 	arthurSav := &BankAccount{
@@ -39,7 +39,7 @@ func (s *LedgerStore) Seed() {
 		CurrentBalance:   125000.00,
 		AvailableBalance: 125000.00,
 		Currency:         "USD",
-		OwnerID:          "cust-longterm-arthur",
+		OwnerID:          DefaultArthurOwnerID,
 		Name:             "Chase Sapphire Savings (****9104)",
 	}
 
@@ -55,7 +55,7 @@ func (s *LedgerStore) Seed() {
 		CurrentBalance:   22800.00,
 		AvailableBalance: 22400.00,
 		Currency:         "USD",
-		OwnerID:          "cust-active-chloe",
+		OwnerID:          DefaultChloeOwnerID,
 		Name:             "High-Yield Tech Checking (****7732)",
 	}
 
@@ -85,14 +85,14 @@ func (s *LedgerStore) Seed() {
 	s.accessTokens["access-sandbox-arthur"] = &AccessToken{
 		AccessToken: "access-sandbox-arthur",
 		ItemID:      "item-sandbox-arthur",
-		OwnerID:     "cust-longterm-arthur",
+		OwnerID:     DefaultArthurOwnerID,
 		AccountIDs:  []string{arthurChk.AccountID, arthurSav.AccountID},
 		CreatedAt:   now,
 	}
 	s.accessTokens["access-sandbox-chloe"] = &AccessToken{
 		AccessToken: "access-sandbox-chloe",
 		ItemID:      "item-sandbox-chloe",
-		OwnerID:     "cust-active-chloe",
+		OwnerID:     DefaultChloeOwnerID,
 		AccountIDs:  []string{chloeChk.AccountID},
 		CreatedAt:   now,
 	}

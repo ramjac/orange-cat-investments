@@ -65,10 +65,14 @@ spec:
               value: disable
             - name: ZITADEL_DATABASE_POSTGRES_MAXOPENCONNS
               value: "20"
+            # Phase 12 (7.51): keep ZITADEL's pool warm. The previous 5m/2m
+            # lifetimes recycled connections every few minutes, producing
+            # age=0s churn against the database tier under load; 30m/10m
+            # holds steady-state connections well within MAXOPENCONNS=20.
             - name: ZITADEL_DATABASE_POSTGRES_MAXCONNLIFETIME
-              value: "5m"
+              value: "30m"
             - name: ZITADEL_DATABASE_POSTGRES_MAXCONNIDLETIME
-              value: "2m"
+              value: "10m"
             - name: SMTP_HOST
               value: "mailpit-service.oci-internal.svc.cluster.local:1025"
             - name: ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_HOST

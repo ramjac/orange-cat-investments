@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orange-cat-investments/oci/pkg/dbpool"
 	"github.com/orange-cat-investments/oci/pkg/outbox"
 )
 
@@ -129,10 +129,13 @@ type Repository interface {
 }
 
 type pgxRepository struct {
-	db *pgxpool.Pool
+	db dbpool.Executor
 }
 
-func NewRepository(db *pgxpool.Pool) Repository {
+// NewRepository returns a PostgreSQL-backed facilities.Repository. Callers
+// should pass a dbpool.WithLogging-wrapped executor so pgxpool and PgBouncer
+// failures emit structured diagnostics (Phase 12 / 7.51).
+func NewRepository(db dbpool.Executor) Repository {
 	return &pgxRepository{db: db}
 }
 

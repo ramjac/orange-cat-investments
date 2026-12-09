@@ -201,10 +201,66 @@ fi
 
 echo ""
 echo "Deploying Kubernetes Gateway API v1 CRDs, Envoy Gateway Controller & Edge Gateway (oci-edge-gateway)..."
+# Phase 12 (7.48): the Envoy data plane binds standard :80/:443 via hostPort
+# (EnvoyProxy oci-edge-envoy-proxy). The MicroK8s nginx-ingress addon holds
+# those same node ports, so the cutover requires disabling it first. The
+# addon runs as a DaemonSet in the 'ingress' namespace on MicroK8s (older
+# layouts may carry a kube-system Deployment), so check both locations.
+if kubectl get daemonset nginx-ingress-microk8s-controller -n ingress &>/dev/null ||
+   kubectl get deployment nginx-ingress-microk8s-controller -n kube-system &>/dev/null; then
+    echo "WARNING: MicroK8s nginx-ingress addon is still enabled and holds node ports 80/443."
+    echo "         Envoy Gateway :80/:443 cutover (Phase 12 / 7.48) requires: microk8s disable ingress"
+    echo "         Envoy pods will stay in Pending/ContainerCreating (host port already allocated) until then."
+fi
+# Phase 12 (7.48): Envoy Gateway v1.9.4 natively emits HTTP 503 direct_response
+# when a backend Service has 0 ready endpoints (avoiding the older v1.2.x 500
+# behavior without needing a Gateway-wide 500->503 responseOverride that would
+# mask genuine application 500 errors). Pin the control plane to v1.9.4; the
+# image references in k8s/ha/lan/tls/gateway.yaml (certgen Job, controller
+# Deployment, shutdownManager) stay in sync.
+EG_HELM_VERSION="v1.9.4"
+# Install/upgrade the matching Gateway API and Envoy Gateway CRDs BEFORE
+# upgrading the controller or applying EnvoyProxy custom resources: Helm 3's
+# `helm upgrade` leaves chart CRDs unchanged, and the manifest-only path does
+# not bundle gateway.envoyproxy.io CRDs.
+echo "  Ensuring Envoy Gateway ${EG_HELM_VERSION} CRDs are installed/up to date..."
+eg_crds_applied=0
+if command -v helm &>/dev/null; then
+    if helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm \
+        --version "${EG_HELM_VERSION}" \
+        --set crds.gatewayAPI.enabled=true \
+        --set crds.envoyGateway.enabled=true \
+        | kubectl apply --force-conflicts --server-side -f -; then
+        eg_crds_applied=1
+    fi
+fi
+if [[ "${eg_crds_applied}" -eq 0 ]]; then
+    kubectl apply --force-conflicts --server-side \
+        -f "https://github.com/envoyproxy/gateway/releases/download/${EG_HELM_VERSION}/envoy-gateway-crds.yaml"
+fi
+kubectl wait --for=condition=Established crd/envoyproxies.gateway.envoyproxy.io --timeout=60s
+
 if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     if command -v helm &>/dev/null; then
-        helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.2.4 \
+        helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version "${EG_HELM_VERSION}" \
             -n envoy-gateway-system --create-namespace --wait || true
+    fi
+else
+    # Upgrade an existing Helm-managed control plane in place when its image
+    # predates the pinned version.
+    running_eg_image="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
+        -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
+    if [[ "${running_eg_image}" != *"${EG_HELM_VERSION}"* ]] && command -v helm &>/dev/null; then
+        existing_eg_release="$(kubectl get deployment envoy-gateway -n envoy-gateway-system \
+            -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null || true)"
+        if [[ -n "${existing_eg_release}" ]]; then
+            echo "  Upgrading Helm-managed envoy-gateway (${running_eg_image:-<unknown image>}) -> ${EG_HELM_VERSION}..."
+            helm upgrade "${existing_eg_release}" oci://docker.io/envoyproxy/gateway-helm --version "${EG_HELM_VERSION}" \
+                -n envoy-gateway-system --wait || true
+        else
+            echo "WARNING: envoy-gateway runs ${running_eg_image:-<unknown image>} but is not Helm-managed;"
+            echo "         the manifest bundle below rolls the control plane forward to ${EG_HELM_VERSION}."
+        fi
     fi
 fi
 if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
@@ -217,7 +273,7 @@ if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; the
         echo "  envoy-gateway is Helm-managed (release ${helm_release}); applying only CRD/GatewayClass/Gateway resources..."
         python3 -c '
 import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway")]
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway", "EnvoyProxy", "BackendTrafficPolicy")]
 print(yaml.safe_dump_all(docs, sort_keys=False))
 ' "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" | kubectl apply -f - || true
     else
@@ -226,7 +282,19 @@ print(yaml.safe_dump_all(docs, sort_keys=False))
         # re-apply the full bootstrap bundle so those repairs reach the normal
         # upgrade path, not just fresh installs.
         echo "  envoy-gateway is a manifest install; applying full bootstrap bundle (certgen Job, ConfigMap, config/cert mounts)..."
-        kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
+        # The certgen Job's pod template is immutable, so an upgraded image or
+        # resource bound cannot be applied over an existing Job. Apply the bundle
+        # with one transient retry; if it still fails, recreate the one-shot
+        # bootstrap Job and apply once more. The other resources are idempotent,
+        # so recreating the Job and re-applying is safe.
+        if ! kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"; then
+            sleep 2
+            if ! kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"; then
+                echo "  bundle apply failed after retry; recreating immutable certgen bootstrap Job..."
+                kubectl delete job envoy-gateway-certgen -n envoy-gateway-system --ignore-not-found
+                kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"
+            fi
+        fi
     fi
 else
     kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")

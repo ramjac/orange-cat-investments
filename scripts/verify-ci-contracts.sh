@@ -879,12 +879,51 @@ then
   failed=1
 fi
 if command -v kubectl &>/dev/null && kubectl cluster-info >/dev/null 2>&1; then
-  for rf in k8s/ha/lan/tls/gateway.yaml k8s/oci-core/http-routes.yaml k8s/oci-dev/http-routes.yaml k8s/oci-internal/http-routes.yaml k8s/external-sim/http-routes.yaml; do
+  for rf in k8s/oci-core/http-routes.yaml k8s/oci-dev/http-routes.yaml k8s/oci-internal/http-routes.yaml k8s/external-sim/http-routes.yaml; do
     if ! kubectl apply --dry-run=client -f "$rf" >/dev/null 2>&1; then
       echo "ERROR: kubectl apply --dry-run=client failed for $rf"
       failed=1
     fi
   done
+  # Phase 12 (7.48): gateway.yaml carries EnvoyProxy/BackendTrafficPolicy CRs
+  # whose kinds only resolve once the Envoy Gateway control plane (installed by
+  # scripts/deploy-k8s.sh) registers its CRDs. On clusters without those CRDs,
+  # dry-run the core documents and skip the Envoy Gateway CRD documents.
+  eg_crds_present=0
+  if kubectl get crd envoyproxies.gateway.envoyproxy.io &>/dev/null; then
+    eg_crds_present=1
+  fi
+  gw_core="$(mktemp)"
+  gw_eg="$(mktemp)"
+  python3 - "$gw_core" "$gw_eg" <<'PY'
+import sys, yaml
+
+core_path, eg_path = sys.argv[1], sys.argv[2]
+core_docs, eg_docs = [], []
+for d in yaml.safe_load_all(open("k8s/ha/lan/tls/gateway.yaml", "r", encoding="utf-8")):
+    if not isinstance(d, dict):
+        continue
+    if str(d.get("apiVersion", "")).startswith("gateway.envoyproxy.io/"):
+        eg_docs.append(d)
+    else:
+        core_docs.append(d)
+for path, docs in ((core_path, core_docs), (eg_path, eg_docs)):
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump_all(docs, f)
+PY
+  if ! kubectl apply --dry-run=client -f "$gw_core" >/dev/null 2>&1; then
+    echo "ERROR: kubectl apply --dry-run=client failed for k8s/ha/lan/tls/gateway.yaml"
+    failed=1
+  fi
+  if [ "$eg_crds_present" -eq 1 ]; then
+    if ! kubectl apply --dry-run=client -f "$gw_eg" >/dev/null 2>&1; then
+      echo "ERROR: kubectl apply --dry-run=client failed for EnvoyProxy/BackendTrafficPolicy resources in k8s/ha/lan/tls/gateway.yaml"
+      failed=1
+    fi
+  else
+    echo "NOTE: skipping EnvoyProxy/BackendTrafficPolicy dry-run (gateway.envoyproxy.io CRDs not installed on this cluster)"
+  fi
+  rm -f "$gw_core" "$gw_eg"
 fi
 
 # 27. Verify Coraza OWASP CRS WAF Middleware & Telemetry Wiring (7.38)
@@ -1264,6 +1303,156 @@ if not target_schema or not detect_openapi_breaking(cur_oas, mutated_oas):
 print("Verified proto/OpenAPI compatibility and negative breaking-change assertions.")
 PY
 then
+  failed=1
+fi
+
+# 37. Verify Phase 12 (7.48) Envoy :80/:443 cutover, 503 upstream mapping & chaos policy patching
+echo "Verifying Phase 12 (7.48) Envoy Gateway cutover & 503 upstream mapping..."
+if ! python3 - <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open("k8s/ha/lan/tls/gateway.yaml", "r", encoding="utf-8")) if isinstance(d, dict)]
+ep = next((d for d in docs if d.get("kind") == "EnvoyProxy" and d.get("metadata", {}).get("name") == "oci-edge-envoy-proxy"), None)
+if not ep:
+    print("ERROR: gateway.yaml must define EnvoyProxy oci-edge-envoy-proxy")
+    sys.exit(1)
+ep_res = ep.get("spec", {}).get("provider", {}).get("kubernetes", {}).get("envoyDeployment", {}).get("container", {}).get("resources", {})
+if not ((ep_res.get("limits") or {}).get("memory")):
+    print("ERROR: EnvoyProxy oci-edge-envoy-proxy must bound envoy container memory")
+    sys.exit(1)
+patch_val = ep["spec"]["provider"]["kubernetes"]["envoyDeployment"]["patch"]["value"]
+patch = yaml.safe_load(patch_val) if isinstance(patch_val, str) else patch_val
+containers = {c.get("name"): c for c in patch.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])}
+host_ports = {p.get("hostPort"): p.get("containerPort") for p in (containers.get("envoy", {}).get("ports") or [])}
+if host_ports.get(80) != 10080 or host_ports.get(443) != 10443:
+    print(f"ERROR: EnvoyProxy patch must map hostPort 80->10080 and 443->10443, got {host_ports}")
+    sys.exit(1)
+sm_res = containers.get("shutdown-manager", {}).get("resources") or {}
+if not ((sm_res.get("limits") or {}).get("memory")):
+    print("ERROR: EnvoyProxy patch must bound shutdown-manager memory")
+    sys.exit(1)
+gw = next((d for d in docs if d.get("kind") == "Gateway" and d.get("metadata", {}).get("name") == "oci-edge-gateway"), None)
+pref = (gw or {}).get("spec", {}).get("infrastructure", {}).get("parametersRef", {})
+if pref.get("kind") != "EnvoyProxy" or pref.get("name") != "oci-edge-envoy-proxy":
+    print("ERROR: Gateway oci-edge-gateway must reference EnvoyProxy oci-edge-envoy-proxy via infrastructure.parametersRef")
+    sys.exit(1)
+eg_deploy = next((d for d in docs if d.get("kind") == "Deployment" and d.get("metadata", {}).get("name") == "envoy-gateway"), None)
+eg_images = [c.get("image", "") for c in (eg_deploy or {}).get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])]
+if not any(":v1.9.4" in img for img in eg_images):
+    print(f"ERROR: envoy-gateway Deployment must pin v1.9.4 for native zero-endpoint 503 responses, got {eg_images}")
+    sys.exit(1)
+for d in docs:
+    if d.get("kind") != "BackendTrafficPolicy":
+        continue
+    ref = (d.get("spec") or {}).get("targetRef") or {}
+    if ref.get("kind") == "Gateway" and ref.get("name") == "oci-edge-gateway":
+        for o in (d.get("spec") or {}).get("responseOverride") or []:
+            matched_500 = any(sc.get("value") == 500 for sc in ((o.get("match") or {}).get("statusCodes") or []))
+            if matched_500 and (o.get("response") or {}).get("statusCode") == 503:
+                print("ERROR: gateway.yaml must not apply a Gateway-wide 500->503 responseOverride (v1.9.4 natively returns 503 for 0-endpoint backends)")
+                sys.exit(1)
+print("Phase 12 (7.48) EnvoyProxy hostPort cutover and native v1.9.4 zero-endpoint 503 behavior verified.")
+PY
+then
+  failed=1
+fi
+if ! grep -q "microk8s disable ingress" scripts/deploy-k8s.sh; then
+  echo "ERROR: scripts/deploy-k8s.sh must instruct retiring the MicroK8s nginx-ingress addon (7.48)"
+  failed=1
+fi
+if ! grep -q "patch networkpolicy" scripts/run-chaos-suite.sh; then
+  echo "ERROR: scripts/run-chaos-suite.sh must patch existing zero-trust NetworkPolicies in place (7.48)"
+  failed=1
+fi
+if ! grep -q "rollout restart" scripts/run-chaos-suite.sh; then
+  echo "ERROR: scripts/run-chaos-suite.sh must restart client deployments to flush conntrack-tracked gRPC streams (7.48)"
+  failed=1
+fi
+
+# 38. Verify Phase 12 (7.49) PgBackRest metrics exporter & WAL queue backlog alerting
+echo "Verifying Phase 12 (7.49) PgBackRest exporter & WAL backlog alerting..."
+for pg_file in k8s/oci-core/postgres-core.yaml k8s/oci-dev/postgres-dev.yaml k8s/oci-internal/postgres-internal.yaml; do
+  if grep -q "nc -l -p 9854" "$pg_file"; then
+    echo "ERROR: $pg_file still uses the broken 'nc -l -p 9854' metrics loop (7.49)"
+    failed=1
+  fi
+  for pat in "pgbackrest-metrics-server" "busybox httpd -f -p 9854" "pgbackrest_wal_archive_status 0" "pgbackrest_wal_ready_files"; do
+    if ! grep -q "$pat" "$pg_file"; then
+      echo "ERROR: $pg_file missing Phase 12 (7.49) metrics pattern: $pat"
+      failed=1
+    fi
+  done
+done
+if ! python3 - <<'PY'
+import sys, yaml
+
+cm = None
+for d in yaml.safe_load_all(open("k8s/monitoring/prometheus.yaml", "r", encoding="utf-8")):
+    if isinstance(d, dict) and d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "prometheus-config":
+        cm = d
+        break
+if cm is None:
+    print("ERROR: k8s/monitoring/prometheus.yaml missing prometheus-config ConfigMap")
+    sys.exit(1)
+rules_doc = yaml.safe_load(cm["data"]["alert_rules.yml"])
+alerts = {}
+for g in rules_doc.get("groups", []) or []:
+    for r in g.get("rules", []) or []:
+        if r.get("alert"):
+            alerts[r["alert"]] = r
+if "PostgresWALQueueBacklog" not in alerts:
+    print("ERROR: k8s/monitoring/prometheus.yaml missing PostgresWALQueueBacklog alert rule (7.49)")
+    sys.exit(1)
+if "pgbackrest_wal_ready_files" not in alerts["PostgresWALQueueBacklog"].get("expr", ""):
+    print("ERROR: PostgresWALQueueBacklog must alert on pgbackrest_wal_ready_files backlog (7.49)")
+    sys.exit(1)
+print("PostgresWALQueueBacklog alert rule verified.")
+PY
+then
+  failed=1
+fi
+if ! grep -q "PostgresWALQueueBacklog" docs/runbooks/stateful-store-alerts.md; then
+  echo "ERROR: docs/runbooks/stateful-store-alerts.md missing PostgresWALQueueBacklog runbook (7.49)"
+  failed=1
+fi
+
+# 39. Verify Phase 12 (7.50) node-critical priority classes & bounded container memory
+echo "Verifying Phase 12 (7.50) DaemonSet eviction protection & memory bounds..."
+for ds_file in k8s/ha/lan/tls/csi-driver-spiffe.yaml k8s/logging/promtail.yaml k8s/monitoring/alloy.yaml; do
+  if ! grep -q "priorityClassName: system-node-critical" "$ds_file"; then
+    echo "ERROR: $ds_file missing priorityClassName: system-node-critical (7.50)"
+    failed=1
+  fi
+done
+if ! python3 - <<'PY'
+import glob, sys, yaml
+
+missing = []
+for f in sorted(glob.glob("k8s/monitoring/*.yaml") + glob.glob("k8s/logging/*.yaml")):
+    docs = [d for d in yaml.safe_load_all(open(f, "r", encoding="utf-8")) if isinstance(d, dict)]
+    for d in docs:
+        kind = d.get("kind")
+        pods = []
+        if kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+            pods = [d.get("spec", {}).get("template", {}).get("spec", {})]
+        elif kind == "CronJob":
+            pods = [d.get("spec", {}).get("jobTemplate", {}).get("spec", {}).get("jobTemplate", {}).get("spec", {}).get("template", {}).get("spec", {})]
+        for ps in pods:
+            for c in (ps.get("containers") or []) + (ps.get("initContainers") or []):
+                if not ((c.get("resources") or {}).get("limits") or {}).get("memory"):
+                    missing.append(f"{f} {kind}/{c.get('name')}")
+if missing:
+    print("ERROR: containers missing resources.limits.memory (7.50):")
+    for m in missing:
+        print("  ", m)
+    sys.exit(1)
+print("All monitoring/logging containers have bounded memory limits.")
+PY
+then
+  failed=1
+fi
+if ! grep -q "prune-test-node" docs/runbooks/test-node-disk-maintenance.md; then
+  echo "ERROR: docs/runbooks/test-node-disk-maintenance.md missing prune-test-node.sh maintenance schedule (7.50)"
   failed=1
 fi
 

@@ -18,6 +18,14 @@ var (
 
 const (
 	DefaultCustodyAccountID = "acc_oci_custody_001"
+
+	// Canonical seeded customer owners. Phase 12 (7.52): these UUIDs match
+	// core_invest.investment_portfolios.customer_id (UUID column, "ZITADEL
+	// Subject / External Customer ID") in the SQL bootstrap seeds and the
+	// customer portal login identity, so bank-account lookups keyed by the
+	// BFF session customer ID never drift from ledger ownership.
+	DefaultArthurOwnerID = "018e0000-0000-7000-8000-000000000099"
+	DefaultChloeOwnerID  = "018e0000-0000-7000-8000-000000000098"
 )
 
 // LedgerStore holds ephemeral in-memory state for bank accounts and ACH transfers.

@@ -18,8 +18,8 @@ You will adopt the persona of a full stack engineer who is an expert in Kubernet
    - Pull down the branch from the Pull Request via `gh pr checkout` or API if that isn't already the local branch checkout out.
    - Pull the `main` branch.
 2. **List Comments**
-   - List all comments on the PR (via GitHub).
-3. For each comment:
+   - List all comments on the PR (via GitHub). Use these to make your todo list.
+3. Work through each comment serially finishing each of these sub-bullets before moving to the next comment. For each comment:
    - Decide whether it points to a real issue (broken code, missing tests, security flaw, etc.).
    - If valid: fix the underlying problem in the code, push changes, and resolve the related comment after pushing.
    - If invalid: reply to the comment explaining why it doesn't constitute a real issue.

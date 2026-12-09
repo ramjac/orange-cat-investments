@@ -24,6 +24,18 @@ type Action struct {
 	Execute     func(ctx context.Context, client *Client) (*ActionResult, error)
 }
 
+// Canonical customer IDs seeded in core_invest.investment_portfolios
+// (customer_id is a UUID column: "ZITADEL Subject / External Customer ID")
+// and used by the customer portal, mock-bank ledger ownership, and the
+// customer BFF session identity. Phase 12 (7.52): persona handles such as
+// cust-longterm-arthur are simulation session keys only; the IDs below are
+// the single source of truth shared with the SQL bootstrap seeds and
+// cmd/mock-bank so bank-account lookups never drift.
+const (
+	ArthurCustomerID = "018e0000-0000-7000-8000-000000000099"
+	ChloeCustomerID  = "018e0000-0000-7000-8000-000000000098"
+)
+
 // Persona represents an OCI persona (human employee, feline executive, or customer investor).
 type Persona struct {
 	ID            string
@@ -34,7 +46,21 @@ type Persona struct {
 	Role          string
 	Email         string
 	ActivityLevel float64
+	CustomerID    string
 	Actions       []Action
+}
+
+// CanonicalCustomerID returns the persona's canonical customer ID (the
+// identity seeded in the database and recognized by the mock bank), falling
+// back to the persona handle when unset.
+func (p *Persona) CanonicalCustomerID() string {
+	if p == nil {
+		return ""
+	}
+	if p.CustomerID != "" {
+		return p.CustomerID
+	}
+	return p.ID
 }
 
 // AuthRole returns the persona's role used for authentication and RBAC checks.

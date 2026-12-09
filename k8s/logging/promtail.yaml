@@ -96,6 +96,9 @@ spec:
         app: promtail
     spec:
       serviceAccountName: promtail
+      # Log ingestion must survive kubelet DiskPressure evictions
+      # (Phase 12 / 7.50).
+      priorityClassName: system-node-critical
       containers:
         - name: promtail
           image: grafana/promtail:2.9.4
