@@ -256,6 +256,15 @@ type verifyCall struct {
 }
 
 func (r *pgxRepository) verifyAuditChainSQL(ctx context.Context) (*AuditChainVerification, error) {
+	return scanAuditChainVerification(r.db.QueryRow(ctx, verifyAuditChainWindowSQL))
+}
+
+// scanAuditChainVerification maps the single row returned by
+// verifyAuditChainWindowSQL (total record count, the first offending record's
+// fields, and the chain's latest hash) into an AuditChainVerification. It is
+// split out of verifyAuditChainSQL so the result mapping can be unit-tested
+// with synthetic rows and exercised against a live database.
+func scanAuditChainVerification(row interface{ Scan(dest ...any) error }) (*AuditChainVerification, error) {
 	var (
 		total      int64
 		badID      *int64
@@ -268,7 +277,7 @@ func (r *pgxRepository) verifyAuditChainSQL(ctx context.Context) (*AuditChainVer
 		priorHash  *string
 		latestHash *string
 	)
-	if err := r.db.QueryRow(ctx, verifyAuditChainWindowSQL).Scan(
+	if err := row.Scan(
 		&total, &badID, &badRN, &linkBroken, &expectPrev, &actualPrev, &expectHash, &actualHash, &priorHash, &latestHash,
 	); err != nil {
 		return nil, err

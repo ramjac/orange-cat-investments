@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,4 +135,85 @@ func TestVerifyAuditChain_CoalescesConcurrentCalls(t *testing.T) {
 		assert.True(t, res.Valid)
 		assert.Equal(t, int64(7), res.VerifiedRecords)
 	}
+}
+
+// strPtr returns a pointer to s, for building synthetic verifier rows.
+func strPtr(s string) *string { return &s }
+
+// syntheticVerifyRow feeds scanAuditChainVerification a fixed set of the
+// verifyAuditChainWindowSQL output columns, so the result mapping for every
+// branch (valid, empty, broken link, tampered record) can be unit-tested
+// without a live database.
+type syntheticVerifyRow struct {
+	total      int64
+	badID      *int64
+	badRN      *int64
+	linkBroken *bool
+	expectPrev *string
+	actualPrev *string
+	expectHash *string
+	actualHash *string
+	priorHash  *string
+	latestHash *string
+}
+
+func (r syntheticVerifyRow) Scan(dest ...any) error {
+	*dest[0].(*int64) = r.total
+	*dest[1].(**int64) = r.badID
+	*dest[2].(**int64) = r.badRN
+	*dest[3].(**bool) = r.linkBroken
+	*dest[4].(**string) = r.expectPrev
+	*dest[5].(**string) = r.actualPrev
+	*dest[6].(**string) = r.expectHash
+	*dest[7].(**string) = r.actualHash
+	*dest[8].(**string) = r.priorHash
+	*dest[9].(**string) = r.latestHash
+	return nil
+}
+
+func TestScanAuditChainVerification_EmptyAndValid(t *testing.T) {
+	empty, err := scanAuditChainVerification(syntheticVerifyRow{total: 0})
+	require.NoError(t, err)
+	assert.True(t, empty.Valid)
+	assert.Equal(t, int64(0), empty.VerifiedRecords)
+	assert.Empty(t, empty.Reason)
+
+	valid, err := scanAuditChainVerification(syntheticVerifyRow{total: 7, latestHash: strPtr("latest-hash")})
+	require.NoError(t, err)
+	assert.True(t, valid.Valid)
+	assert.Equal(t, int64(7), valid.VerifiedRecords)
+	assert.Equal(t, "latest-hash", valid.LatestHash)
+	assert.Empty(t, valid.Reason)
+}
+
+func TestScanAuditChainVerification_BrokenPreviousHashLink(t *testing.T) {
+	badID, badRN, linkBroken := int64(2), int64(2), true
+	res, err := scanAuditChainVerification(syntheticVerifyRow{
+		total: 3, badID: &badID, badRN: &badRN, linkBroken: &linkBroken,
+		expectPrev: strPtr("hash-of-record-1"), actualPrev: strPtr(strings.Repeat("d", 64)),
+		priorHash: strPtr("hash-of-record-1"), latestHash: strPtr("hash-of-record-3"),
+	})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Equal(t, int64(1), res.VerifiedRecords)
+	assert.Equal(t, int64(2), res.BrokenAtID)
+	assert.Equal(t, "hash-of-record-1", res.ExpectedHash)
+	assert.Equal(t, strings.Repeat("d", 64), res.ActualHash)
+	assert.Contains(t, res.Reason, "broken previous_hash link")
+}
+
+func TestScanAuditChainVerification_AlteredRecordHash(t *testing.T) {
+	badID, badRN, linkBroken := int64(2), int64(2), false
+	res, err := scanAuditChainVerification(syntheticVerifyRow{
+		total: 3, badID: &badID, badRN: &badRN, linkBroken: &linkBroken,
+		expectHash: strPtr("recomputed-hash"), actualHash: strPtr(strings.Repeat("e", 64)),
+		priorHash: strPtr("hash-of-record-1"), latestHash: strPtr("hash-of-record-3"),
+	})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Equal(t, int64(1), res.VerifiedRecords)
+	assert.Equal(t, int64(2), res.BrokenAtID)
+	assert.Equal(t, "recomputed-hash", res.ExpectedHash)
+	assert.Equal(t, strings.Repeat("e", 64), res.ActualHash)
+	assert.Contains(t, res.Reason, "tampering detected")
 }
