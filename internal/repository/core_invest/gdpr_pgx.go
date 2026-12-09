@@ -48,55 +48,64 @@ func (r *pgxRepository) ExecuteGDPRErasure(ctx context.Context, customerID strin
 	h := sha256.Sum256([]byte(customerID))
 	custHash := hex.EncodeToString(h[:])
 
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin gdpr erasure tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	scrubbedTables := []string{}
 	totalPurged := 0
 
-	cmdTag, err := r.db.Exec(ctx, `DELETE FROM core_invest.customer_api_keys WHERE customer_id = $1`, customerID)
-	if err == nil {
+	execScrub := func(table, query string, args ...any) error {
+		cmdTag, err := tx.Exec(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("gdpr erasure delete from %s: %w", table, err)
+		}
 		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.customer_api_keys")
+		scrubbedTables = append(scrubbedTables, table)
+		return nil
 	}
 
-	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.webhook_subscriptions WHERE customer_id = $1`, customerID)
-	if err == nil {
-		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.webhook_subscriptions")
+	if err := execScrub("core_invest.customer_api_keys", `DELETE FROM core_invest.customer_api_keys WHERE customer_id = $1`, customerID); err != nil {
+		return nil, err
 	}
 
-	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.recurring_deposits WHERE customer_id = $1`, customerID)
-	if err == nil {
-		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.recurring_deposits")
+	if err := execScrub("core_invest.webhook_subscriptions", `DELETE FROM core_invest.webhook_subscriptions WHERE customer_id = $1`, customerID); err != nil {
+		return nil, err
 	}
 
-	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.linked_bank_accounts WHERE customer_id = $1`, customerID)
-	if err == nil {
-		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.linked_bank_accounts")
+	if err := execScrub("core_invest.recurring_deposits", `DELETE FROM core_invest.recurring_deposits WHERE customer_id = $1`, customerID); err != nil {
+		return nil, err
 	}
 
-	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.portfolio_holdings WHERE portfolio_id IN (
+	if err := execScrub("core_invest.linked_bank_accounts", `DELETE FROM core_invest.linked_bank_accounts WHERE customer_id = $1`, customerID); err != nil {
+		return nil, err
+	}
+
+	if err := execScrub("core_invest.portfolio_holdings", `DELETE FROM core_invest.portfolio_holdings WHERE portfolio_id IN (
 		SELECT portfolio_id FROM core_invest.investment_portfolios WHERE customer_id::text = $1
-	)`, customerID)
-	if err == nil {
-		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.portfolio_holdings")
+	)`, customerID); err != nil {
+		return nil, err
 	}
 
-	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.tax_lot_sales WHERE portfolio_id IN (
+	if err := execScrub("core_invest.tax_lot_sales", `DELETE FROM core_invest.tax_lot_sales WHERE portfolio_id IN (
 		SELECT portfolio_id FROM core_invest.investment_portfolios WHERE customer_id::text = $1
-	)`, customerID)
-	if err == nil {
-		totalPurged += int(cmdTag.RowsAffected())
-		scrubbedTables = append(scrubbedTables, "core_invest.tax_lot_sales")
+	)`, customerID); err != nil {
+		return nil, err
 	}
 
 	anonName := fmt.Sprintf("Anonymized Investor (%s)", custHash[:8])
-	_, err = r.db.Exec(ctx, `UPDATE core_invest.investment_portfolios
+	_, err = tx.Exec(ctx, `UPDATE core_invest.investment_portfolios
                              SET account_name = $1, status = 'closed', updated_at = CURRENT_TIMESTAMP
                              WHERE customer_id::text = $2`, anonName, customerID)
-	if err == nil {
-		scrubbedTables = append(scrubbedTables, "core_invest.investment_portfolios")
+	if err != nil {
+		return nil, fmt.Errorf("gdpr erasure anonymize investment_portfolios: %w", err)
+	}
+	scrubbedTables = append(scrubbedTables, "core_invest.investment_portfolios")
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit gdpr erasure tx: %w", err)
 	}
 
 	return &GDPRErasureStats{
