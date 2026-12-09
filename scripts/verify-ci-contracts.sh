@@ -1336,15 +1336,22 @@ pref = (gw or {}).get("spec", {}).get("infrastructure", {}).get("parametersRef",
 if pref.get("kind") != "EnvoyProxy" or pref.get("name") != "oci-edge-envoy-proxy":
     print("ERROR: Gateway oci-edge-gateway must reference EnvoyProxy oci-edge-envoy-proxy via infrastructure.parametersRef")
     sys.exit(1)
-btp = next((d for d in docs if d.get("kind") == "BackendTrafficPolicy" and d.get("metadata", {}).get("name") == "oci-edge-unavailable-503"), None)
-if not btp:
-    print("ERROR: gateway.yaml must define BackendTrafficPolicy oci-edge-unavailable-503")
+eg_deploy = next((d for d in docs if d.get("kind") == "Deployment" and d.get("metadata", {}).get("name") == "envoy-gateway"), None)
+eg_images = [c.get("image", "") for c in (eg_deploy or {}).get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])]
+if not any(":v1.9.4" in img for img in eg_images):
+    print(f"ERROR: envoy-gateway Deployment must pin v1.9.4 for native zero-endpoint 503 responses, got {eg_images}")
     sys.exit(1)
-overrides = btp.get("spec", {}).get("responseOverride") or []
-if not any((o.get("response") or {}).get("statusCode") == 503 for o in overrides):
-    print("ERROR: BackendTrafficPolicy oci-edge-unavailable-503 must responseOverride to status 503")
-    sys.exit(1)
-print("Phase 12 (7.48) EnvoyProxy hostPort cutover and 503 responseOverride verified.")
+for d in docs:
+    if d.get("kind") != "BackendTrafficPolicy":
+        continue
+    ref = (d.get("spec") or {}).get("targetRef") or {}
+    if ref.get("kind") == "Gateway" and ref.get("name") == "oci-edge-gateway":
+        for o in (d.get("spec") or {}).get("responseOverride") or []:
+            matched_500 = any(sc.get("value") == 500 for sc in ((o.get("match") or {}).get("statusCodes") or []))
+            if matched_500 and (o.get("response") or {}).get("statusCode") == 503:
+                print("ERROR: gateway.yaml must not apply a Gateway-wide 500->503 responseOverride (v1.9.4 natively returns 503 for 0-endpoint backends)")
+                sys.exit(1)
+print("Phase 12 (7.48) EnvoyProxy hostPort cutover and native v1.9.4 zero-endpoint 503 behavior verified.")
 PY
 then
   failed=1

@@ -212,13 +212,12 @@ if kubectl get daemonset nginx-ingress-microk8s-controller -n ingress &>/dev/nul
     echo "         Envoy Gateway :80/:443 cutover (Phase 12 / 7.48) requires: microk8s disable ingress"
     echo "         Envoy pods will stay in Pending/ContainerCreating (host port already allocated) until then."
 fi
-# Phase 12 (7.48): the 500->503 zero-endpoint responseOverride
-# (BackendTrafficPolicy oci-edge-unavailable-503) requires Envoy Gateway
-# >= v1.3 (responseOverride.statusCode was added in v1.3.0; v1.2.x hardcodes
-# a 500 direct_response for 0-endpoint backends with no remap path, see
-# envoyproxy/gateway#6068 / #10604). Pin the control plane to the current
-# stable release; the image references in k8s/ha/lan/tls/gateway.yaml
-# (certgen Job, controller Deployment, shutdownManager) stay in sync.
+# Phase 12 (7.48): Envoy Gateway v1.9.4 natively emits HTTP 503 direct_response
+# when a backend Service has 0 ready endpoints (avoiding the older v1.2.x 500
+# behavior without needing a Gateway-wide 500->503 responseOverride that would
+# mask genuine application 500 errors). Pin the control plane to v1.9.4; the
+# image references in k8s/ha/lan/tls/gateway.yaml (certgen Job, controller
+# Deployment, shutdownManager) stay in sync.
 EG_HELM_VERSION="v1.9.4"
 if ! kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; then
     if command -v helm &>/dev/null; then

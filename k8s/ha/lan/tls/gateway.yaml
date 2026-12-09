@@ -471,46 +471,6 @@ spec:
                           cpu: 200m
                           memory: 128Mi
 ---
-# ==============================================================================
-# Edge Unavailable-Backend 503 Mapping (Phase 12 / 7.48)
-# ==============================================================================
-# Envoy Gateway hardcodes an HTTP 500 direct_response for any route whose
-# backends resolve to 0 endpoints (scale-to-zero deployments), instead of the
-# 503 Service Unavailable that clients, Gatus probes, and the load-test
-# harness expect (upstream issues envoyproxy/gateway#6068 and #10604; the
-# behavior is unchanged through v1.9.x). Remapping it via
-# responseOverride.statusCode requires Envoy Gateway >= v1.3, so the control
-# plane is pinned at v1.9.4 (see the image references above and
-# scripts/deploy-k8s.sh). No released Envoy Gateway version can isolate the
-# zero-endpoint direct response from genuine upstream 500s (the `source`
-# match field is unreleased), so this override maps every edge 500 to 503:
-# retryable semantics for clients, and HighHTTP5xxErrorRate alerting is
-# unaffected because both codes remain 5xx.
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: BackendTrafficPolicy
-metadata:
-  name: oci-edge-unavailable-503
-  namespace: oci-core
-  labels:
-    owner: emp-human-frank
-    app.kubernetes.io/part-of: oci-gateway-api
-spec:
-  targetRef:
-    group: gateway.networking.k8s.io
-    kind: Gateway
-    name: oci-edge-gateway
-  responseOverride:
-    - match:
-        statusCodes:
-          - type: Value
-            value: 500
-      response:
-        statusCode: 503
-        contentType: text/plain
-        body:
-          type: Inline
-          inline: "Service Unavailable: no healthy upstream endpoints"
----
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
