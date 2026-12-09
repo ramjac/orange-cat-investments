@@ -239,6 +239,12 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 		// Hold funds from available balance immediately
 		acc.AvailableBalance -= amount
+		if s.autoReplenish && acc.seedAvailable > 0 && acc.AvailableBalance < acc.seedAvailable/4 {
+			// Proactively replenish so downstream pre-authorization checks (GetAccounts)
+			// also observe a healthy balance under sustained concurrency, while single
+			// debits exceeding seedAvailable (e.g. Chloe's $50,000 NSF check) still reject.
+			acc.AvailableBalance = acc.seedAvailable
+		}
 	}
 
 	transfer := &ACHTransfer{
