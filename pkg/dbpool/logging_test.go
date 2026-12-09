@@ -157,6 +157,54 @@ func TestWithLoggingSilentOnSuccessAndErrNoRows(t *testing.T) {
 	assert.Empty(t, buf.String(), "successes and pgx.ErrNoRows must not emit error logs")
 }
 
+type stubRows struct {
+	pgx.Rows
+	err    error
+	closed bool
+}
+
+func (s *stubRows) Next() bool         { return false }
+func (s *stubRows) Err() error         { return s.err }
+func (s *stubRows) Close()             { s.closed = true }
+func (s *stubRows) Scan(...any) error  { return s.err }
+
+type rowsExecutor struct {
+	rows pgx.Rows
+}
+
+func (r *rowsExecutor) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) {
+	return r.rows, nil
+}
+func (r *rowsExecutor) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	return &failingRow{}
+}
+func (r *rowsExecutor) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (r *rowsExecutor) Begin(_ context.Context) (pgx.Tx, error) { return nil, nil }
+
+func TestWithLoggingLogsDeferredQueryRowsErrorOnce(t *testing.T) {
+	buf := captureSlog(t)
+	rowErr := fmt.Errorf("stream dropped: %w", syscall.ECONNRESET)
+	stub := &stubRows{err: rowErr}
+	wrapped := WithLogging(&rowsExecutor{rows: stub}, "workforce")
+
+	rows, err := wrapped.Query(context.Background(), "SELECT id FROM workforce.employees")
+	require.NoError(t, err)
+	require.NotNil(t, rows)
+
+	assert.False(t, rows.Next())
+	assert.ErrorIs(t, rows.Err(), rowErr)
+	rows.Close()
+	assert.True(t, stub.closed)
+
+	output := buf.String()
+	assert.Equal(t, 1, strings.Count(output, "domain database operation failed"), "deferred row error must be logged exactly once")
+	assert.Contains(t, output, "domain=workforce")
+	assert.Contains(t, output, "operation=Query")
+	assert.Contains(t, output, "error_class=connection_reset")
+}
+
 func TestSummarizeSQLTruncatesAndNormalizes(t *testing.T) {
 	long := "SELECT   " + strings.Repeat("column,", 40) + " id FROM table"
 	summary := summarizeSQL(long)

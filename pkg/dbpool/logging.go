@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
@@ -48,8 +49,14 @@ type loggingExecutor struct {
 
 func (l *loggingExecutor) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	rows, err := l.exec.Query(ctx, sql, args...)
-	l.logFailure("Query", sql, err)
-	return rows, err
+	if err != nil {
+		l.logFailure("Query", sql, err)
+		return rows, err
+	}
+	if rows == nil {
+		return nil, nil
+	}
+	return &loggingRows{Rows: rows, log: l.rowLogger("Query", sql)}, nil
 }
 
 func (l *loggingExecutor) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -169,6 +176,49 @@ func (r *loggingRow) Scan(dest ...any) error {
 	err := r.Row.Scan(dest...)
 	r.log(err)
 	return err
+}
+
+// loggingRows wraps pgx.Rows so deferred iteration errors surfaced via Next(),
+// Scan(), Err(), or Close() are logged once through the allowlisted logger.
+type loggingRows struct {
+	pgx.Rows
+	log    func(error)
+	logged atomic.Bool
+}
+
+func (r *loggingRows) logOnce(err error) {
+	if err == nil || errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if r.logged.CompareAndSwap(false, true) {
+		r.log(err)
+	}
+}
+
+func (r *loggingRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	r.logOnce(r.Rows.Err())
+	return false
+}
+
+func (r *loggingRows) Scan(dest ...any) error {
+	err := r.Rows.Scan(dest...)
+	r.logOnce(err)
+	return err
+}
+
+func (r *loggingRows) Err() error {
+	err := r.Rows.Err()
+	r.logOnce(err)
+	return err
+}
+
+func (r *loggingRows) Close() {
+	r.logOnce(r.Rows.Err())
+	r.Rows.Close()
+	r.logOnce(r.Rows.Err())
 }
 
 func summarizeSQL(sql string) string {
