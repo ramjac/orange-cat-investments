@@ -300,6 +300,9 @@ else
     kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
 fi
 wait_rollout kubectl rollout status deployment/envoy-gateway -n envoy-gateway-system --timeout=120s
+# Phase 18 (7.69): Remove orphaned temporary Gateway-wide 503 rewrite policy if
+# present from earlier deployments (kubectl apply does not prune removed objects).
+kubectl delete backendtrafficpolicy/oci-edge-unavailable-503 -n oci-core --ignore-not-found=true >/dev/null 2>&1 || true
 wait_rollout kubectl wait --for=condition=Accepted gateway/oci-edge-gateway -n oci-core --timeout=120s
 # The Programmed condition cannot be satisfied while the Envoy Gateway
 # LoadBalancer external IP is still <pending> (MicroK8s has no external

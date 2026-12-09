@@ -163,3 +163,34 @@ func TestLedgerStore_ConcurrentTransfers(t *testing.T) {
 		t.Errorf("expected balance %f, got %f", expectedBalance, acc.CurrentBalance)
 	}
 }
+
+func TestLedgerStore_AutoReplenishCeilingBounded(t *testing.T) {
+	store := NewLedgerStore()
+	store.SetAutoReplenish(true)
+
+	for i := 0; i < 150; i++ {
+		if _, err := store.CreateTransfer("acc_arthur_chase_chk", 500.00, "debit", "DCA"); err != nil {
+			t.Fatalf("debit %d should succeed with auto-replenish, got: %v", i, err)
+		}
+	}
+
+	// Chloe's seeded available is $22,400: $50,000 exceeds the ceiling => still R01.
+	tr, err := store.CreateTransfer("acc_chloe_svcu_chk", 50000.00, "debit", "margin deposit")
+	if err == nil || tr == nil || tr.ReturnCode != "R01" {
+		t.Fatalf("expected R01 rejection above seed ceiling, got tr=%+v err=%v", tr, err)
+	}
+}
+
+func TestLedgerStore_NoReplenishByDefault(t *testing.T) {
+	store := NewLedgerStore()
+	var failed bool
+	for i := 0; i < 100; i++ {
+		if _, err := store.CreateTransfer("acc_arthur_chase_chk", 500.00, "debit", "DCA"); err != nil {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		t.Fatal("expected R01 after exhausting seeded balance when auto-replenish disabled")
+	}
+}

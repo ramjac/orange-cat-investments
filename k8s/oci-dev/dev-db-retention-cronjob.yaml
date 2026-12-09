@@ -109,8 +109,10 @@ spec:
                       SELECT backtest_id FROM core_invest.backtest_runs ORDER BY created_at DESC, backtest_id DESC LIMIT ${KEEP}
                   );
 
+                  -- Seeded linked bank accounts are never pruned: 018f3a9a-b001-7000-8000-000000000001..0003
                   DELETE FROM core_invest.recurring_deposits
-                  WHERE deposit_id NOT IN (
+                  WHERE deposit_id NOT IN ('018f3a9a-d001-7000-8000-000000000001'::uuid)
+                  AND deposit_id NOT IN (
                       SELECT deposit_id FROM core_invest.recurring_deposits ORDER BY created_at DESC, deposit_id DESC LIMIT ${KEEP}
                   );
 

@@ -36,6 +36,18 @@ type LedgerStore struct {
 	linkTokens       map[string]*LinkToken
 	accessTokens     map[string]*AccessToken
 	custodyAccountID string
+	autoReplenish    bool
+}
+
+// SetAutoReplenish enables ceiling-bounded replenishment for sustained load tests:
+// when a debit no larger than an account's seeded available balance would be
+// rejected for insufficient funds, the available balance is first restored to the
+// seed baseline. Debits above the seed ceiling (e.g. the Chloe NSF scenario)
+// still fail with R01. Disabled by default.
+func (s *LedgerStore) SetAutoReplenish(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autoReplenish = enabled
 }
 
 // NewLedgerStore creates a new thread-safe in-memory ledger store.
@@ -203,6 +215,9 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 	if direction == "debit" {
 		// Pulling funds from customer bank into OCI
+		if s.autoReplenish && amount <= acc.seedAvailable && acc.AvailableBalance < amount {
+			acc.AvailableBalance = acc.seedAvailable
+		}
 		if acc.AvailableBalance < amount {
 			// Failed (rejected) transfers do not consume the reference: a
 			// later retry with the same reference may still settle.

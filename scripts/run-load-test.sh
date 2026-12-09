@@ -25,10 +25,22 @@ export MAILPIT_URL
 # fast instead of publishing unsigned releases that oci-worker would reject
 # into events.facilities.ota_triggered.v1.dlq.
 export COSIGN_KEY_FILE="${COSIGN_KEY_FILE:-}"
+# Phase 18 (7.71): auto-detect the workstation key provisioned by
+# scripts/generate-cosign-sim-key.sh.
+if [[ -z "${COSIGN_KEY_FILE}" && -f "${REPO_ROOT}/.cosign-sim.key" ]]; then
+    COSIGN_KEY_FILE="${REPO_ROOT}/.cosign-sim.key"
+    export COSIGN_KEY_FILE
+fi
 if [[ -z "${COSIGN_KEY_FILE}" ]]; then
     echo "WARNING: COSIGN_KEY_FILE is unset; bob_publish_and_rollout_firmware will fail fast (unsigned releases are refused)." >&2
 elif [[ ! -f "${COSIGN_KEY_FILE}" ]]; then
     echo "WARNING: COSIGN_KEY_FILE=${COSIGN_KEY_FILE} not found; bob_publish_and_rollout_firmware will fail fast." >&2
+fi
+
+# Phase 18 (7.71): pre-flight node telemetry. metrics-server must be enabled
+# (microk8s enable metrics-server) for the runbook's per-node CPU/memory capture.
+if command -v kubectl >/dev/null 2>&1 && ! kubectl top nodes >/dev/null 2>&1; then
+    echo "WARNING: 'kubectl top nodes' failed - enable metrics-server on the target cluster (microk8s enable metrics-server); node CPU/memory telemetry will be unavailable." >&2
 fi
 
 SIMULATOR_BIN="/tmp/simulator"

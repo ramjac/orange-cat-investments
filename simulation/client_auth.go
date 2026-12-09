@@ -23,7 +23,12 @@ func (c *Client) AuthenticatePersona(ctx context.Context, p *Persona) error {
 
 func (c *Client) authenticateCustomer(ctx context.Context, p *Persona) error {
 	if c.HasValidCustomerSession(p.ID) {
-		return nil
+		if c.customerSessionMatches(ctx, p) {
+			return nil
+		}
+		// Cached session is expired or belongs to a different customer
+		// (e.g. poisoned by an earlier self-registration): re-login.
+		c.ResetSession(p.ID)
 	}
 
 	email := p.AuthEmail()
@@ -54,6 +59,22 @@ func (c *Client) authenticateCustomer(ctx context.Context, p *Persona) error {
 		_ = c.SaveTokensFile(c.tokensFile)
 	}
 	return nil
+}
+
+// customerSessionMatches verifies the cached session still resolves to the
+// persona's canonical customer ID.
+func (c *Client) customerSessionMatches(ctx context.Context, p *Persona) bool {
+	resp, body, err := c.DoCustomer(ctx, "GET", "/api/v1/customer/auth/session", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var sess struct {
+		CustomerID string `json:"customer_id"`
+	}
+	if err := json.Unmarshal(body, &sess); err != nil {
+		return false
+	}
+	return sess.CustomerID == p.CanonicalCustomerID()
 }
 
 func (c *Client) authenticateEmployee(ctx context.Context, p *Persona) error {

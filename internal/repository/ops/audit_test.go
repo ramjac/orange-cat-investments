@@ -2,8 +2,13 @@ package ops
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,4 +85,53 @@ func TestAuditLog_HashChainIntegrityAndTamperDetection(t *testing.T) {
 	assert.Equal(t, int64(2), brokenRes.BrokenAtID)
 	assert.NotEqual(t, brokenRes.ExpectedHash, brokenRes.ActualHash)
 	assert.Contains(t, brokenRes.Reason, "tampering detected")
+}
+
+type fakeVerifyRow struct{}
+
+func (fakeVerifyRow) Scan(dest ...any) error {
+	*(dest[0].(*int64)) = 7
+	return nil // all nullable bad_* columns remain nil => valid chain
+}
+
+type fakeVerifyDB struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (f *fakeVerifyDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	f.calls.Add(1)
+	<-f.release
+	return fakeVerifyRow{}
+}
+
+func (f *fakeVerifyDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected Query")
+}
+
+func TestVerifyAuditChain_CoalescesConcurrentCalls(t *testing.T) {
+	db := &fakeVerifyDB{release: make(chan struct{})}
+	repo := NewRepository(db)
+
+	var wg sync.WaitGroup
+	results := make([]*AuditChainVerification, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			res, err := repo.VerifyAuditChain(context.Background())
+			assert.NoError(t, err)
+			results[i] = res
+		}(i)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(db.release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), db.calls.Load(), "concurrent verifications must share one DB pass")
+	for _, res := range results {
+		require.NotNil(t, res)
+		assert.True(t, res.Valid)
+		assert.Equal(t, int64(7), res.VerifiedRecords)
+	}
 }

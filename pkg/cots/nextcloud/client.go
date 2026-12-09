@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +22,11 @@ const (
 	maxDocumentsLimit = 100
 	// maxResponseBodyBytes bounds response reads (including WebDAV downloads) to protect service memory.
 	maxResponseBodyBytes = 16 << 20 // 16 MiB
+	// defaultPerHopTimeout bounds each upstream Nextcloud HTTP attempt so Employee BFF /
+	// Internal BLL calls fail fast or retry inside the caller's request budget.
+	defaultPerHopTimeout = 3500 * time.Millisecond
+	// defaultClientTimeout bounds the combined initial attempt + 1 bounded retry.
+	defaultClientTimeout = 6 * time.Second
 )
 
 // Client interacts with the Nextcloud OCS Provisioning and WebDAV APIs.
@@ -28,6 +35,14 @@ type Client struct {
 	adminUser     string
 	adminPassword string
 	httpClient    *http.Client
+	perHopTimeout time.Duration
+
+	// nativeWebDAVMode latches true once a custom REST probe (/nextcloud/api/v1/*
+	// or /apps/groupfolders/*) returns an HTML/404/405 fallback, avoiding wasted
+	// round-trips against vanilla Nextcloud 28 on every subsequent call.
+	nativeWebDAVMode atomic.Bool
+	// knownWebDAVDirs caches WebDAV collection paths already verified via MKCOL.
+	knownWebDAVDirs sync.Map
 
 	mu      sync.RWMutex
 	docs    map[string]Document
@@ -103,8 +118,20 @@ type CalendarEvent struct {
 // NewClient initializes a new Nextcloud API client.
 func NewClient(cfg Config) *Client {
 	hc := cfg.HTTPClient
+	perHop := defaultPerHopTimeout
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 128
+		tr.MaxIdleConnsPerHost = 64
+		tr.MaxConnsPerHost = 64
+		tr.IdleConnTimeout = 90 * time.Second
+		tr.ResponseHeaderTimeout = defaultPerHopTimeout
+		hc = &http.Client{
+			Transport: tr,
+			Timeout:   defaultClientTimeout,
+		}
+	} else if hc.Timeout > 0 && hc.Timeout < perHop {
+		perHop = hc.Timeout
 	}
 	docs := make(map[string]Document)
 	for _, d := range DefaultDocuments() {
@@ -119,10 +146,93 @@ func NewClient(cfg Config) *Client {
 		adminUser:     cfg.AdminUser,
 		adminPassword: cfg.AdminPassword,
 		httpClient:    hc,
+		perHopTimeout: perHop,
 		docs:          docs,
 		folders:       DefaultGroupFolders(),
 		events:        events,
 	}
+}
+
+func isTransientStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+func isTransientErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "connection refused")
+}
+
+// doWithRetry executes an HTTP request with a per-hop timeout and at most one
+// bounded retry on transient transport errors or 502/503/504 responses.
+func (c *Client) doWithRetry(ctx context.Context, buildReq func(context.Context) (*http.Request, error)) (*http.Response, error) {
+	perHop := c.perHopTimeout
+	if perHop <= 0 {
+		perHop = defaultPerHopTimeout
+	}
+	var lastResp *http.Response
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if attempt > 0 {
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, perHop)
+		req, err := buildReq(attemptCtx)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			if attempt == 0 && isTransientErr(err) && ctx.Err() == nil {
+				continue
+			}
+			return nil, err
+		}
+		if attempt == 0 && isTransientStatus(resp.StatusCode) && ctx.Err() == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			cancel()
+			lastResp = resp
+			continue
+		}
+		// Read body eagerly under attemptCtx so canceling attemptCtx cannot truncate caller reads.
+		body := readBoundedBody(resp.Body)
+		_ = resp.Body.Close()
+		cancel()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		return resp, nil
+	}
+	if lastResp != nil {
+		return lastResp, nil
+	}
+	return nil, lastErr
 }
 
 func (c *Client) webdavUser() string {
@@ -284,12 +394,9 @@ func (c *Client) CreateUser(ctx context.Context, opt CreateUserOption) (*User, e
 		form.Add("groups[]", g)
 	}
 
-	req, err := c.newRequest(ctx, http.MethodPost, "/ocs/v1.php/cloud/users?format=json", form)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		return c.newRequest(attemptCtx, http.MethodPost, "/ocs/v1.php/cloud/users?format=json", form)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute Nextcloud CreateUser request: %w", err)
 	}
@@ -316,12 +423,9 @@ func (c *Client) DisableUser(ctx context.Context, username string) error {
 		return errors.New("username cannot be empty")
 	}
 
-	req, err := c.newRequest(ctx, http.MethodPut, fmt.Sprintf("/ocs/v1.php/cloud/users/%s/disable?format=json", username), nil)
-	if err != nil {
-		return err
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		return c.newRequest(attemptCtx, http.MethodPut, fmt.Sprintf("/ocs/v1.php/cloud/users/%s/disable?format=json", username), nil)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to execute Nextcloud DisableUser request: %w", err)
 	}
@@ -344,12 +448,9 @@ func (c *Client) LockAndArchiveUser(ctx context.Context, username, complianceVau
 	// Archive personal files via WebDAV/compliance move
 	form := url.Values{}
 	form.Set("archive_target", complianceVaultPath)
-	req, err := c.newRequest(ctx, http.MethodPost, fmt.Sprintf("/ocs/v1.php/cloud/users/%s/archive?format=json", username), form)
-	if err != nil {
-		return err
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		return c.newRequest(attemptCtx, http.MethodPost, fmt.Sprintf("/ocs/v1.php/cloud/users/%s/archive?format=json", username), form)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to archive user files to vault: %w", err)
 	}
@@ -364,29 +465,7 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 		return nil, errors.New("document title cannot be empty")
 	}
 
-	payload, err := json.Marshal(doc)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode document payload: %w", err)
-	}
-
-	url := fmt.Sprintf("%s/nextcloud/api/v1/documents", c.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute PublishDocument request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes := readBoundedBody(resp.Body)
-	if isNonJSONFallback(resp, bodyBytes) {
+	publishViaWebDAV := func() (*Document, error) {
 		folder := "Documents"
 		if doc.Department != "" {
 			folder = doc.Department
@@ -400,6 +479,38 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 		created.WebDAVPath = webdavPath
 		created = c.recordDocument(created)
 		return &created, nil
+	}
+
+	if c.nativeWebDAVMode.Load() {
+		return publishViaWebDAV()
+	}
+
+	payload, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode document payload: %w", err)
+	}
+
+	reqURL := fmt.Sprintf("%s/nextcloud/api/v1/documents", c.baseURL)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, reqURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute PublishDocument request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes := readBoundedBody(resp.Body)
+	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
+		return publishViaWebDAV()
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("publish document returned status %d: %s", resp.StatusCode, string(bodyBytes))
@@ -433,11 +544,17 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 
 // ListGroupFolders returns departmental group folders configured in Nextcloud.
 func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
-	req, err := c.newRequest(ctx, http.MethodGet, "/apps/groupfolders/folders?format=json", nil)
-	if err != nil {
-		return nil, err
+	if c.nativeWebDAVMode.Load() {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		res := make([]GroupFolder, len(c.folders))
+		copy(res, c.folders)
+		return res, nil
 	}
-	resp, err := c.httpClient.Do(req)
+
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		return c.newRequest(attemptCtx, http.MethodGet, "/apps/groupfolders/folders?format=json", nil)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list group folders: %w", err)
 	}
@@ -465,6 +582,7 @@ func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
 		}
 	}
 	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		res := make([]GroupFolder, len(c.folders))
@@ -479,25 +597,30 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 	if mountPoint == "" {
 		return nil, errors.New("mount_point cannot be empty")
 	}
-	form := url.Values{}
-	form.Set("mountpoint", mountPoint)
-	req, err := c.newRequest(ctx, http.MethodPost, "/apps/groupfolders/folders?format=json", form)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create group folder: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes := readBoundedBody(resp.Body)
-	if isNonJSONFallback(resp, bodyBytes) {
+	if c.nativeWebDAVMode.Load() {
 		if err := c.ensureWebDAVDir(ctx, fmt.Sprintf("/remote.php/dav/files/%s/%s", c.webdavUser(), mountPoint)); err != nil {
 			return nil, fmt.Errorf("failed to provision WebDAV folder %s: %w", mountPoint, err)
 		}
-	} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("create group folder returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	} else {
+		form := url.Values{}
+		form.Set("mountpoint", mountPoint)
+		resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+			return c.newRequest(attemptCtx, http.MethodPost, "/apps/groupfolders/folders?format=json", form)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create group folder: %w", err)
+		}
+		defer resp.Body.Close()
+
+		bodyBytes := readBoundedBody(resp.Body)
+		if isNonJSONFallback(resp, bodyBytes) {
+			c.nativeWebDAVMode.Store(true)
+			if err := c.ensureWebDAVDir(ctx, fmt.Sprintf("/remote.php/dav/files/%s/%s", c.webdavUser(), mountPoint)); err != nil {
+				return nil, fmt.Errorf("failed to provision WebDAV folder %s: %w", mountPoint, err)
+			}
+		} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+			return nil, fmt.Errorf("create group folder returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		}
 	}
 
 	if quota == "" {
@@ -517,6 +640,10 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 
 // ListDocuments retrieves intranet documents with optional department, category, or search filters.
 func (c *Client) ListDocuments(ctx context.Context, department, category, query string) ([]Document, error) {
+	if c.nativeWebDAVMode.Load() {
+		return filterDocuments(c.snapshotDocuments(), department, category, query), nil
+	}
+
 	u, err := url.Parse(fmt.Sprintf("%s/nextcloud/api/v1/documents", c.baseURL))
 	if err != nil {
 		return nil, err
@@ -533,16 +660,17 @@ func (c *Client) ListDocuments(ctx context.Context, department, category, query 
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list Nextcloud documents: %w", err)
 	}
@@ -562,6 +690,7 @@ func (c *Client) ListDocuments(ctx context.Context, department, category, query 
 		}
 	}
 	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
 		return filterDocuments(c.snapshotDocuments(), department, category, query), nil
 	}
 	return nil, fmt.Errorf("nextcloud ListDocuments returned status %d: %s", resp.StatusCode, string(bodyBytes))
@@ -572,17 +701,28 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	if id == "" {
 		return nil, errors.New("document id cannot be empty")
 	}
-	reqURL := fmt.Sprintf("%s/nextcloud/api/v1/documents/%s", c.baseURL, url.PathEscape(id))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, err
+	if c.nativeWebDAVMode.Load() {
+		c.mu.RLock()
+		doc, ok := c.docs[id]
+		c.mu.RUnlock()
+		if ok {
+			return &doc, nil
+		}
+		return nil, fmt.Errorf("document %s not found in Nextcloud", id)
 	}
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	reqURL := fmt.Sprintf("%s/nextcloud/api/v1/documents/%s", c.baseURL, url.PathEscape(id))
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Nextcloud document: %w", err)
 	}
@@ -596,6 +736,7 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 		}
 	}
 	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
 		c.mu.RLock()
 		doc, ok := c.docs[id]
 		c.mu.RUnlock()
@@ -608,6 +749,16 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 
 // ListCalendarEvents returns scheduled shifts, maintenance windows, and company milestones.
 func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department string, fromDate, toDate time.Time) ([]CalendarEvent, error) {
+	if c.nativeWebDAVMode.Load() {
+		c.mu.RLock()
+		list := make([]CalendarEvent, 0, len(c.events))
+		for _, ev := range c.events {
+			list = append(list, ev)
+		}
+		c.mu.RUnlock()
+		return filterCalendarEvents(list, calendar, department), nil
+	}
+
 	u, err := url.Parse(fmt.Sprintf("%s/nextcloud/api/v1/calendar/events", c.baseURL))
 	if err != nil {
 		return nil, err
@@ -621,16 +772,17 @@ func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department st
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list calendar events: %w", err)
 	}
@@ -650,6 +802,7 @@ func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department st
 		}
 	}
 	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
 		c.mu.RLock()
 		list := make([]CalendarEvent, 0, len(c.events))
 		for _, ev := range c.events {
@@ -682,22 +835,33 @@ func (c *Client) CreateCalendarEvent(ctx context.Context, event CalendarEvent) (
 		event.EndTime = event.StartTime.Add(2 * time.Hour)
 	}
 
+	if c.nativeWebDAVMode.Load() {
+		c.mu.Lock()
+		if c.events == nil {
+			c.events = make(map[string]CalendarEvent)
+		}
+		c.events[event.EventID] = event
+		c.mu.Unlock()
+		return &event, nil
+	}
+
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode calendar event: %w", err)
 	}
 
 	reqURL := fmt.Sprintf("%s/nextcloud/api/v1/calendar/events", c.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, reqURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute CreateCalendarEvent request: %w", err)
 	}
@@ -705,6 +869,7 @@ func (c *Client) CreateCalendarEvent(ctx context.Context, event CalendarEvent) (
 
 	bodyBytes := readBoundedBody(resp.Body)
 	if isNonJSONFallback(resp, bodyBytes) {
+		c.nativeWebDAVMode.Store(true)
 		c.mu.Lock()
 		if c.events == nil {
 			c.events = make(map[string]CalendarEvent)
@@ -927,24 +1092,49 @@ func DefaultCalendarEvents() []CalendarEvent {
 }
 
 func (c *Client) ensureWebDAVDir(ctx context.Context, dirPath string) error {
+	if _, ok := c.knownWebDAVDirs.Load(dirPath); ok {
+		return nil
+	}
 	reqURL := c.baseURL + escapeWebDAVPath(dirPath)
-	req, err := http.NewRequestWithContext(ctx, "MKCOL", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create WebDAV MKCOL request for %s: %w", dirPath, err)
-	}
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, "MKCOL", reqURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create WebDAV MKCOL request for %s: %w", dirPath, err)
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return fmt.Errorf("failed to execute WebDAV MKCOL for %s: %w", dirPath, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+		c.knownWebDAVDirs.Store(dirPath, struct{}{})
 		return nil
 	}
 	bodyBytes := readBoundedBody(resp.Body)
 	return fmt.Errorf("nextcloud WebDAV MKCOL %s returned status %d: %s", dirPath, resp.StatusCode, string(bodyBytes))
+}
+
+func (c *Client) invalidateWebDAVParentDirs(webdavPath string) {
+	cleaned := strings.TrimPrefix(webdavPath, "/")
+	parts := strings.Split(cleaned, "/")
+	if len(parts) <= 5 || parts[0] != "remote.php" || parts[1] != "dav" || parts[2] != "files" {
+		return
+	}
+	var prefix strings.Builder
+	prefix.WriteByte('/')
+	prefix.WriteString(strings.Join(parts[:4], "/"))
+	for i := 4; i < len(parts)-1; i++ {
+		if parts[i] == "" {
+			continue
+		}
+		prefix.WriteByte('/')
+		prefix.WriteString(parts[i])
+		c.knownWebDAVDirs.Delete(prefix.String())
+	}
 }
 
 func (c *Client) ensureWebDAVParentDirs(ctx context.Context, webdavPath string) error {
@@ -972,17 +1162,19 @@ func (c *Client) ensureWebDAVParentDirs(ctx context.Context, webdavPath string) 
 
 func (c *Client) putWebDAVFile(ctx context.Context, webdavPath, contentType string, content []byte) (int, []byte, error) {
 	reqURL := c.baseURL + escapeWebDAVPath(webdavPath)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, reqURL, bytes.NewReader(content))
-	if err != nil {
-		return 0, nil, fmt.Errorf("failed to create WebDAV PUT request: %w", err)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodPut, reqURL, bytes.NewReader(content))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create WebDAV PUT request: %w", err)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to upload file via WebDAV to %s: %w", webdavPath, err)
 	}
@@ -1008,6 +1200,7 @@ func (c *Client) UploadWebDAVFile(ctx context.Context, webdavPath, contentType s
 		return err
 	}
 	if statusCode == http.StatusConflict || statusCode == http.StatusNotFound || statusCode == http.StatusForbidden {
+		c.invalidateWebDAVParentDirs(webdavPath)
 		if mkErr := c.ensureWebDAVParentDirs(ctx, webdavPath); mkErr != nil {
 			return mkErr
 		}
@@ -1033,16 +1226,16 @@ func (c *Client) DownloadWebDAVFile(ctx context.Context, webdavPath string) ([]b
 	}
 
 	reqURL := c.baseURL + escapeWebDAVPath(webdavPath)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create WebDAV GET request: %w", err)
-	}
-
-	if c.adminUser != "" && c.adminPassword != "" {
-		req.SetBasicAuth(c.adminUser, c.adminPassword)
-	}
-
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create WebDAV GET request: %w", err)
+		}
+		if c.adminUser != "" && c.adminPassword != "" {
+			req.SetBasicAuth(c.adminUser, c.adminPassword)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to download file via WebDAV from %s: %w", webdavPath, err)
 	}

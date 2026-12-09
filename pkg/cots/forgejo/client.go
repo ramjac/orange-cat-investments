@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+const (
+	defaultPerHopTimeout = 4 * time.Second
+	defaultClientTimeout = 7 * time.Second
+)
+
 // Client interacts with the Forgejo REST API v1.
 type Client struct {
 	baseURL    string
@@ -221,11 +226,87 @@ type MergePullRequestOption struct {
 	Do string `json:"Do"`
 }
 
+// retryTransport retries a request once on transient failures. Idempotent
+// methods retry on 502/503/504 and transport resets; non-idempotent methods
+// (POST/PATCH) retry only on 503, which guarantees the upstream did not process
+// the request.
+type retryTransport struct {
+	base http.RoundTripper
+}
+
+func isIdempotent(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions:
+		return true
+	}
+	return false
+}
+
+func isTransientErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "connection refused")
+}
+
+func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	retry := false
+	if err != nil {
+		retry = isIdempotent(req.Method) && isTransientErr(err)
+	} else if resp.StatusCode == http.StatusServiceUnavailable {
+		retry = true
+	} else if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout) && isIdempotent(req.Method) {
+		retry = true
+	}
+	if !retry || req.Context().Err() != nil {
+		return resp, err
+	}
+	if req.Body != nil && req.GetBody == nil {
+		return resp, err
+	}
+	retryReq := req.Clone(req.Context())
+	if req.GetBody != nil {
+		body, bErr := req.GetBody()
+		if bErr != nil {
+			return resp, err
+		}
+		retryReq.Body = body
+	}
+	if resp != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}
+	timer := time.NewTimer(50 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-timer.C:
+	}
+	return t.base.RoundTrip(retryReq)
+}
+
 // NewClient initializes a new Forgejo REST API client.
 func NewClient(cfg Config) *Client {
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 128
+		tr.MaxIdleConnsPerHost = 64
+		tr.MaxConnsPerHost = 64
+		tr.IdleConnTimeout = 90 * time.Second
+		tr.ResponseHeaderTimeout = defaultPerHopTimeout
+		hc = &http.Client{
+			Transport: &retryTransport{base: tr},
+			Timeout:   defaultClientTimeout,
+		}
 	}
 	return &Client{
 		baseURL:    strings.TrimSuffix(cfg.BaseURL, "/"),
@@ -899,4 +980,3 @@ func (c *Client) UpdateRepository(ctx context.Context, owner, repoName string, o
 	}
 	return &repo, nil
 }
-

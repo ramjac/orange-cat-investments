@@ -50,6 +50,10 @@ type BankAccount struct {
 	Currency         string  `json:"currency"` // USD
 	OwnerID          string  `json:"owner_id"` // Canonical customer UUID (see DefaultArthurOwnerID / DefaultChloeOwnerID)
 	Name             string  `json:"name"`     // Friendly name: "Chase Premier Checking"
+
+	// seedAvailable is the seeded available-balance baseline used by the
+	// optional ceiling-bounded auto-replenishment (never serialized).
+	seedAvailable float64
 }
 
 // ACHTransferStatus defines the clearing status of an ACH transfer.

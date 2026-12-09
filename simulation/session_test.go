@@ -187,3 +187,46 @@ func TestTransparentDoubleSubmitCSRFInjection(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, badResp.StatusCode, "expected 403 Forbidden for mismatched CSRF header")
 	assert.Contains(t, string(badBody), "forbidden: invalid or missing CSRF token")
 }
+
+func TestAuthenticateCustomer_ResetsPoisonedSessionAndEphemeralRegisterIsIsolated(t *testing.T) {
+	var logins int
+	var currentCustomer = "cust-other"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/customer/auth/session":
+			_ = json.NewEncoder(w).Encode(map[string]any{"customer_id": currentCustomer})
+		case "/api/v1/customer/auth/login":
+			logins++
+			currentCustomer = "cust-longterm-arthur"
+			http.SetCookie(w, &http.Cookie{Name: "__Host-customer-session", Value: "good", Path: "/"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "csrf_token": "csrf-good"})
+		case "/api/v1/customer/auth/register":
+			http.SetCookie(w, &http.Cookie{Name: "__Host-customer-session", Value: "jr-session", Path: "/"})
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(&Config{CustomerBFFURL: srv.URL, EmployeeBFFURL: srv.URL})
+	require.NoError(t, err)
+	p := &Persona{ID: "cust-longterm-arthur", Type: "customer", Name: "Arthur"}
+
+	// Poison Arthur's jar with a session belonging to a different customer.
+	client.SetCSRFToken(p.ID, "stale")
+	u, _ := url.Parse(srv.URL)
+	client.GetCookieJar(p.ID).SetCookies(u, []*http.Cookie{{Name: "__Host-customer-session", Value: "poisoned", Path: "/"}})
+
+	require.NoError(t, client.AuthenticatePersona(context.Background(), p))
+	assert.Equal(t, 1, logins, "mismatched cached session must trigger re-login")
+
+	// Ephemeral registration must not overwrite Arthur's session cookie.
+	resp, _, err := client.DoCustomerEphemeral(WithPersona(context.Background(), p), "POST", "/api/v1/customer/auth/register", map[string]string{"email": "jr@oci.local"})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	for _, ck := range client.GetCookieJar(p.ID).Cookies(u) {
+		if ck.Name == "__Host-customer-session" {
+			assert.Equal(t, "good", ck.Value)
+		}
+	}
+}

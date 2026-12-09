@@ -69,6 +69,12 @@ func (r *pgxRepository) ExecuteGDPRErasure(ctx context.Context, customerID strin
 		scrubbedTables = append(scrubbedTables, "core_invest.recurring_deposits")
 	}
 
+	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.linked_bank_accounts WHERE customer_id = $1`, customerID)
+	if err == nil {
+		totalPurged += int(cmdTag.RowsAffected())
+		scrubbedTables = append(scrubbedTables, "core_invest.linked_bank_accounts")
+	}
+
 	cmdTag, err = r.db.Exec(ctx, `DELETE FROM core_invest.portfolio_holdings WHERE portfolio_id IN (
 		SELECT portfolio_id FROM core_invest.investment_portfolios WHERE customer_id::text = $1
 	)`, customerID)

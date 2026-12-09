@@ -12,7 +12,7 @@ This runbook documents the procedures, execution guidelines, and host system tun
    * Tests must be dispatched from an external client workstation across the local network, generating authentic ingress network traffic into the cluster.
 
 2. **Zero-Configuration Dynamic Ingress Dialing (`OCI_INGRESS_IP`):**
-   * The Go simulation client implements a custom `net.Dialer` in [`simulation/client.go`](../../simulation/client.go) that intercepts requests to `*.oci.local` and routes them directly to `OCI_INGRESS_IP:80` (NGINX / MicroK8s Ingress).
+   * The Go simulation client implements a custom `net.Dialer` in [`simulation/client.go`](../../simulation/client.go) that intercepts requests to `*.oci.local` and routes them directly to the Envoy Gateway standard listener `OCI_INGRESS_IP:443` (`oci-edge-gateway`), preserving SNI/Host so TLS routing matches production (the NGINX / MicroK8s Ingress path was retired in `7.48`).
    * **Do not edit `/etc/hosts` or configure local DNS resolvers.** Passing `OCI_INGRESS_IP` automatically handles ingress routing.
 
 3. **External Mock Service Resolution:**
@@ -55,6 +55,29 @@ Apply immediately:
 ```bash
 sudo sysctl --system
 ```
+
+### 2.3 `metrics-server` & Pre-Flight Telemetry Check (Phase 18 / 7.71)
+`kubectl top` (used in §4 and §6) requires the MicroK8s `metrics-server` addon:
+```bash
+ssh ramjac@thinker 'microk8s enable metrics-server'
+kubectl top nodes   # must respond before dispatching workers; run-load-test.sh warns when it does not
+```
+
+### 2.4 Cosign Simulation Signing Key (Phase 18 / 7.71)
+`bob_publish_and_rollout_firmware` signs releases with an ECDSA key and fails fast without one. Provision a git-ignored workstation key and publish its public half to `oci-dev` / `external-sim` only (never `oci-core`):
+```bash
+./scripts/generate-cosign-sim-key.sh --sync-dev   # creates .cosign-sim.key / .cosign-sim.pub
+export COSIGN_KEY_FILE="$PWD/.cosign-sim.key"      # run-load-test.sh also auto-detects this path
+```
+`kubectl apply -f k8s/oci-dev/` re-applies the static placeholder public key, so re-run `--sync-dev` after every deploy.
+
+### 2.5 Edge Resilience Settings Under Sustained Concurrency (Phase 18 / 7.69)
+* `k8s/oci-internal/backend-traffic-policies.yaml` attaches Envoy `BackendTrafficPolicy` resources (circuit-breaker ceilings, active/passive health checks with `maxEjectionPercent: 0`, bounded retries) to the Forgejo and Nextcloud routes.
+* Forgejo connects straight to `postgres-internal-backend:5432` (PgBouncer transaction pooling breaks `lib/pq` prepared statements).
+* The Nextcloud/Forgejo clients use pooled transports with a 3.5-4s per-hop budget and one bounded retry, well inside the simulator's 10s client deadline.
+* Make sure no legacy `BackendTrafficPolicy/oci-edge-unavailable-503` remains: `kubectl get backendtrafficpolicy -A` (the deploy scripts delete it).
+
+---
 
 ### 2.2 MicroK8s Service Persistence
 Ensure MicroK8s snap services are enabled and running across reboots on Ubuntu Server:
@@ -262,6 +285,15 @@ Sustained load tests append tens of thousands of synthetic rows to `postgres-dev
 * **401 Unauthorized:** Occurs on endpoints requiring authentication when simulation threads test unauthenticated or expired session behavior.
 * **409 Conflict / Constraint Violation:** Expected during multi-worker concurrent runs when multiple parallel threads attempt to submit identical timesheets for the same persona on the same date. This verifies that PostgreSQL row-level locks and unique constraints are functioning correctly.
 * **404 Not Found:** Occurs for endpoints deliberately targeting mocked external third-party systems or non-API static paths.
+
+## 7.1 Reference Baseline: 2026-12-08 (32 workers / 600s) and `-verbose=false` Caveat
+
+The 2026-12-08 run completed 414 runs / 32,706 actions at 90.1% success. Known contributors (addressed by Phase 18): 973 Envoy `503 no healthy upstream` (a temporary Gateway-wide rewrite policy), Forgejo `500`s via PgBouncer, Nextcloud 10s client timeouts, poisoned Arthur session (`422 no linked bank accounts`), and a missing Cosign key.
+
+With `-verbose=false` the per-action latency script attributes `frank_publish_security_doc` (Nextcloud) to "Ops API & Wearables". Break latency out per action when diagnosing:
+```bash
+grep -h "action=" /tmp/oci_load_test/worker_*.log | awk '{print $0}' | sort | uniq -c | sort -rn | head -30
+```
 
 ## 8. Runner Eviction Recovery
 

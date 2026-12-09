@@ -127,6 +127,21 @@ VALUES
 ON CONFLICT (portfolio_id) DO NOTHING;
 
 --------------------------------------------------------------------------------
+-- Seed Linked Bank Accounts & Recurring ACH Deposit (Phase 18 / 7.70)
+--------------------------------------------------------------------------------
+INSERT INTO core_invest.linked_bank_accounts (link_id, customer_id, external_account_id, institution_name, account_mask, status)
+VALUES
+    ('018f3a9a-b001-7000-8000-000000000001', '018e0000-0000-7000-8000-000000000099', 'acc_arthur_chase_chk', 'JPMorgan Chase', '4821', 'active'),
+    ('018f3a9a-b001-7000-8000-000000000002', '018e0000-0000-7000-8000-000000000099', 'acc_arthur_chase_sav', 'JPMorgan Chase', '9104', 'active'),
+    ('018f3a9a-b001-7000-8000-000000000003', '018e0000-0000-7000-8000-000000000098', 'acc_chloe_svcu_chk', 'Silicon Valley Tech CU', '7732', 'active')
+ON CONFLICT (link_id) DO NOTHING;
+
+INSERT INTO core_invest.recurring_deposits (deposit_id, customer_id, portfolio_id, amount_usd, frequency, bank_account, status, next_charge_at)
+VALUES
+    ('018f3a9a-d001-7000-8000-000000000001', '018e0000-0000-7000-8000-000000000099', '018f3a9a-2222-7000-8000-000000000002', 500.00, 'monthly', 'acc_arthur_chase_chk', 'active', CURRENT_TIMESTAMP + INTERVAL '30 days')
+ON CONFLICT (deposit_id) DO NOTHING;
+
+--------------------------------------------------------------------------------
 -- Seed Initial Portfolio Holdings
 --------------------------------------------------------------------------------
 INSERT INTO core_invest.portfolio_holdings (

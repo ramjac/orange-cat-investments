@@ -75,6 +75,10 @@ func (s *LedgerStore) Seed() {
 		Name:             "OCI Client Cash Omnibus (****9900)",
 	}
 
+	for _, a := range []*BankAccount{arthurChk, arthurSav, chloeChk, ociCustody} {
+		a.seedAvailable = a.AvailableBalance
+	}
+
 	s.accounts[arthurChk.AccountID] = arthurChk
 	s.accounts[arthurSav.AccountID] = arthurSav
 	s.accounts[chloeChk.AccountID] = chloeChk

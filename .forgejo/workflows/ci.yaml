@@ -227,6 +227,7 @@ jobs:
           echo "Applying Gateway API CRDs & development environment manifests to oci-dev for sha-${COMMIT_SHA}..."
           kubectl apply -f k8s/namespaces/namespaces.yaml
           kubectl apply -f k8s/ha/lan/tls/gateway.yaml || (sleep 2 && kubectl apply -f k8s/ha/lan/tls/gateway.yaml)
+          kubectl delete backendtrafficpolicy/oci-edge-unavailable-503 -n oci-core --ignore-not-found=true || true
           kubectl delete job db-migrate -n oci-dev --ignore-not-found
           kubectl apply -f k8s/oci-dev/
           kubectl rollout status statefulset/postgres-dev -n oci-dev --timeout=120s
@@ -289,6 +290,13 @@ jobs:
         run: |
           STAGING_URL="${STAGING_URL:-http://dev.api.oci.local}"
           echo "Executing automated live simulation against oci-dev endpoints (${STAGING_URL})..."
+          if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
+            COSIGN_KEY_FILE="$(mktemp)"
+            export COSIGN_KEY_FILE
+            echo "${COSIGN_PRIVATE_KEY}" > "${COSIGN_KEY_FILE}"
+            chmod 600 "${COSIGN_KEY_FILE}"
+            trap 'rm -f "${COSIGN_KEY_FILE}"' EXIT
+          fi
           go run ./simulation/cmd/simulator -mode live -bff-url "${STAGING_URL}" -cust-bff-url "${STAGING_URL}" || \
           (echo "Simulation regression detected in oci-dev! Halting production promotion gate." && exit 1)
 

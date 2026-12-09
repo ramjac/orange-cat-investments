@@ -28,7 +28,7 @@ func (h *WorkforceHandler) listGroupFolders(w http.ResponseWriter, r *http.Reque
 	if h.bllClient != nil {
 		resp, err := h.bllClient.ListGroupFolders(r.Context(), &internalbllv1.ListGroupFoldersRequest{})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		folders := resp.GroupFolders
@@ -80,7 +80,7 @@ func (h *WorkforceHandler) createGroupFolder(w http.ResponseWriter, r *http.Requ
 			Quota:      req.Quota,
 		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		if h.cache != nil {
@@ -144,7 +144,7 @@ func (h *WorkforceHandler) listDocuments(w http.ResponseWriter, r *http.Request)
 			Query:      q,
 		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		docs := resp.Documents
@@ -221,7 +221,7 @@ func (h *WorkforceHandler) publishDocument(w http.ResponseWriter, r *http.Reques
 	if h.bllClient != nil {
 		resp, err := h.bllClient.PublishDocument(r.Context(), &internalbllv1.PublishDocumentRequest{Document: doc})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusCreated, resp.Document)
@@ -264,7 +264,7 @@ func (h *WorkforceHandler) listCalendarEvents(w http.ResponseWriter, r *http.Req
 			ToDate:     toStr,
 		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		events := resp.Events
@@ -295,7 +295,7 @@ func (h *WorkforceHandler) createCalendarEvent(w http.ResponseWriter, r *http.Re
 	if h.bllClient != nil {
 		resp, err := h.bllClient.CreateCalendarEvent(r.Context(), &internalbllv1.CreateCalendarEventRequest{Event: ev})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeGRPCError(w, "cots", err, http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusCreated, resp.Event)

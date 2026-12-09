@@ -152,8 +152,11 @@ WHERE backtest_id NOT IN (
     LIMIT ${keep}
 );
 
+-- Seeded linked bank accounts (core_invest.linked_bank_accounts) are never pruned:
+--   018f3a9a-b001-7000-8000-000000000001, 018f3a9a-b001-7000-8000-000000000002, 018f3a9a-b001-7000-8000-000000000003
 DELETE FROM core_invest.recurring_deposits
-WHERE deposit_id NOT IN (
+WHERE deposit_id NOT IN ('018f3a9a-d001-7000-8000-000000000001'::uuid)
+AND deposit_id NOT IN (
     SELECT deposit_id FROM core_invest.recurring_deposits
     ORDER BY created_at DESC, deposit_id DESC
     LIMIT ${keep}
@@ -414,6 +417,8 @@ protected_prefixes = (
     "018f3a9a-8888-", # MBP-RICK-M3-01
     "018f3a9a-c00",   # camera streams & checklists
     "018f3a9a-2222-", # Arthur & Chloe portfolios
+    "018f3a9a-b001-", # seeded linked bank accounts (never pruned)
+    "018f3a9a-d001-", # seeded Arthur recurring ACH deposit
     "018e0000-0000-7000-8000-000000000003", # seed tickets
     "018e0000-0000-7000-8000-000000000004",
     "018e0000-0000-7000-8000-000000000005",

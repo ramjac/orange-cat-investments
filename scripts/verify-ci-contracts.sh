@@ -1456,6 +1456,56 @@ if ! grep -q "prune-test-node" docs/runbooks/test-node-disk-maintenance.md; then
   failed=1
 fi
 
+# 40. Verify Phase 18 (7.69-7.71) sustained-concurrency hardening contracts
+if ! python3 - <<'PY'
+import sys, re
+errors = []
+def read(p):
+    return open(p, "r", encoding="utf-8").read()
+
+btp = read("k8s/oci-internal/backend-traffic-policies.yaml")
+for name in ("oci-internal-forgejo-route", "oci-internal-nextcloud-route"):
+    if name not in btp:
+        errors.append(f"backend-traffic-policies.yaml missing targetRef {name}")
+if "maxEjectionPercent: 0" not in btp or "consecutive5XxErrors" not in btp:
+    errors.append("BackendTrafficPolicy must use passive health check with maxEjectionPercent: 0")
+if "postgres-internal-backend:5432" not in read("k8s/oci-internal/forgejo.yaml"):
+    errors.append("forgejo.yaml must connect directly to postgres-internal-backend (not PgBouncer)")
+if "MaxRequestWorkers        16" not in read("k8s/oci-internal/nextcloud.yaml"):
+    errors.append("nextcloud.yaml mpm_prefork MaxRequestWorkers must be 16")
+for p in ("scripts/deploy-k8s.sh", ".forgejo/workflows/ci.yaml"):
+    if "oci-edge-unavailable-503" not in read(p):
+        errors.append(f"{p} must delete orphaned BackendTrafficPolicy/oci-edge-unavailable-503")
+for p in ("k8s/oci-dev/oci-employee-bff.yaml", "k8s/oci-core/oci-employee-bff.yaml"):
+    if "cpu: 250m\n              memory: 256Mi" in read(p):
+        errors.append(f"{p} limits.cpu must be raised above 250m")
+for p in ("scripts/init.sql", "scripts/migrations/005-linked-bank-accounts-and-ops-indexes.sql"):
+    if "core_invest.linked_bank_accounts" not in read(p):
+        errors.append(f"{p} missing core_invest.linked_bank_accounts")
+for p in ("scripts/prune-dev-db.sh", "k8s/oci-dev/dev-db-retention-cronjob.yaml"):
+    if "018f3a9a-d001-7000-8000-000000000001" not in read(p):
+        errors.append(f"{p} must protect seeded recurring deposit row")
+if "cust-ephemeral" not in read("simulation/client.go"):
+    errors.append("simulation client must isolate self-registration cookies (DoCustomerEphemeral)")
+gi = read(".gitignore")
+if ".cosign-sim.key" not in gi:
+    errors.append(".gitignore must exclude .cosign-sim.key")
+import os
+if not os.access("scripts/generate-cosign-sim-key.sh", os.X_OK):
+    errors.append("scripts/generate-cosign-sim-key.sh must be executable")
+rb = read("docs/runbooks/cluster-load-testing.md")
+if "OCI_INGRESS_IP:80" in rb or "metrics-server" not in rb or "generate-cosign-sim-key" not in rb:
+    errors.append("cluster-load-testing runbook must document Envoy :443, metrics-server and Cosign key bootstrap")
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 18 hardening contracts verified.")
+PY
+then
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

@@ -1643,6 +1643,20 @@ func (r *Registry) createArthurPersona() *Persona {
 					if err != nil {
 						return nil, err
 					}
+					if resp.StatusCode == http.StatusUnprocessableEntity {
+						// 422 "no linked bank accounts": the session may resolve to a
+						// customer without linked accounts. Re-establish the canonical
+						// session once and retry.
+						if p := PersonaFromContext(ctx); p != nil {
+							client.ResetSession(p.ID)
+							if authErr := client.AuthenticatePersona(ctx, p); authErr == nil {
+								resp, bytes, err = client.DoCustomer(ctx, "POST", endpoint, payload)
+								if err != nil {
+									return nil, err
+								}
+							}
+						}
+					}
 					return &ActionResult{
 						PersonaID:   "cust-longterm-arthur",
 						PersonaName: "Arthur Pendelton",
@@ -1790,7 +1804,9 @@ func (r *Registry) createArthurPersona() *Persona {
 						"bank_account":        "Chase Premier Checking (****4821)",
 						"initial_deposit_usd": 5000.00,
 					}
-					resp, bytes, err := client.DoCustomer(ctx, "POST", endpoint, payload)
+					// Register through an isolated cookie jar so the new account's
+					// session never replaces Arthur's canonical session.
+					resp, bytes, err := client.DoCustomerEphemeral(ctx, "POST", endpoint, payload)
 					if err != nil {
 						return nil, err
 					}

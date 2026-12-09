@@ -84,13 +84,34 @@ const appendAuditLogSQL = `
 	          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 	          created_at, previous_hash, record_hash`
 
-const verifyAuditChainSQL = `
-	SELECT id, actor_id, actor_role, action, resource_type, resource_id,
-	       metadata_json::text,
-	       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-	       created_at, previous_hash, record_hash
-	FROM ops.audit_logs
-	ORDER BY id ASC`
+// verifyAuditChainWindowSQL recomputes ops.compute_audit_log_hash() server-side
+// with a window function and returns a single row, so no audit rows cross the
+// connection pool.
+const verifyAuditChainWindowSQL = `
+	WITH chain AS (
+		SELECT id, previous_hash, record_hash,
+		       LAG(record_hash) OVER (ORDER BY id) AS prev_rec,
+		       ROW_NUMBER() OVER (ORDER BY id) AS rn,
+		       encode(sha256(convert_to(
+		           previous_hash || '|' || actor_id || '|' || COALESCE(actor_role, '') || '|' ||
+		           action || '|' || COALESCE(resource_type, '') || '|' || COALESCE(resource_id, '') || '|' ||
+		           metadata_json::text || '|' ||
+		           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+		           'UTF8')), 'hex') AS expected_hash
+		FROM ops.audit_logs
+	), bad AS (
+		SELECT * FROM chain
+		WHERE previous_hash <> COALESCE(prev_rec, 'GENESIS') OR record_hash <> expected_hash
+		ORDER BY id LIMIT 1
+	)
+	SELECT (SELECT count(*) FROM chain),
+	       bad.id, bad.rn,
+	       (bad.previous_hash <> COALESCE(bad.prev_rec, 'GENESIS')),
+	       COALESCE(bad.prev_rec, 'GENESIS'), bad.previous_hash,
+	       bad.expected_hash, bad.record_hash,
+	       bad.prev_rec,
+	       (SELECT record_hash FROM chain ORDER BY id DESC LIMIT 1)
+	FROM (SELECT 1) one LEFT JOIN bad ON TRUE`
 
 const listAuditLogsSQL = `
 	SELECT id, actor_id, actor_role, action, resource_type, resource_id,
@@ -194,28 +215,89 @@ func (r *pgxRepository) AppendAuditLog(ctx context.Context, entry *AuditLog) (*A
 	return scanAuditLog(row)
 }
 
+// VerifyAuditChain validates the full hash chain. Concurrent callers coalesce
+// onto a single in-flight verification (Phase 18 / 7.69) so N simultaneous
+// requests trigger one database pass instead of N full-table scans.
 func (r *pgxRepository) VerifyAuditChain(ctx context.Context) (*AuditChainVerification, error) {
 	if r.db == nil {
 		return nil, fmt.Errorf("database connection is nil")
 	}
-	rows, err := r.db.Query(ctx, verifyAuditChainSQL)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var records []*AuditLog
-	for rows.Next() {
-		rec, err := scanAuditLog(rows)
-		if err != nil {
-			return nil, err
+	r.verifyMu.Lock()
+	if call := r.verifyInFlight; call != nil {
+		r.verifyMu.Unlock()
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		records = append(records, rec)
 	}
-	if err := rows.Err(); err != nil {
+	call := &verifyCall{done: make(chan struct{})}
+	r.verifyInFlight = call
+	r.verifyMu.Unlock()
+
+	// Run detached from any single caller's cancellation so one caller timing
+	// out does not fail every coalesced waiter.
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	call.res, call.err = r.verifyAuditChainSQL(runCtx)
+
+	r.verifyMu.Lock()
+	r.verifyInFlight = nil
+	r.verifyMu.Unlock()
+	close(call.done)
+	return call.res, call.err
+}
+
+type verifyCall struct {
+	done chan struct{}
+	res  *AuditChainVerification
+	err  error
+}
+
+func (r *pgxRepository) verifyAuditChainSQL(ctx context.Context) (*AuditChainVerification, error) {
+	var (
+		total      int64
+		badID      *int64
+		badRN      *int64
+		linkBroken *bool
+		expectPrev *string
+		actualPrev *string
+		expectHash *string
+		actualHash *string
+		priorHash  *string
+		latestHash *string
+	)
+	if err := r.db.QueryRow(ctx, verifyAuditChainWindowSQL).Scan(
+		&total, &badID, &badRN, &linkBroken, &expectPrev, &actualPrev, &expectHash, &actualHash, &priorHash, &latestHash,
+	); err != nil {
 		return nil, err
 	}
-	return verifyAuditRecords(records), nil
+	deref := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	if badID == nil {
+		return &AuditChainVerification{Valid: true, VerifiedRecords: total, LatestHash: deref(latestHash)}, nil
+	}
+	res := &AuditChainVerification{
+		Valid:           false,
+		VerifiedRecords: *badRN - 1,
+		BrokenAtID:      *badID,
+		LatestHash:      deref(priorHash),
+	}
+	if linkBroken != nil && *linkBroken {
+		res.ExpectedHash = deref(expectPrev)
+		res.ActualHash = deref(actualPrev)
+		res.Reason = fmt.Sprintf("broken previous_hash link at audit record id=%d", *badID)
+	} else {
+		res.ExpectedHash = deref(expectHash)
+		res.ActualHash = deref(actualHash)
+		res.Reason = fmt.Sprintf("record_hash mismatch (tampering detected) at audit record id=%d", *badID)
+	}
+	return res, nil
 }
 
 func (r *pgxRepository) ListAuditLogs(ctx context.Context, actorID, action string, limit, offset int32) ([]*AuditLog, error) {

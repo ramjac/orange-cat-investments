@@ -368,3 +368,68 @@ func TestNextcloudClient_LiveNextcloudHTMLFallbackAndWebDAVMKCOL(t *testing.T) {
 	assert.Equal(t, "%PDF-1.4", uploadedFiles[archivePath])
 	mu.Unlock()
 }
+
+func TestNextcloudClient_NativeWebDAVModeSkipsRedundantProbesAndRetries503(t *testing.T) {
+	var mu sync.Mutex
+	restProbes := 0
+	putAttempts := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/nextcloud/api/v1/"):
+			mu.Lock()
+			restProbes++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Nextcloud</body></html>"))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/remote.php/dav/files/admin/"):
+			mu.Lock()
+			putAttempts++
+			attempt := putAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("transient 503"))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:       server.URL,
+		AdminUser:     "admin",
+		AdminPassword: "secret",
+	})
+
+	// 1st PublishDocument probes /nextcloud/api/v1/documents once, latches nativeWebDAVMode,
+	// hits a transient 503 on PUT, retries once, and succeeds.
+	doc1, err := client.PublishDocument(context.Background(), Document{
+		Title:   "Security Runbook v1",
+		Content: "body-1",
+		Author:  "emp-human-frank",
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, doc1.WebDAVPath)
+
+	// 2nd PublishDocument and ListDocuments should bypass /nextcloud/api/v1/* completely.
+	_, err = client.PublishDocument(context.Background(), Document{
+		Title:   "Security Runbook v2",
+		Content: "body-2",
+		Author:  "emp-human-frank",
+	})
+	require.NoError(t, err)
+
+	docs, err := client.ListDocuments(context.Background(), "", "", "Security Runbook")
+	require.NoError(t, err)
+	assert.Len(t, docs, 2)
+
+	mu.Lock()
+	assert.Equal(t, 1, restProbes, "should probe /nextcloud/api/v1/* only once before latching nativeWebDAVMode")
+	assert.Equal(t, 3, putAttempts, "first PUT retries once after 503; second PUT succeeds on first try")
+	mu.Unlock()
+}
