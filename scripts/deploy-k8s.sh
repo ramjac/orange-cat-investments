@@ -268,7 +268,19 @@ print(yaml.safe_dump_all(docs, sort_keys=False))
         # re-apply the full bootstrap bundle so those repairs reach the normal
         # upgrade path, not just fresh installs.
         echo "  envoy-gateway is a manifest install; applying full bootstrap bundle (certgen Job, ConfigMap, config/cert mounts)..."
-        kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
+        # The certgen Job's pod template is immutable, so an upgraded image or
+        # resource bound cannot be applied over an existing Job. Apply the bundle
+        # with one transient retry; if it still fails, recreate the one-shot
+        # bootstrap Job and apply once more. The other resources are idempotent,
+        # so recreating the Job and re-applying is safe.
+        if ! kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"; then
+            sleep 2
+            if ! kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"; then
+                echo "  bundle apply failed after retry; recreating immutable certgen bootstrap Job..."
+                kubectl delete job envoy-gateway-certgen -n envoy-gateway-system --ignore-not-found
+                kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml"
+            fi
+        fi
     fi
 else
     kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" || (sleep 2 && kubectl apply -f "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml")
