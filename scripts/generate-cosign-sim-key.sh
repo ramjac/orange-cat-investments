@@ -4,8 +4,10 @@
 #
 # Usage: scripts/generate-cosign-sim-key.sh [--sync-dev] [--force]
 #   (default)   create .cosign-sim.key / .cosign-sim.pub (git-ignored) if absent
-#   --sync-dev  also publish the public key to ConfigMap/oci-cosign-pub in the
-#               oci-dev and external-sim namespaces ONLY (oci-core is refused)
+#   --sync-dev  also publish the public key to ConfigMap/oci-cosign-pub in oci-dev
+#               and ConfigMap/oci-cosign-pub-dev in external-sim (the trust anchor
+#               mounted only by mock-hardware-dev); oci-core and the shared
+#               external-sim/oci-cosign-pub used by non-dev mock-hardware are refused
 #   --force     regenerate the keypair even if one exists
 #
 # The private key never leaves the workstation and is never committed.
@@ -44,17 +46,24 @@ echo "Public key: ${PUB_FILE}"
 
 if [[ "${SYNC_DEV}" -eq 1 ]]; then
     command -v kubectl >/dev/null 2>&1 || { echo "ERROR: kubectl is required for --sync-dev" >&2; exit 1; }
-    for ns in oci-dev external-sim; do
+    # The oci-dev worker verifies with oci-dev/oci-cosign-pub, and mock-hardware-dev
+    # is the only consumer of external-sim/oci-cosign-pub-dev. The workstation key
+    # must never replace the shared external-sim/oci-cosign-pub (non-dev
+    # mock-hardware trust anchor) or the oci-core key.
+    sync_pub() {
+        local ns="$1" cm="$2"
         if [[ "${ns}" == "oci-core" ]]; then
             echo "ERROR: refusing to overwrite oci-core cosign public key" >&2
             exit 1
         fi
-        kubectl create configmap oci-cosign-pub \
+        kubectl create configmap "${cm}" \
             --namespace "${ns}" \
             --from-file=cosign.pub="${PUB_FILE}" \
             --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-        echo "Synced ConfigMap/oci-cosign-pub in ${ns}"
-    done
+        echo "Synced ConfigMap/${cm} in ${ns}"
+    }
+    sync_pub oci-dev oci-cosign-pub
+    sync_pub external-sim oci-cosign-pub-dev
 fi
 
 echo "Export for load tests: export COSIGN_KEY_FILE=${KEY_FILE}"

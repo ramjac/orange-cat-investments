@@ -631,12 +631,22 @@ for sql_file in scripts/init.sql k8s/oci-core/postgres-core-configmap.yaml k8s/o
     failed=1
   fi
 done
-for cm in k8s/oci-core/cosign-pub-configmap.yaml k8s/oci-dev/cosign-pub-configmap.yaml k8s/external-sim/cosign-pub-configmap.yaml; do
+for cm in k8s/oci-core/cosign-pub-configmap.yaml k8s/oci-dev/cosign-pub-configmap.yaml k8s/external-sim/cosign-pub-configmap.yaml k8s/external-sim/cosign-pub-dev-configmap.yaml; do
   if [ ! -f "$cm" ] || ! grep -q "BEGIN PUBLIC KEY" "$cm"; then
     echo "ERROR: $cm missing valid oci-cosign-pub ConfigMap"
     failed=1
   fi
 done
+# mock-hardware-dev must trust the dedicated dev ConfigMap so --sync-dev never
+# replaces the non-dev mock-hardware trust anchor shared via oci-cosign-pub.
+if ! grep -q "name: oci-cosign-pub-dev" k8s/external-sim/mock-hardware-dev.yaml; then
+  echo "ERROR: k8s/external-sim/mock-hardware-dev.yaml must mount oci-cosign-pub-dev"
+  failed=1
+fi
+if grep -q "oci-cosign-pub-dev" k8s/external-sim/mock-hardware.yaml; then
+  echo "ERROR: non-dev mock-hardware must keep the shared oci-cosign-pub, not oci-cosign-pub-dev"
+  failed=1
+fi
 for ci_pat in "syft" "cyclonedx" "cosign sign" "cosign attest"; do
   if ! grep -q "$ci_pat" .forgejo/workflows/ci.yaml; then
     echo "ERROR: .forgejo/workflows/ci.yaml missing SBOM/signing command: $ci_pat"

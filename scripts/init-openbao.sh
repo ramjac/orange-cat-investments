@@ -338,6 +338,13 @@ HCL
                 --from-literal=cosign.pub="${EXISTING_COSIGN_PUB}" \
                 --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1 || true
         done
+        # mock-hardware-dev trusts the dedicated dev ConfigMap; seed it with the
+        # official key so generate-cosign-sim-key.sh --sync-dev can later repoint
+        # it at a workstation key without touching the non-dev trust anchor.
+        kubectl create configmap oci-cosign-pub-dev \
+            --namespace external-sim \
+            --from-literal=cosign.pub="${EXISTING_COSIGN_PUB}" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1 || true
     fi
     echo "OpenBao KV-v2 paths seeded."
 fi

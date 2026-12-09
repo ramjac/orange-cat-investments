@@ -84,5 +84,5 @@ spec:
             optional: true
         - name: cosign-pub
           configMap:
-            name: oci-cosign-pub
+            name: oci-cosign-pub-dev
             optional: true

@@ -64,12 +64,12 @@ kubectl top nodes   # must respond before dispatching workers; run-load-test.sh 
 ```
 
 ### 2.4 Cosign Simulation Signing Key (Phase 18 / 7.71)
-`bob_publish_and_rollout_firmware` signs releases with an ECDSA key and fails fast without one. Provision a git-ignored workstation key and publish its public half to `oci-dev` / `external-sim` only (never `oci-core`):
+`bob_publish_and_rollout_firmware` signs releases with an ECDSA key and fails fast without one. Provision a git-ignored workstation key and publish its public half to `oci-dev/oci-cosign-pub` and `external-sim/oci-cosign-pub-dev` (the trust anchor mounted only by `mock-hardware-dev`). The shared `external-sim/oci-cosign-pub` (non-dev `mock-hardware`) and `oci-core` are never overwritten:
 ```bash
 ./scripts/generate-cosign-sim-key.sh --sync-dev   # creates .cosign-sim.key / .cosign-sim.pub
 export COSIGN_KEY_FILE="$PWD/.cosign-sim.key"      # run-load-test.sh also auto-detects this path
 ```
-`kubectl apply -f k8s/oci-dev/` re-applies the static placeholder public key, so re-run `--sync-dev` after every deploy.
+`kubectl apply -f k8s/oci-dev/ k8s/external-sim/` re-applies the static placeholder public keys, so re-run `--sync-dev` after every deploy.
 
 ### 2.5 Edge Resilience Settings Under Sustained Concurrency (Phase 18 / 7.69)
 * `k8s/oci-internal/backend-traffic-policies.yaml` attaches Envoy `BackendTrafficPolicy` resources (circuit-breaker ceilings, active/passive health checks with `maxEjectionPercent: 0`, bounded retries) to the Forgejo and Nextcloud routes.
