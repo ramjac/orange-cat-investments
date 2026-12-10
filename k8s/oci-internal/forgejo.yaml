@@ -59,8 +59,18 @@ spec:
               value: "true"
             - name: FORGEJO__database__DB_TYPE
               value: postgres
+            # Phase 18 (7.69): Connect Forgejo (Go lib/pq + xorm) directly to
+            # postgres-internal-backend rather than PgBouncer transaction-mode
+            # pooling, which causes unnamed prepared-statement collisions under
+            # sustained 32-worker concurrency.
             - name: FORGEJO__database__HOST
-              value: postgres-internal-service:5432
+              value: postgres-internal-backend:5432
+            - name: FORGEJO__database__MAX_OPEN_CONNS
+              value: "25"
+            - name: FORGEJO__database__MAX_IDLE_CONNS
+              value: "10"
+            - name: FORGEJO__database__CONN_MAX_LIFETIME
+              value: "30m"
             - name: FORGEJO__database__NAME
               value: forgejo
             - name: FORGEJO__database__USER
@@ -99,6 +109,22 @@ spec:
             limits:
               cpu: "1"
               memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /api/v1/version
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/v1/version
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
           volumeMounts:
             - name: forgejo-data
               mountPath: /var/lib/gitea

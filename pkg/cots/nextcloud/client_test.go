@@ -147,6 +147,83 @@ func TestNextcloudClient_ListAndGetDocuments(t *testing.T) {
 	assert.Equal(t, "Welcome to OCI!", doc.Content)
 }
 
+func TestNextcloudClient_PerAPIFallbackIndependence(t *testing.T) {
+	var mu sync.Mutex
+	docProbes := 0
+	calendarWrites := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/nextcloud/api/v1/documents") && r.Method == http.MethodGet:
+			mu.Lock()
+			docProbes++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/nextcloud/api/v1/documents":
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`{"documents":[{"document_id":"doc-001","title":"OCI Onboarding Handbook","department":"HR & Policies","author":"emp-human-alice"}]}`))
+			case "/nextcloud/api/v1/documents/doc-001":
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`{"document_id":"doc-001","title":"OCI Onboarding Handbook","department":"HR & Policies","author":"emp-human-alice","content":"Welcome to OCI!"}`))
+			default:
+				// Healthy custom API answering a resource-level 404 with JSON, exactly
+				// like the employee BFF error handler does for an unknown document ID.
+				w.WriteHeader(http.StatusNotFound)
+				w.Write([]byte(`{"code":"Not Found","message":"document not found"}`))
+			}
+		case r.URL.Path == "/nextcloud/api/v1/calendar/events" && r.Method == http.MethodPost:
+			mu.Lock()
+			calendarWrites++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"event_id":"evt-remote","calendar":"Shift Rotations","title":"Remote Shift","start_time":"2026-12-10T08:00:00Z","end_time":"2026-12-10T10:00:00Z","status":"scheduled"}`))
+		case strings.HasPrefix(r.URL.Path, "/apps/groupfolders/"):
+			// Group folders app not installed: vanilla Nextcloud serves an HTML 404.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("<!DOCTYPE html><html><body>Not Found</body></html>"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL})
+
+	// A missing document's JSON 404 must not latch fallback mode.
+	_, err := client.GetDocument(context.Background(), "missing-doc")
+	require.Error(t, err)
+
+	// Valid remote documents must remain accessible afterwards.
+	docs, err := client.ListDocuments(context.Background(), "", "", "")
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	assert.Equal(t, "doc-001", docs[0].DocumentID)
+
+	remoteDoc, err := client.GetDocument(context.Background(), "doc-001")
+	require.NoError(t, err)
+	assert.Equal(t, "OCI Onboarding Handbook", remoteDoc.Title)
+
+	// An unavailable group-folder endpoint must not disable the calendar API.
+	folders, err := client.ListGroupFolders(context.Background())
+	require.NoError(t, err)
+	assert.NotEmpty(t, folders)
+
+	event, err := client.CreateCalendarEvent(context.Background(), CalendarEvent{
+		Title:    "Remote Shift",
+		Calendar: "Shift Rotations",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "evt-remote", event.EventID)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 3, docProbes, "documents API must keep being used after a resource 404 and a group-folder outage")
+	assert.Equal(t, 1, calendarWrites, "calendar writes must reach the remote API, not silently update memory only")
+}
+
 func TestNextcloudClient_PublishDocument(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/nextcloud/api/v1/documents", r.URL.Path)
@@ -367,4 +444,122 @@ func TestNextcloudClient_LiveNextcloudHTMLFallbackAndWebDAVMKCOL(t *testing.T) {
 	assert.True(t, createdDirs["/remote.php/dav/files/admin/Executive/Reports/2026-11"])
 	assert.Equal(t, "%PDF-1.4", uploadedFiles[archivePath])
 	mu.Unlock()
+}
+
+func TestNextcloudClient_NativeWebDAVModeSkipsRedundantProbesAndRetries503(t *testing.T) {
+	var mu sync.Mutex
+	restProbes := 0
+	putAttempts := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/nextcloud/api/v1/"):
+			mu.Lock()
+			restProbes++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>Nextcloud</body></html>"))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/remote.php/dav/files/admin/"):
+			mu.Lock()
+			putAttempts++
+			attempt := putAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("transient 503"))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		BaseURL:       server.URL,
+		AdminUser:     "admin",
+		AdminPassword: "secret",
+	})
+
+	// 1st PublishDocument probes /nextcloud/api/v1/documents once, latches docsAPIUnavailable,
+	// hits a transient 503 on PUT, retries once, and succeeds.
+	doc1, err := client.PublishDocument(context.Background(), Document{
+		Title:   "Security Runbook v1",
+		Content: "body-1",
+		Author:  "emp-human-frank",
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, doc1.WebDAVPath)
+
+	// 2nd PublishDocument and ListDocuments should bypass /nextcloud/api/v1/* completely.
+	_, err = client.PublishDocument(context.Background(), Document{
+		Title:   "Security Runbook v2",
+		Content: "body-2",
+		Author:  "emp-human-frank",
+	})
+	require.NoError(t, err)
+
+	docs, err := client.ListDocuments(context.Background(), "", "", "Security Runbook")
+	require.NoError(t, err)
+	assert.Len(t, docs, 2)
+
+	mu.Lock()
+	assert.Equal(t, 1, restProbes, "should probe /nextcloud/api/v1/documents only once before latching docsAPIUnavailable")
+	assert.Equal(t, 3, putAttempts, "first PUT retries once after 503; second PUT succeeds on first try")
+	mu.Unlock()
+}
+
+func TestNextcloudClient_NonIdempotentPOSTNotRetriedOn503(t *testing.T) {
+	var mu sync.Mutex
+	postAttempts := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/nextcloud/api/v1/calendar/events") {
+			mu.Lock()
+			postAttempts++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"transiently unavailable"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, AdminUser: "admin", AdminPassword: "secret"})
+	_, err := client.CreateCalendarEvent(context.Background(), CalendarEvent{Title: "Morning Shift"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "503")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, postAttempts, "non-idempotent POST must not be replayed after a 503")
+}
+
+func TestNextcloudClient_DownloadWebDAVFileSurfacesTruncatedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// 200 headers plus a partial body, then abort the connection before the
+		// promised Content-Length is delivered.
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\n\r\npartial-bytes-only")
+		_ = buf.Flush()
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, AdminUser: "admin", AdminPassword: "secret"})
+	data, err := client.DownloadWebDAVFile(context.Background(), "/remote.php/dav/files/admin/Reports/2026-11/report.pdf")
+	require.Error(t, err, "truncated body must surface as an error, not partial success")
+	assert.Nil(t, data)
+	assert.Contains(t, err.Error(), "failed to download file via WebDAV")
 }

@@ -42,7 +42,7 @@ func (h *WorkforceHandler) listExecutiveReports(w http.ResponseWriter, r *http.R
 
 	resp, err := h.bllClient.ListExecutiveReports(r.Context(), &workforcev1.ListExecutiveReportsRequest{Limit: 50, Offset: 0})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGRPCError(w, "executive_reports", err, http.StatusInternalServerError)
 		return
 	}
 	reports := resp.Reports
@@ -79,7 +79,7 @@ func (h *WorkforceHandler) generateMonthlyReport(w http.ResponseWriter, r *http.
 		GeneratedBy: req.GeneratedBy,
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate monthly report: "+err.Error())
+		writeGRPCError(w, "generate_monthly_report", err, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp.Report)

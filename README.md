@@ -851,9 +851,9 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
 6. **Phase 17 — Test Node Storage Durability & Recurring Disk-Pressure Elimination (`7.68`):** Remove the root cause of the recurring `thinker` `DiskPressure` incident so `scripts/prune-test-node.sh` stops being a weekly manual band-aid: expand the undersized root LV into the stranded `ubuntu-vg` capacity, add node filesystem saturation alerting, give the `:32000` registry and `oci-dev` WAL archival bounded retention, and make eviction recovery independent of the pods `DiskPressure` evicts. Root-cause analysis and the full fix inventory live in [`docs/runbooks/test-node-disk-maintenance.md`](docs/runbooks/test-node-disk-maintenance.md) §4.
    - [ ] **7.68** Test Node Storage Durability: Root LV Headroom, Disk Saturation Alerting, Registry & WAL Retention
 7. **Phase 18 — Sustained-Concurrency Hardening: COTS Edge Path Resilience, Simulation Bank Link Bootstrap & Load Harness Readiness (`7.69`–`7.71`):** Harden the edge-to-COTS request path and the load-test harness itself from the 2026-12-08 32-worker/600s sustained load test against `thinker` (`oci-dev` + `oci-internal`): transient Envoy `no_healthy_upstream` 503s on the Forgejo/Nextcloud routes and Employee BFF proxy latency that survive `7.51`, simulation bank-account link failures that regressed against `7.52`'s gate (414/414 `arthur_schedule_recurring_ach_deposit` failures), and harness/runbook gaps that block full verification (unprovisioned cosign key, disabled `metrics-server`, stale NGINX-era runbook prose).
-   - [ ] **7.69** COTS Edge Path Resilience Under Sustained Concurrency (Envoy Upstream Health & Employee BFF Proxy Budget)
-   - [ ] **7.70** Simulation Customer Bank Account Link Bootstrap & Retention Safety (`oci-dev`)
-   - [ ] **7.71** Load Test Harness & Runbook Readiness (Cosign Key Provisioning, `metrics-server`, Envoy Doc Sync)
+   - [x] **7.69** COTS Edge Path Resilience Under Sustained Concurrency (Envoy Upstream Health & Employee BFF Proxy Budget)
+   - [x] **7.70** Simulation Customer Bank Account Link Bootstrap & Retention Safety (`oci-dev`)
+   - [x] **7.71** Load Test Harness & Runbook Readiness (Cosign Key Provisioning, `metrics-server`, Envoy Doc Sync)
 
 ---
 
@@ -1124,6 +1124,8 @@ Removes the root cause of the recurring `thinker` `DiskPressure` incident so `sc
 ### Phase 18: Sustained-Concurrency Hardening: COTS Edge Path Resilience, Simulation Bank Link Bootstrap & Load Harness Readiness (`7.69`–`7.71`)
 
 Hardens the edge-to-COTS request path and the load-test harness from the findings of the 2026-12-08 32-worker/600s sustained load test against `thinker` (worker logs under `/tmp/oci_load_test`, methodology in [`docs/runbooks/cluster-load-testing.md`](docs/runbooks/cluster-load-testing.md)): transient Envoy upstream unhealthiness and Employee BFF proxy latency that survive `7.51`'s tuning, simulation bank-link state that regressed against `7.52`'s gate, and harness/runbook gaps that block full post-test verification.
+
+> **Status (branch `phase-18-sustained-concurrency-hardening`):** `7.69`–`7.71` are implemented and offline-verified (Envoy `BackendTrafficPolicy` for Forgejo/Nextcloud, Forgejo direct-to-Postgres, pooled COTS clients with bounded retry, coalesced audit-chain verification, ops indexes, isolated simulation self-registration with session verification, ceiling-bounded mock-bank replenishment, protected bank-link/recurring-deposit seeds, `scripts/generate-cosign-sim-key.sh`, runbook sync, and CI contract check #40). The `[cluster]` gates are recorded in the walkthrough once run against `thinker`.
 
 #### 7.69 COTS Edge Path Resilience Under Sustained Concurrency (Envoy Upstream Health & Employee BFF Proxy Budget)
 * **Depends On:** `7.48`, `7.51`.

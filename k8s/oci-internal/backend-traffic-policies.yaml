@@ -1,0 +1,109 @@
+# ==============================================================================
+# Envoy Gateway BackendTrafficPolicies: oci-internal COTS (Phase 18 / 7.69)
+# ==============================================================================
+# Dedicated COTS edge traffic policies for Forgejo and Nextcloud HTTPRoutes.
+# Kept in a separate manifest from http-routes.yaml because CI Check #26
+# dry-runs http-routes.yaml against standard Gateway API schemas.
+#
+# Key invariants:
+# - High circuit-breaker ceilings (2048) prevent spurious local 503s under 32w load.
+# - Passive health checks set maxEjectionPercent: 0 so single-replica RWO COTS
+#   pods are never ejected into a prolonged 503 blackout.
+# - Active HTTP health checks probe lightweight endpoints (/api/v1/version,
+#   /status.php) with generous timeouts.
+# - Bounded retries only recover pre-processing failures (connect-failure,
+#   refused-stream). Retrying on reset or 502/503/504 would replay
+#   non-idempotent POSTs (Forgejo/Nextcloud creates) that the upstream may
+#   have already committed before the error, so those triggers are excluded.
+# ==============================================================================
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: oci-internal-forgejo-traffic-policy
+  namespace: oci-internal
+  labels:
+    owner: emp-human-elise
+    oci.local/cots-route: "true"
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: oci-internal-forgejo-route
+  circuitBreaker:
+    maxConnections: 2048
+    maxPendingRequests: 2048
+    maxParallelRequests: 2048
+  healthCheck:
+    active:
+      type: HTTP
+      interval: 10s
+      timeout: 5s
+      unhealthyThreshold: 5
+      healthyThreshold: 1
+      http:
+        path: /api/v1/version
+        expectedStatuses:
+          - 200
+    passive:
+      consecutive5XxErrors: 20
+      interval: 30s
+      baseEjectionTime: 10s
+      maxEjectionPercent: 0
+  retry:
+    numRetries: 2
+    retryOn:
+      triggers:
+        - connect-failure
+        - refused-stream
+    perRetry:
+      timeout: 15s
+      backOff:
+        baseInterval: 100ms
+        maxInterval: 1s
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: oci-internal-nextcloud-traffic-policy
+  namespace: oci-internal
+  labels:
+    owner: emp-human-elise
+    oci.local/cots-route: "true"
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: oci-internal-nextcloud-route
+  circuitBreaker:
+    maxConnections: 2048
+    maxPendingRequests: 2048
+    maxParallelRequests: 2048
+  healthCheck:
+    active:
+      type: HTTP
+      interval: 10s
+      timeout: 5s
+      unhealthyThreshold: 5
+      healthyThreshold: 1
+      http:
+        path: /status.php
+        expectedStatuses:
+          - 200
+    passive:
+      consecutive5XxErrors: 20
+      interval: 30s
+      baseEjectionTime: 10s
+      maxEjectionPercent: 0
+  retry:
+    numRetries: 2
+    retryOn:
+      triggers:
+        - connect-failure
+        - refused-stream
+    perRetry:
+      timeout: 15s
+      backOff:
+        baseInterval: 100ms
+        maxInterval: 1s

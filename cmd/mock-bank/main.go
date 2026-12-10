@@ -67,6 +67,9 @@ func main() {
 
 	// 1. In-memory ledger
 	store := ledger.NewLedgerStore()
+	// Phase 18 (7.70): ceiling-bounded auto-replenishment keeps sustained load
+	// runs from exhausting seeded balances. Set MOCK_BANK_AUTO_REPLENISH=false to disable.
+	store.SetAutoReplenish(os.Getenv("MOCK_BANK_AUTO_REPLENISH") != "false")
 	logger.Info("startup seed accounts and balances loaded into memory (Arthur, Chloe, OCI Custody)")
 
 	// 2. Webhook dispatcher and ACH settlement engine

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	wfService "github.com/orange-cat-investments/oci/internal/service/workforce"
@@ -217,8 +218,21 @@ func (s *Server) GenerateMonthlyReport(ctx context.Context, in *internalbllv1.Ge
 	repModel.PDFContent = pdfBytes
 
 	if s.workspaceClient != nil {
-		_, _ = s.workspaceClient.ArchiveComplianceReport(ctx, period, fmt.Sprintf("executive_summary_report_%s.pdf", period), "application/pdf", pdfBytes)
-		_, _ = s.workspaceClient.ArchiveComplianceReport(ctx, period, fmt.Sprintf("executive_summary_report_%s.csv", period), "text/csv", []byte(csvStr))
+		// Phase 18 (7.69): archive PDF and CSV concurrently under one shared
+		// bounded budget instead of two sequential WebDAV uploads.
+		archiveCtx, cancelArchive := context.WithTimeout(ctx, 4*time.Second)
+		var archiveWG sync.WaitGroup
+		archiveWG.Add(2)
+		go func() {
+			defer archiveWG.Done()
+			_, _ = s.workspaceClient.ArchiveComplianceReport(archiveCtx, period, fmt.Sprintf("executive_summary_report_%s.pdf", period), "application/pdf", pdfBytes)
+		}()
+		go func() {
+			defer archiveWG.Done()
+			_, _ = s.workspaceClient.ArchiveComplianceReport(archiveCtx, period, fmt.Sprintf("executive_summary_report_%s.csv", period), "text/csv", []byte(csvStr))
+		}()
+		archiveWG.Wait()
+		cancelArchive()
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)

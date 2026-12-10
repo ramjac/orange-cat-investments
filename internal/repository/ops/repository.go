@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,6 +69,9 @@ type DBExecutor interface {
 
 type pgxRepository struct {
 	db DBExecutor
+
+	verifyMu       sync.Mutex
+	verifyInFlight *verifyCall
 }
 
 // NewRepository returns an ops.Repository backed by PostgreSQL.

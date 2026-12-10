@@ -71,6 +71,8 @@ starter-admin-credentials.txt
 
 # Forgejo simulation tokens (provisioned locally, never committed)
 forgejo-sim-tokens.json
+.cosign-sim.key
+.cosign-sim.pub
 MEMORY.md
 *.orig
 *.rej

@@ -36,6 +36,18 @@ type LedgerStore struct {
 	linkTokens       map[string]*LinkToken
 	accessTokens     map[string]*AccessToken
 	custodyAccountID string
+	autoReplenish    bool
+}
+
+// SetAutoReplenish enables ceiling-bounded replenishment for sustained load tests:
+// when a debit no larger than an account's seeded available balance would be
+// rejected for insufficient funds, the available balance is first restored to the
+// seed baseline. Debits above the seed ceiling (e.g. the Chloe NSF scenario)
+// still fail with R01. Disabled by default.
+func (s *LedgerStore) SetAutoReplenish(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autoReplenish = enabled
 }
 
 // NewLedgerStore creates a new thread-safe in-memory ledger store.
@@ -203,6 +215,9 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 	if direction == "debit" {
 		// Pulling funds from customer bank into OCI
+		if s.autoReplenish && amount <= acc.seedAvailable && acc.AvailableBalance < amount {
+			replenishAvailableToSeed(acc)
+		}
 		if acc.AvailableBalance < amount {
 			// Failed (rejected) transfers do not consume the reference: a
 			// later retry with the same reference may still settle.
@@ -224,6 +239,12 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 		// Hold funds from available balance immediately
 		acc.AvailableBalance -= amount
+		if s.autoReplenish && acc.seedAvailable > 0 && acc.AvailableBalance < acc.seedAvailable/4 {
+			// Proactively replenish so downstream pre-authorization checks (GetAccounts)
+			// also observe a healthy balance under sustained concurrency, while single
+			// debits exceeding seedAvailable (e.g. Chloe's $50,000 NSF check) still reject.
+			replenishAvailableToSeed(acc)
+		}
 	}
 
 	transfer := &ACHTransfer{
@@ -242,6 +263,18 @@ func (s *LedgerStore) CreateTransferIdempotent(accountID string, amount float64,
 
 	cp := *transfer
 	return &cp, false, nil
+}
+
+// replenishAvailableToSeed restores the account's available balance to its
+// seeded baseline and credits the identical delta to the current balance.
+// Settlement draws the current balance down for every settled debit, so
+// replenishing only the available balance would otherwise drive the current
+// balance negative under sustained load even while the available balance stays
+// healthy. Callers must hold s.mu.
+func replenishAvailableToSeed(acc *BankAccount) {
+	delta := acc.seedAvailable - acc.AvailableBalance
+	acc.AvailableBalance = acc.seedAvailable
+	acc.CurrentBalance += delta
 }
 
 // findByReferenceLocked returns the first accepted (non-failed) transfer that

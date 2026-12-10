@@ -557,6 +557,32 @@ func (c *Client) DoCustomerWithHeaders(ctx context.Context, method, path string,
 	return c.doRequest(ctx, baseURL+path, method, body, reqHeaders)
 }
 
+// ephemeralCustomerPersonaID is the throwaway cookie-jar identity used for
+// unauthenticated customer calls (e.g. self-registration of a brand-new account)
+// so the response Set-Cookie never overwrites a canonical persona's session.
+const ephemeralCustomerPersonaID = "cust-ephemeral-registration"
+
+// DoCustomerEphemeral executes a Customer BFF request with an isolated, throwaway
+// cookie jar. The jar is discarded afterwards so the resulting session is never
+// persisted to the tokens file nor reused by any canonical persona.
+func (c *Client) DoCustomerEphemeral(ctx context.Context, method, path string, body any) (*http.Response, []byte, error) {
+	ephCtx := WithPersona(ctx, &Persona{ID: ephemeralCustomerPersonaID, Type: "customer"})
+	c.jarsMu.Lock()
+	if c.personaJars == nil {
+		c.personaJars = make(map[string]http.CookieJar)
+	}
+	jar, _ := cookiejar.New(nil)
+	c.personaJars[ephemeralCustomerPersonaID] = jar
+	c.jarsMu.Unlock()
+	defer func() {
+		c.jarsMu.Lock()
+		delete(c.personaJars, ephemeralCustomerPersonaID)
+		delete(c.personaCSRF, ephemeralCustomerPersonaID)
+		c.jarsMu.Unlock()
+	}()
+	return c.DoCustomer(ephCtx, method, path, body)
+}
+
 // DoBroker executes an HTTP request directly against the Mock Broker API.
 func (c *Client) DoBroker(ctx context.Context, method, path string, body any) (*http.Response, []byte, error) {
 	baseURL := c.brokerURL

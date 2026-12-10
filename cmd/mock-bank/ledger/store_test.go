@@ -163,3 +163,75 @@ func TestLedgerStore_ConcurrentTransfers(t *testing.T) {
 		t.Errorf("expected balance %f, got %f", expectedBalance, acc.CurrentBalance)
 	}
 }
+
+func TestLedgerStore_AutoReplenishCeilingBounded(t *testing.T) {
+	store := NewLedgerStore()
+	store.SetAutoReplenish(true)
+
+	for i := 0; i < 150; i++ {
+		if _, err := store.CreateTransfer("acc_arthur_chase_chk", 500.00, "debit", "DCA"); err != nil {
+			t.Fatalf("debit %d should succeed with auto-replenish, got: %v", i, err)
+		}
+	}
+
+	// Chloe's seeded available is $22,400: $50,000 exceeds the ceiling => still R01.
+	tr, err := store.CreateTransfer("acc_chloe_svcu_chk", 50000.00, "debit", "margin deposit")
+	if err == nil || tr == nil || tr.ReturnCode != "R01" {
+		t.Fatalf("expected R01 rejection above seed ceiling, got tr=%+v err=%v", tr, err)
+	}
+}
+
+func TestLedgerStore_NoReplenishByDefault(t *testing.T) {
+	store := NewLedgerStore()
+	var failed bool
+	for i := 0; i < 100; i++ {
+		if _, err := store.CreateTransfer("acc_arthur_chase_chk", 500.00, "debit", "DCA"); err != nil {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		t.Fatal("expected R01 after exhausting seeded balance when auto-replenish disabled")
+	}
+}
+
+// TestLedgerStore_AutoReplenishSustainedDebitsKeepBothBalancesHealthy exercises
+// the sustained DCA load pattern (create + settle many $500 debits). Replenish
+// must credit both the available and current balances: settlement draws the
+// current balance down for every debit, so replenishing only the available
+// balance would drive the current balance negative (review comment) and the
+// available balance must stay above a $500 deposit so the bank pre-authorization
+// in InitiateACHDeposit never blocks a sustained customer deposit. The seed
+// ceiling (Chloe's over-seed NSF debit) must still reject with R01.
+func TestLedgerStore_AutoReplenishSustainedDebitsKeepBothBalancesHealthy(t *testing.T) {
+	store := NewLedgerStore()
+	store.SetAutoReplenish(true)
+
+	const debits = 250
+	for i := 0; i < debits; i++ {
+		tr, err := store.CreateTransfer("acc_arthur_chase_chk", 500.00, "debit", "DCA")
+		if err != nil {
+			t.Fatalf("debit %d should succeed with auto-replenish, got: %v", i, err)
+		}
+		if _, err := store.UpdateTransferStatus(tr.TransferID, TransferStatusSettled, ""); err != nil {
+			t.Fatalf("settle debit %d: %v", i, err)
+		}
+	}
+
+	acc, err := store.GetAccount("acc_arthur_chase_chk")
+	if err != nil {
+		t.Fatalf("failed to get account: %v", err)
+	}
+	if acc.CurrentBalance < 0 {
+		t.Errorf("current balance must not go negative under sustained settled debits, got %f", acc.CurrentBalance)
+	}
+	if acc.AvailableBalance < 500.00 {
+		t.Errorf("available balance must stay above a $500 deposit floor so pre-authorization never blocks it, got %f", acc.AvailableBalance)
+	}
+
+	// Ceiling preserved: a debit above the seed still rejects (Chloe NSF scenario).
+	chloeTr, err := store.CreateTransfer("acc_chloe_svcu_chk", 50000.00, "debit", "margin deposit")
+	if err == nil || chloeTr == nil || chloeTr.ReturnCode != "R01" {
+		t.Fatalf("expected R01 rejection above seed ceiling, got tr=%+v err=%v", chloeTr, err)
+	}
+}

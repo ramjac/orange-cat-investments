@@ -2,8 +2,14 @@ package ops
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,4 +86,168 @@ func TestAuditLog_HashChainIntegrityAndTamperDetection(t *testing.T) {
 	assert.Equal(t, int64(2), brokenRes.BrokenAtID)
 	assert.NotEqual(t, brokenRes.ExpectedHash, brokenRes.ActualHash)
 	assert.Contains(t, brokenRes.Reason, "tampering detected")
+}
+
+type fakeVerifyRow struct{}
+
+func (fakeVerifyRow) Scan(dest ...any) error {
+	*(dest[0].(*int64)) = 7
+	return nil // all nullable bad_* columns remain nil => valid chain
+}
+
+type fakeVerifyDB struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (f *fakeVerifyDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	f.calls.Add(1)
+	<-f.release
+	return fakeVerifyRow{}
+}
+
+func (f *fakeVerifyDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return nil, errors.New("unexpected Query")
+}
+
+func TestVerifyAuditChain_CoalescesConcurrentCalls(t *testing.T) {
+	db := &fakeVerifyDB{release: make(chan struct{})}
+	repo := NewRepository(db)
+
+	var wg sync.WaitGroup
+	results := make([]*AuditChainVerification, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			res, err := repo.VerifyAuditChain(context.Background())
+			assert.NoError(t, err)
+			results[i] = res
+		}(i)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(db.release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), db.calls.Load(), "concurrent verifications must share one DB pass")
+	for _, res := range results {
+		require.NotNil(t, res)
+		assert.True(t, res.Valid)
+		assert.Equal(t, int64(7), res.VerifiedRecords)
+	}
+}
+
+func TestVerifyAuditChain_LeaderCancellationDoesNotHoldTheCall(t *testing.T) {
+	db := &fakeVerifyDB{release: make(chan struct{})}
+	repo := NewRepository(db)
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.VerifyAuditChain(leaderCtx)
+		done <- err
+	}()
+
+	// Wait until the leader has started the shared verification pass.
+	require.Eventually(t, func() bool { return db.calls.Load() == 1 }, 2*time.Second, time.Millisecond)
+
+	start := time.Now()
+	cancelLeader()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not return after its context was cancelled")
+	}
+	assert.Less(t, time.Since(start), 2*time.Second, "cancelled leader must not block on the detached query")
+
+	// A subsequent caller still coalesces onto the same in-flight pass and
+	// gets its result once the database responds.
+	go close(db.release)
+	res, err := repo.VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	assert.True(t, res.Valid)
+	assert.Equal(t, int64(7), res.VerifiedRecords)
+	assert.Equal(t, int32(1), db.calls.Load())
+}
+
+// strPtr returns a pointer to s, for building synthetic verifier rows.
+func strPtr(s string) *string { return &s }
+
+// syntheticVerifyRow feeds scanAuditChainVerification a fixed set of the
+// verifyAuditChainWindowSQL output columns, so the result mapping for every
+// branch (valid, empty, broken link, tampered record) can be unit-tested
+// without a live database.
+type syntheticVerifyRow struct {
+	total      int64
+	badID      *int64
+	badRN      *int64
+	linkBroken *bool
+	expectPrev *string
+	actualPrev *string
+	expectHash *string
+	actualHash *string
+	priorHash  *string
+	latestHash *string
+}
+
+func (r syntheticVerifyRow) Scan(dest ...any) error {
+	*dest[0].(*int64) = r.total
+	*dest[1].(**int64) = r.badID
+	*dest[2].(**int64) = r.badRN
+	*dest[3].(**bool) = r.linkBroken
+	*dest[4].(**string) = r.expectPrev
+	*dest[5].(**string) = r.actualPrev
+	*dest[6].(**string) = r.expectHash
+	*dest[7].(**string) = r.actualHash
+	*dest[8].(**string) = r.priorHash
+	*dest[9].(**string) = r.latestHash
+	return nil
+}
+
+func TestScanAuditChainVerification_EmptyAndValid(t *testing.T) {
+	empty, err := scanAuditChainVerification(syntheticVerifyRow{total: 0})
+	require.NoError(t, err)
+	assert.True(t, empty.Valid)
+	assert.Equal(t, int64(0), empty.VerifiedRecords)
+	assert.Empty(t, empty.Reason)
+
+	valid, err := scanAuditChainVerification(syntheticVerifyRow{total: 7, latestHash: strPtr("latest-hash")})
+	require.NoError(t, err)
+	assert.True(t, valid.Valid)
+	assert.Equal(t, int64(7), valid.VerifiedRecords)
+	assert.Equal(t, "latest-hash", valid.LatestHash)
+	assert.Empty(t, valid.Reason)
+}
+
+func TestScanAuditChainVerification_BrokenPreviousHashLink(t *testing.T) {
+	badID, badRN, linkBroken := int64(2), int64(2), true
+	res, err := scanAuditChainVerification(syntheticVerifyRow{
+		total: 3, badID: &badID, badRN: &badRN, linkBroken: &linkBroken,
+		expectPrev: strPtr("hash-of-record-1"), actualPrev: strPtr(strings.Repeat("d", 64)),
+		priorHash: strPtr("hash-of-record-1"), latestHash: strPtr("hash-of-record-3"),
+	})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Equal(t, int64(1), res.VerifiedRecords)
+	assert.Equal(t, int64(2), res.BrokenAtID)
+	assert.Equal(t, "hash-of-record-1", res.ExpectedHash)
+	assert.Equal(t, strings.Repeat("d", 64), res.ActualHash)
+	assert.Contains(t, res.Reason, "broken previous_hash link")
+}
+
+func TestScanAuditChainVerification_AlteredRecordHash(t *testing.T) {
+	badID, badRN, linkBroken := int64(2), int64(2), false
+	res, err := scanAuditChainVerification(syntheticVerifyRow{
+		total: 3, badID: &badID, badRN: &badRN, linkBroken: &linkBroken,
+		expectHash: strPtr("recomputed-hash"), actualHash: strPtr(strings.Repeat("e", 64)),
+		priorHash: strPtr("hash-of-record-1"), latestHash: strPtr("hash-of-record-3"),
+	})
+	require.NoError(t, err)
+	assert.False(t, res.Valid)
+	assert.Equal(t, int64(1), res.VerifiedRecords)
+	assert.Equal(t, int64(2), res.BrokenAtID)
+	assert.Equal(t, "recomputed-hash", res.ExpectedHash)
+	assert.Equal(t, strings.Repeat("e", 64), res.ActualHash)
+	assert.Contains(t, res.Reason, "tampering detected")
 }

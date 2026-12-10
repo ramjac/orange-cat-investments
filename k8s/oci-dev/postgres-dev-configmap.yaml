@@ -485,6 +485,21 @@ data:
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- Linked Bank Accounts (customer-authorized external bank account links; Phase 18 / 7.70)
+    CREATE TABLE IF NOT EXISTS core_invest.linked_bank_accounts (
+        link_id UUID PRIMARY KEY DEFAULT gen_random_uuid_v7(),
+        customer_id VARCHAR(100) NOT NULL,
+        external_account_id VARCHAR(100) NOT NULL,
+        institution_name VARCHAR(100) NOT NULL DEFAULT '',
+        account_mask VARCHAR(16) NOT NULL DEFAULT '',
+        status VARCHAR(20) NOT NULL DEFAULT 'active',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (customer_id, external_account_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_linked_bank_accounts_customer
+        ON core_invest.linked_bank_accounts (customer_id);
+
     -- Backtest Runs (Dynamic Backtesting Workbench)
     CREATE TABLE IF NOT EXISTS core_invest.backtest_runs (
         backtest_id UUID PRIMARY KEY DEFAULT gen_random_uuid_v7(),
@@ -565,6 +580,19 @@ data:
         is_internal BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- Ops ticket/comment secondary indexes (Phase 18 / 7.69)
+    CREATE INDEX IF NOT EXISTS idx_it_tickets_created
+        ON ops.it_tickets (created_at DESC, ticket_id DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_it_tickets_state_created
+        ON ops.it_tickets (state, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_it_tickets_customer
+        ON ops.it_tickets (customer_id) WHERE customer_id IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_ticket_comments_ticket_created
+        ON ops.ticket_comments (ticket_id, created_at);
 
     --------------------------------------------------------------------------------
     -- TRANSACTIONAL SQL OUTBOX TABLES (Phase 10 / 7.40)
@@ -842,6 +870,21 @@ data:
         ('018f3a9a-2222-7000-8000-000000000002', '018e0000-0000-7000-8000-000000000099', 'OCI Alpha Growth Fund', 128450.75, 32100.25, 'active'),
         ('018f3a9a-2222-7000-8000-000000000003', '018e0000-0000-7000-8000-000000000098', 'Chloe Spark High-Velocity Alpha', 85200.00, 15400.00, 'active')
     ON CONFLICT (portfolio_id) DO NOTHING;
+
+    --------------------------------------------------------------------------------
+    -- Seed Linked Bank Accounts & Recurring ACH Deposit (Phase 18 / 7.70)
+    --------------------------------------------------------------------------------
+    INSERT INTO core_invest.linked_bank_accounts (link_id, customer_id, external_account_id, institution_name, account_mask, status)
+    VALUES
+        ('018f3a9a-b001-7000-8000-000000000001', '018e0000-0000-7000-8000-000000000099', 'acc_arthur_chase_chk', 'JPMorgan Chase', '4821', 'active'),
+        ('018f3a9a-b001-7000-8000-000000000002', '018e0000-0000-7000-8000-000000000099', 'acc_arthur_chase_sav', 'JPMorgan Chase', '9104', 'active'),
+        ('018f3a9a-b001-7000-8000-000000000003', '018e0000-0000-7000-8000-000000000098', 'acc_chloe_svcu_chk', 'Silicon Valley Tech CU', '7732', 'active')
+    ON CONFLICT (link_id) DO NOTHING;
+
+    INSERT INTO core_invest.recurring_deposits (deposit_id, customer_id, portfolio_id, amount_usd, frequency, bank_account, status, next_charge_at)
+    VALUES
+        ('018f3a9a-d001-7000-8000-000000000001', '018e0000-0000-7000-8000-000000000099', '018f3a9a-2222-7000-8000-000000000002', 500.00, 'monthly', 'acc_arthur_chase_chk', 'active', CURRENT_TIMESTAMP + INTERVAL '30 days')
+    ON CONFLICT (deposit_id) DO NOTHING;
 
     --------------------------------------------------------------------------------
     -- Seed Initial Portfolio Holdings

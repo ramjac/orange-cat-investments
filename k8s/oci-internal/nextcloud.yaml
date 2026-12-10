@@ -1,12 +1,10 @@
 # ==============================================================================
 # Nextcloud WebDAV Memory / Worker Tuning (Phase 12 / 7.51)
 # ==============================================================================
-# Under 16w/32w concurrent WebDAV load the default Apache prefork worker pool
-# multiplied past the container memory limit and the kubelet OOMKilled
-# nextcloud 5x. Cap mpm_prefork MaxRequestWorkers and the per-process PHP
-# memory_limit so concurrent WebDAV writes queue in Apache instead of
-# OOMKill-ing the pod (8 workers x 512M ceiling with typical per-request RSS
-# far below, inside the 2Gi container limit).
+# Phase 12 (7.51) & Phase 18 (7.69): Cap mpm_prefork MaxRequestWorkers and the
+# per-process PHP memory_limit so concurrent WebDAV writes queue smoothly in
+# Apache without OOMKill-ing the pod (16 workers x 256M ceiling with typical
+# per-request RSS far below, inside the 2Gi container limit).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -17,16 +15,16 @@ metadata:
 data:
   mpm_prefork.conf: |
     <IfModule mpm_prefork_module>
-        StartServers             2
-        MinSpareServers          2
-        MaxSpareServers          6
-        MaxRequestWorkers        8
-        MaxConnectionsPerChild   100
+        StartServers             4
+        MinSpareServers          4
+        MaxSpareServers          10
+        MaxRequestWorkers        16
+        MaxConnectionsPerChild   250
     </IfModule>
   oci-tuning.ini: |
-    ; Phase 12 (7.51): bound per-process PHP memory so concurrent WebDAV
-    ; writes cannot multiply past the 2Gi container memory limit.
-    memory_limit = 512M
+    ; Phase 12 (7.51) & Phase 18 (7.69): bound per-process PHP memory so 16
+    ; concurrent WebDAV workers cannot multiply past the 2Gi container limit.
+    memory_limit = 256M
     max_execution_time = 120
 ---
 apiVersion: apps/v1
@@ -106,8 +104,15 @@ spec:
               cpu: 250m
               memory: 512Mi
             limits:
-              cpu: "1"
+              cpu: "4"
               memory: 2Gi
+          readinessProbe:
+            tcpSocket:
+              port: 80
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
         - name: nextcloud-exporter
           image: xperimental/nextcloud-exporter:latest
           ports:

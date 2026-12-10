@@ -18,6 +18,8 @@ import (
 	"math/big"
 	"os"
 	"strings"
+
+	"github.com/secure-systems-lab/go-securesystemslib/encrypted"
 )
 
 // DefaultPublicKeyEnv is the environment variable pointing to the mounted Cosign public key file.
@@ -119,23 +121,69 @@ func VerifyBlobSignature(pubKeyPEM, payload []byte, signatureBase64 string) erro
 	}
 }
 
-// SignBlob signs payload using a PEM-encoded PKCS8 or SEC1 ECDSA/Ed25519 private key
-// and returns the base64-encoded signature matching `cosign sign-blob --b64=true`.
+// SignBlob signs payload using an unencrypted PEM-encoded PKCS8 or SEC1 ECDSA/Ed25519
+// private key and returns the base64-encoded signature matching `cosign sign-blob --b64=true`.
+// Encrypted Cosign key files must use SignBlobWithPassphrase.
 func SignBlob(privKeyPEM, payload []byte) (string, error) {
+	priv, err := parsePrivateKeyPEM(privKeyPEM, nil)
+	if err != nil {
+		return "", err
+	}
+	return signWithPrivateKey(priv, payload)
+}
+
+// SignBlobWithPassphrase signs payload using a PEM-encoded private key, decrypting it
+// first with passphrase when it is an encrypted Cosign/Sigstore key (the default output
+// of `cosign generate-key-pair`). Unencrypted PKCS8/SEC1 keys are used directly and the
+// passphrase is ignored, making this a safe superset of SignBlob for callers that may or
+// may not have a passphrase available.
+func SignBlobWithPassphrase(privKeyPEM, payload, passphrase []byte) (string, error) {
+	priv, err := parsePrivateKeyPEM(privKeyPEM, passphrase)
+	if err != nil {
+		return "", err
+	}
+	return signWithPrivateKey(priv, payload)
+}
+
+// cosignEncryptedPrivateKeyPemType and sigstoreEncryptedPrivateKeyPemType are the PEM
+// block types produced by `cosign generate-key-pair`. Their payload is a JSON envelope
+// (scrypt KDF + nacl/secretbox) that must be decrypted with the key passphrase before
+// the PKCS8 private key can be parsed.
+const (
+	cosignEncryptedPrivateKeyPemType   = "ENCRYPTED COSIGN PRIVATE KEY"
+	sigstoreEncryptedPrivateKeyPemType = "ENCRYPTED SIGSTORE PRIVATE KEY"
+)
+
+func parsePrivateKeyPEM(privKeyPEM, passphrase []byte) (crypto.PrivateKey, error) {
 	block, _ := pem.Decode(privKeyPEM)
 	if block == nil {
-		return "", errors.New("cosignverify: failed to decode PEM private key")
+		return nil, errors.New("cosignverify: failed to decode PEM private key")
+	}
+
+	der := block.Bytes
+	if block.Type == cosignEncryptedPrivateKeyPemType || block.Type == sigstoreEncryptedPrivateKeyPemType {
+		if len(passphrase) == 0 {
+			return nil, errors.New("cosignverify: encrypted cosign private key requires a passphrase (set COSIGN_PASSWORD)")
+		}
+		decrypted, err := encrypted.Decrypt(block.Bytes, passphrase)
+		if err != nil {
+			return nil, fmt.Errorf("cosignverify: decrypt encrypted cosign private key: %w", err)
+		}
+		der = decrypted
 	}
 
 	var priv crypto.PrivateKey
-	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		priv = k
-	} else if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+	} else if k, err := x509.ParseECPrivateKey(der); err == nil {
 		priv = k
 	} else {
-		return "", errors.New("cosignverify: unsupported private key format (expected PKCS8 or EC)")
+		return nil, errors.New("cosignverify: unsupported private key format (expected PKCS8 or EC)")
 	}
+	return priv, nil
+}
 
+func signWithPrivateKey(priv crypto.PrivateKey, payload []byte) (string, error) {
 	switch k := priv.(type) {
 	case *ecdsa.PrivateKey:
 		digest := sha256.Sum256(payload)
