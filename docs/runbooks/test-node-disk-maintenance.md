@@ -12,9 +12,9 @@ On Ubuntu Server installations using the default LVM layout (e.g., `100 GiB` `/d
 
 | Source | Typical Location / Pod | Why It Grows | Reclaim Method |
 | :--- | :--- | :--- | :--- |
-| **`oci-dev` WAL Staging Backlog** | `oci-dev/postgres-dev-0` (`/var/lib/postgresql/wal_archive`) | PostgreSQL runs `archive_timeout=60s` copying 16 MB WAL segments locally (`exit 0`). If `pgbackrest` hits `ERROR: [029]` (AES-256-CBC cipher mismatch after secret rotation against stale `archive.info` in `oci-dev` Garage S3), segments accumulate unboundedly (40+ GB in days). | Automated via `./scripts/prune-test-node.sh --reset-dev-wal-stanza` (no `sudo` required) |
+| **`oci-dev` WAL Staging Backlog** | `oci-dev/postgres-dev-0` (`/var/lib/postgresql/wal_archive`) | PostgreSQL runs `archive_timeout=60s` copying 16 MB WAL segments locally (`exit 0`). If `pgbackrest` hits `ERROR: [029]` (AES-256-CBC cipher mismatch after secret rotation against stale `archive.info` in `oci-dev` Garage S3), segments accumulate unboundedly (40+ GB in days). | **Automatic (Phase 17 / 7.68):** the `pgbackrest` sidecar self-heals `ERROR: [029]` (stanza repair + bounded WAL drain, see §2.3) and `scripts/init-openbao.sh` no longer rotates the repository cipher. Manual fallback: `./scripts/prune-test-node.sh --reset-dev-wal-stanza` (no `sudo` required) |
 | **Forgejo CI Runner DinD Cache** | `oci-internal/deployment/forgejo-runner` (`daemon` container `/var/lib/docker`) | Repeated CI builds accumulate 10–15+ GB of idle BuildKit layers and dangling build images inside `forgejo-runner-docker-pvc`. | Automated via `./scripts/prune-test-node.sh` (skips if CI job is active) |
-| **In-Cluster `:32000` Registry** | `container-registry/deployment/registry` (`/var/lib/registry`) | Every CI commit pushes 16+ `:sha-<commit>` images plus Cosign `.sig`/`.att`/`.sbom` artifacts. | Automated via `./scripts/prune-test-node.sh` (preserves active cluster images, `k8s/` manifest refs, protected tags, newest `N` `:sha-*` tags, and their Cosign signatures) |
+| **In-Cluster `:32000` Registry** | `container-registry/deployment/registry` (`/var/lib/registry`) | Every CI commit pushes 16+ `:sha-<commit>` images plus Cosign `.sig`/`.att`/`.sbom` artifacts. | **Automatic (Phase 17 / 7.68):** daily `registry-retention` CronJob (`k8s/registry/registry-retention-cronjob.yaml`) runs registry GC with CI quiesced. Deeper tag-level pruning via `./scripts/prune-test-node.sh` (preserves active cluster images, `k8s/` manifest refs, protected tags, newest `N` `:sha-*` tags, and their Cosign signatures) |
 | **Terminated Pod Stubs** | All namespaces (`Evicted`, `Error`, `ContainerStatusUnknown`, `Completed`) | DiskPressure eviction storms leave thousands of `Failed`/`Succeeded` pod objects in MicroK8s `dqlite` and kubelet pod directories. | Automated via `./scripts/prune-test-node.sh` |
 | **Staging DB Row Bloat** | `oci-dev/postgres-dev-0` (`oci_dev` database) | High-concurrency load tests append tens of thousands of synthetic rows. | Automated via `./scripts/prune-dev-db.sh --namespace oci-dev --keep-rows 500` |
 | **Host Journals & Old Snaps** | `/var/log/journal`, `/var/log/syslog*`, `/var/lib/snapd` | Systemd journal defaults and disabled prior Snap revisions (`microk8s`, `lxd`, `core22`, `core24`, `snapd`) accumulate 3–5 GB. | Optional interactive host `sudo` cleanup (§3) |
@@ -49,7 +49,10 @@ Prunes idle `forgejo-runner` DinD cache, deletes `oci-dev` WAL staging copies **
 The script is idempotent and skips destructive steps when a CI job is active or S3 archival cannot be verified, so unattended weekly runs are safe. The one-time root LV expansion (§3.2) is *not* scheduled; it is a permanent host operation.
 
 ### 2.3 Recovering from `oci-dev` PgBackRest Cipher Mismatch (`ERROR: [029]`)
-If `oci-dev/postgres-dev-0` logs `ERROR: [029]: unable to load info file '/pgbackrest/postgres-dev/archive/oci/archive.info'`, pass `--reset-dev-wal-stanza`. Historical `ERROR: [029]` entries in old log files only produce a warning on routine runs — they never trigger an automatic wipe, so a previously recovered incident cannot delete today's healthy backups:
+> [!NOTE]
+> **Phase 17 / 7.68 made this self-healing.** `scripts/init-openbao.sh` now treats the OpenBao KV value (`secret/<namespace>/config` → `PGBACKREST_REPO1_CIPHER_PASS`) as the persistent source of truth and only generates a new repository cipher when none exists, so secret re-projection no longer rotates the cipher out from under an existing stanza. The `pgbackrest` sidecars (`k8s/oci-{core,dev,internal}/postgres-*.yaml`) additionally detect `ERROR: [029]` / "unable to load info file" at stanza-create, `info`, and backup time and run an automatic `stanza-repair` (wipe the stale S3 prefix, re-create the stanza with the current cipher, take a fresh full backup, clear stale local WAL staging, 6h cooldown), plus a bounded routine drain that deletes staged segments already confirmed archived once the queue exceeds 100 segments.
+
+If `oci-dev/postgres-dev-0` still logs `ERROR: [029]: unable to load info file '/pgbackrest/postgres-dev/archive/oci/archive.info'` (e.g. the sidecar repair is within its cooldown or the S3 credentials are unavailable), pass `--reset-dev-wal-stanza`. Historical `ERROR: [029]` entries in old log files only produce a warning on routine runs — they never trigger an automatic wipe, so a previously recovered incident cannot delete today's healthy backups:
 ```bash
 ./scripts/prune-test-node.sh --reset-dev-wal-stanza
 ```
@@ -98,18 +101,28 @@ snap list --all | awk '/disabled/{print $1, $3}' | while read -r snapname rev; d
 done
 ```
 
-### 3.2 Expand the Root LVM Volume (Permanent Headroom)
-Ubuntu Server defaults to a `100 GiB` logical volume even on `1 TB` NVMe drives (`lsblk` shows unallocated capacity in `ubuntu-vg`). Expanding online with `-r` resizes both the LV and ext4 filesystem without rebooting:
+### 3.2 Expand the Root LVM Volume (Permanent Headroom — Phase 17 / 7.68 fix 1: DONE)
+Ubuntu Server defaults to a `100 GiB` logical volume even on `1 TB` NVMe drives (`lsblk` shows unallocated capacity in `ubuntu-vg`). Expanding online with `-r` resizes both the LV and ext4 filesystem without rebooting. This was the single highest-impact fix for the recurring `DiskPressure` incident.
+
+**Status: completed by the operator (partial expansion).** The operator grew the root LV into the stranded `ubuntu-vg` capacity but deliberately did **not** consume the entire volume group (`-l +100%FREE`); the resulting headroom is judged sufficient. The commands below are retained for future test hosts or for a further expansion:
 ```bash
 # Inspect free space in ubuntu-vg
 sudo vgs
 
-# Expand root LV by +200 GiB online (or use -l +100%FREE)
-sudo lvextend -L +200G -r /dev/mapper/ubuntu--vg-ubuntu--lv
+# Consume ALL free volume-group capacity into the root LV (or expand by a chosen size, e.g. -L +200G)
+sudo lvextend -l +100%FREE -r /dev/mapper/ubuntu--vg-ubuntu--lv
 
-# Verify new filesystem capacity
+# Verify new filesystem capacity and record the headroom below
 df -h /
 ```
+
+**Post-expansion headroom record (`thinker`, observed via the kubelet Summary API on 2026-12-10):**
+
+| Date | Operator | Root FS capacity | Used | Avail | `DiskPressure` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-10 | ramjac (partial `lvextend`) | ~492 GiB (`527,836,135,424` B) | ~408 GiB | ~62.5 GiB | `False` |
+
+The original README acceptance target (`>100 GiB` free) was superseded by the operator decision that the partial expansion is sufficient; re-expansion toward `-l +100%FREE` remains available via the commands above if growth resumes.
 
 ---
 
@@ -141,16 +154,61 @@ df -h /
 
 ### 4.3 Permanent Remediation (eliminate the weekly manual prune)
 
-| # | Fix | Type | Effect |
-| :--- | :--- | :--- | :--- |
-| 1 | **Expand the root LV** (`sudo lvextend -L +200G -r /dev/mapper/ubuntu--vg-ubuntu--lv`, or `-l +100%FREE` to consume all free space — §3.2) | One-time host op | Converts `~828 GiB` of stranded capacity into headroom; the single highest-impact change |
-| 2 | **Node disk-usage alerting** — Prometheus `NodeFilesystemAlmostFree` / kubelet `nodefs` usage at `80%`/`90%` (monitoring stack, Phase 14) | Manifest | Catches saturation before kubelet evictions fire |
-| 3 | **Registry retention/GC as a recurring in-cluster Job** (or a registry storage quota) | Manifest | Stops `:32000` blob accumulation between runs |
-| 4 | **Fix the PgBackRest `ERROR: [029]` cipher mismatch** at secret rotation so WAL archival never silently stalls | Code/config | Removes the `40+ GB` WAL backlog source |
-| 5 | **Ephemeral-storage `requests`/`limits` on high-growth pods** + eviction protection for reclaim-critical DaemonSets | Manifest | Makes kubelet accounting correct and keeps reclaim paths schedulable under pressure |
-| 6 | **Host-level (SSH) recovery path** that does not depend on evicted pods | Script/runbook | Breaks the chicken-and-egg when the disk is already full |
+> [!NOTE]
+> **Phase 17 / 7.68 status:** all six fixes are complete — fixes 2–6 are implemented in this repository (manifests, scripts, and CI contract check #41 in `scripts/verify-ci-contracts.sh`), and fix 1 (root LV expansion) was performed by the operator as a partial expansion of the stranded `ubuntu-vg` capacity, recorded in §3.2. The remaining `[cluster]` staged tests (alert firing at `80%`, simulated WAL-backlog auto-reclaim) are recorded in the Phase 17 walkthrough once run against `thinker`.
 
-Keep the weekly `prune-test-node.sh` crontab (§2.2) as **defense-in-depth**, but after fixes 1–4 land the script should become a rare manual fallback rather than a weekly necessity.
+| # | Fix | Type | Status | Effect |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | **Expand the root LV** (§3.2) | One-time host op | **Done** (operator, 2026-12-10; partial expansion of the stranded `ubuntu-vg` capacity, recorded in §3.2) | Converts stranded volume-group capacity into root-FS headroom; the single highest-impact change |
+| 2 | **Node disk-usage alerting** — `node_filesystem_saturation_alerts` group in `k8s/monitoring/prometheus.yaml`: `NodeFilesystemAlmostFree` (warning, `<20%` free, 5m) / `NodeFilesystemCritical` (critical, `<10%` free, 2m) from kubelet/cadvisor `container_fs` root series | Manifest | **Implemented** | Catches saturation before kubelet evictions fire |
+| 3 | **Registry retention/GC as a recurring in-cluster Job** — `k8s/registry/registry-retention-cronjob.yaml` (daily 05:15 UTC, CI quiesced via init containers, applied by `scripts/deploy-k8s.sh`) | Manifest | **Implemented** | Stops `:32000` blob accumulation between runs |
+| 4 | **Fix the PgBackRest `ERROR: [029]` cipher mismatch** — `scripts/init-openbao.sh` keeps the repository cipher stable in OpenBao KV, and the `pgbackrest` sidecars self-heal (`stanza-repair` + bounded WAL drain) | Code/config | **Implemented** | Removes the `40+ GB` WAL backlog source |
+| 5 | **Ephemeral-storage `requests`/`limits` on high-growth pods** — postgres `{core,dev,internal}` manifests, `forgejo-runner` (runner + DinD daemon), `:32000` registry addon (patched by `scripts/deploy-k8s.sh`), retention CronJob containers | Manifest | **Implemented** | Makes kubelet accounting correct and keeps reclaim paths schedulable under pressure |
+| 6 | **Host-level (SSH) recovery path** that does not depend on evicted pods — `scripts/recover-node-disk.sh` (§5) | Script/runbook | **Implemented** | Breaks the chicken-and-egg when the disk is already full |
 
-> [!IMPORTANT]
-> Items 1–6 are open operational work and are **not** yet implemented. Until the root LV is expanded (fix 1), `thinker` will keep returning to `DiskPressure` no matter how often the prune script runs.
+Keep the weekly `prune-test-node.sh` crontab (§2.2) as **defense-in-depth**; with fixes 1–6 in place it should become a rare manual fallback rather than a weekly necessity.
+
+> [!NOTE]
+> All fixes 1–6 are now in place (fix 1 recorded in §3.2). The weekly `prune-test-node.sh` crontab is defense-in-depth only; if `thinker` returns to `DiskPressure` anyway, treat it as a new signal (regrowth outpacing retention) and re-check the §3.2 headroom record.
+
+---
+
+## 5. Host-Level (SSH) Disk Recovery — No Pod Dependency (Phase 17 / 7.68 fix 6)
+
+When `/` is already saturated, the kubelet taints the node and evicts the very pods `scripts/prune-test-node.sh` needs to reclaim space (the chicken-and-egg in §4.2 item 4). `scripts/recover-node-disk.sh` breaks that cycle: it runs **directly on the node** with host `sudo` only and never requires a workload pod to be `Running` or schedulable.
+
+### 5.1 Run the Recovery (From an SSH Session on `thinker`)
+```bash
+ssh ramjac@thinker
+cd ~/orange-cat-investments   # or wherever the repo lives on the node
+
+# 1. Preview (read-only: df snapshot + top consumers, no changes)
+./scripts/recover-node-disk.sh --dry-run
+
+# 2. Reclaim host-level space (prompts for sudo + confirmation)
+./scripts/recover-node-disk.sh
+```
+
+Steps performed (all idempotent, per-step reclaimed bytes reported):
+1. systemd journal vacuum to `500M`.
+2. Disabled prior snap revision removal.
+3. `apt-get clean` package cache.
+4. Stale rotated/compressed logs older than 7 days (never active log files).
+5. Orphan kubelet pod-log directories under `/var/log/pods` — pod UIDs are cross-checked against `Running` pods via the local API server (a `system-cluster-critical` static pod that survives eviction storms); the step is skipped entirely when the API cannot be reached, and never touches directories younger than 60 minutes.
+
+It **never** touches PVC data, `PGDATA`, registry blobs, or S3 objects.
+
+### 5.2 After Host Recovery
+```bash
+# 1. Confirm DiskPressure cleared and the taint removed
+kubectl describe node thinker | grep -A 8 Conditions:
+
+# 2. Once the reclaim-critical pods reschedule, run the cluster-level prune
+#    from the workstation for WAL staging, registry GC, and pod stub cleanup
+./scripts/prune-test-node.sh --dry-run && ./scripts/prune-test-node.sh
+```
+
+### 5.3 When Saturation Recurs
+* Verify `NodeFilesystemAlmostFree` (warning at `80%` usage) fired in Prometheus **before** evictions — if it did not, check the `monitoring` stack and the `container_fs` root series (`id="/"`, device `>10Gi`).
+* Re-run §5.1, then §5.2.
+* The root LV expansion (§3.2) has been performed (partial, operator-judged sufficient). If saturation recurs despite the headroom and alerting, re-expand toward `-l +100%FREE` with the §3.2 commands — alerting and host recovery only buy time.

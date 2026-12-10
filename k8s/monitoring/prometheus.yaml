@@ -273,6 +273,35 @@ data:
               summary: "PVC {{ $labels.persistentvolumeclaim }} expected to exhaust space within 24h"
               description: "Linear prediction shows PVC {{ $labels.persistentvolumeclaim }} will run out of space in the next 24 hours based on recent 4h trend."
 
+      # Phase 17 (7.68): node root-filesystem saturation alerting. This MicroK8s
+      # kubelet does not publish nodefs_* (or container_fs_avail/capacity) metric
+      # families for the root path, so node root-filesystem saturation is tracked
+      # from the kubelet/cadvisor container_fs_limit/usage_bytes series for id="/"
+      # (the real root block device, filtered to devices larger than 10Gi to skip
+      # /dev/shm, the EFI partition, and /run tmpfs). The 80%/90% usage thresholds
+      # fire before the kubelet's eviction threshold, so saturation is caught
+      # while the reclaim paths are still schedulable.
+      - name: node_filesystem_saturation_alerts
+        rules:
+          - alert: NodeFilesystemAlmostFree
+            expr: (container_fs_limit_bytes{id="/",device=~".+"} - container_fs_usage_bytes{id="/",device=~".+"}) / container_fs_limit_bytes{id="/",device=~".+"} < 0.20 and container_fs_limit_bytes{id="/",device=~".+"} > 10737418240
+            for: 5m
+            labels:
+              severity: warning
+              tier: infrastructure
+            annotations:
+              summary: "Node {{ $labels.instance }} root filesystem usage exceeds 80%"
+              description: "Node {{ $labels.instance }} root filesystem ({{ $labels.device }}) has less than 20% free space. Run ./scripts/prune-test-node.sh or the host recovery path (runbook test-node-disk-maintenance.md section 5) before kubelet DiskPressure evictions fire."
+          - alert: NodeFilesystemCritical
+            expr: (container_fs_limit_bytes{id="/",device=~".+"} - container_fs_usage_bytes{id="/",device=~".+"}) / container_fs_limit_bytes{id="/",device=~".+"} < 0.10 and container_fs_limit_bytes{id="/",device=~".+"} > 10737418240
+            for: 2m
+            labels:
+              severity: critical
+              tier: infrastructure
+            annotations:
+              summary: "Node {{ $labels.instance }} root filesystem usage exceeds 90%"
+              description: "Node {{ $labels.instance }} root filesystem ({{ $labels.device }}) has less than 10% free space. Kubelet evictions and SPIFFE/observability cascades are imminent; execute the host-level (SSH) disk recovery runbook section 5 immediately."
+
       - name: kubernetes_object_state_alerts
         rules:
           - alert: PodCrashLoopBackOff

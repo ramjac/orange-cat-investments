@@ -1,0 +1,174 @@
+# Automated :32000 Container Registry GC & Retention (Phase 17 / 7.68)
+#
+# The MicroK8s container-registry addon (container-registry/registry) stores its
+# blobs on the 20Gi registry-claim PVC, which sits on the node root filesystem.
+# CI pushes 16+ :sha-<commit> images plus Cosign .sig/.att/.sbom artifacts per
+# commit, and nothing pruned between manual prune-test-node.sh runs, so the
+# registry was one of the unbounded growth sources behind the recurring
+# thinker DiskPressure incidents (runbook test-node-disk-maintenance.md section 4).
+#
+# This CronJob runs a bounded in-cluster garbage collection daily:
+#   1. init container "quiesce-ci-writer" scales oci-internal/forgejo-runner to
+#      0 for the GC window (mark-and-sweep must not delete blobs uploaded by a
+#      concurrent push; the prune-test-node.sh script uses the same guard).
+#   2. container "registry-gc" runs /bin/registry garbage-collect against the
+#      shared registry-claim PVC (untagged blobs of deleted manifests are swept;
+#      every manifest still referenced by a tag is preserved).
+#   3. init sidecar "restore-ci-writer" (restartPolicy: Always) waits for the GC
+#      completion marker and restores the forgejo-runner replica count even if
+#      the GC container fails, so CI is never left disabled.
+#
+# Tag-level retention (which unreferenced :sha-* tags to delete before GC) is
+# owned by scripts/prune-test-node.sh; this Job provides the recurring sweep so
+# blob accumulation is bounded between manual runs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: registry-retention
+  namespace: container-registry
+  labels:
+    app: registry-retention
+    tier: batch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: registry-retention-quiesce
+  namespace: oci-internal
+  labels:
+    app: registry-retention
+    tier: batch
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: registry-retention-quiesce
+  namespace: oci-internal
+  labels:
+    app: registry-retention
+    tier: batch
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: registry-retention-quiesce
+subjects:
+  - kind: ServiceAccount
+    name: registry-retention
+    namespace: container-registry
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: registry-retention
+  namespace: container-registry
+  labels:
+    app: registry-retention
+    tier: batch
+spec:
+  schedule: "15 5 * * *" # Daily at 05:15 UTC (staggered from dev-db-retention 03:30 and the workstation prune cron 04:30)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: registry-retention
+            tier: batch
+        spec:
+          serviceAccountName: registry-retention
+          restartPolicy: Never
+          initContainers:
+            - name: quiesce-ci-writer
+              image: bitnami/kubectl:1.31
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  ORIG=0
+                  if kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
+                    ORIG="$(kubectl get deployment forgejo-runner -n oci-internal -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)"
+                    if [ "${ORIG}" != "0" ]; then
+                      echo "Quiescing forgejo-runner (${ORIG} -> 0) for the registry GC window..."
+                      kubectl scale deployment/forgejo-runner -n oci-internal --replicas=0
+                      kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
+                      sleep 5
+                    fi
+                  fi
+                  echo "${ORIG}" > /gc-meta/orig_replicas
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+            # Init sidecar: guaranteed to run before the GC container and to
+            # keep running after it exits, so the CI writer is always restored.
+            - name: restore-ci-writer
+              image: bitnami/kubectl:1.31
+              restartPolicy: Always
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  echo "Waiting for registry GC completion marker (max 1500s)..."
+                  for _ in $(seq 1 150); do
+                    if [ -f /gc-meta/done ]; then
+                      break
+                    fi
+                    sleep 10
+                  done
+                  ORIG="$(cat /gc-meta/orig_replicas 2>/dev/null || echo 0)"
+                  if [ "${ORIG}" != "0" ] && kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
+                    echo "Closing GC window: restoring forgejo-runner replicas -> ${ORIG}..."
+                    kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}"
+                    kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
+                  fi
+                  echo "forgejo-runner restored."
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+          containers:
+            - name: registry-gc
+              image: registry:2.8.3
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  # Write the completion marker even on GC failure so the
+                  # restore-ci-writer sidecar always restores CI.
+                  trap 'touch /gc-meta/done' EXIT
+                  echo "Running registry garbage-collect on /var/lib/registry..."
+                  /bin/registry garbage-collect /etc/docker/registry/config.yml
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                  ephemeral-storage: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+                  ephemeral-storage: 512Mi
+              volumeMounts:
+                - name: registry-data
+                  mountPath: /var/lib/registry
+                - name: gc-meta
+                  mountPath: /gc-meta
+          volumes:
+            - name: registry-data
+              persistentVolumeClaim:
+                claimName: registry-claim
+            - name: gc-meta
+              emptyDir: {}
