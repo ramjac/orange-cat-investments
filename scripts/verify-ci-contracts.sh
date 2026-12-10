@@ -1479,6 +1479,8 @@ for name in ("oci-internal-forgejo-route", "oci-internal-nextcloud-route"):
         errors.append(f"backend-traffic-policies.yaml missing targetRef {name}")
 if "maxEjectionPercent: 0" not in btp or "consecutive5XxErrors" not in btp:
     errors.append("BackendTrafficPolicy must use passive health check with maxEjectionPercent: 0")
+if any(line.strip() in ("- reset", "- retriable-status-codes", "- 5xx") for line in btp.splitlines()):
+    errors.append("BackendTrafficPolicy retry must not include reset/retriable-status-codes/5xx triggers: they replay non-idempotent POSTs the upstream may have already committed")
 if "postgres-internal-backend:5432" not in read("k8s/oci-internal/forgejo.yaml"):
     errors.append("forgejo.yaml must connect directly to postgres-internal-backend (not PgBouncer)")
 if "MaxRequestWorkers        16" not in read("k8s/oci-internal/nextcloud.yaml"):

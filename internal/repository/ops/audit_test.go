@@ -137,6 +137,40 @@ func TestVerifyAuditChain_CoalescesConcurrentCalls(t *testing.T) {
 	}
 }
 
+func TestVerifyAuditChain_LeaderCancellationDoesNotHoldTheCall(t *testing.T) {
+	db := &fakeVerifyDB{release: make(chan struct{})}
+	repo := NewRepository(db)
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.VerifyAuditChain(leaderCtx)
+		done <- err
+	}()
+
+	// Wait until the leader has started the shared verification pass.
+	require.Eventually(t, func() bool { return db.calls.Load() == 1 }, 2*time.Second, time.Millisecond)
+
+	start := time.Now()
+	cancelLeader()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("leader did not return after its context was cancelled")
+	}
+	assert.Less(t, time.Since(start), 2*time.Second, "cancelled leader must not block on the detached query")
+
+	// A subsequent caller still coalesces onto the same in-flight pass and
+	// gets its result once the database responds.
+	go close(db.release)
+	res, err := repo.VerifyAuditChain(context.Background())
+	require.NoError(t, err)
+	assert.True(t, res.Valid)
+	assert.Equal(t, int64(7), res.VerifiedRecords)
+	assert.Equal(t, int32(1), db.calls.Load())
+}
+
 // strPtr returns a pointer to s, for building synthetic verifier rows.
 func strPtr(s string) *string { return &s }
 

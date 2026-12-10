@@ -11,8 +11,10 @@
 #   pods are never ejected into a prolonged 503 blackout.
 # - Active HTTP health checks probe lightweight endpoints (/api/v1/version,
 #   /status.php) with generous timeouts.
-# - Bounded retries recover transient TCP resets / 502-504 without amplifying
-#   application-level 500s.
+# - Bounded retries only recover pre-processing failures (connect-failure,
+#   refused-stream). Retrying on reset or 502/503/504 would replay
+#   non-idempotent POSTs (Forgejo/Nextcloud creates) that the upstream may
+#   have already committed before the error, so those triggers are excluded.
 # ==============================================================================
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -53,13 +55,7 @@ spec:
     retryOn:
       triggers:
         - connect-failure
-        - reset
         - refused-stream
-        - retriable-status-codes
-      httpStatusCodes:
-        - 502
-        - 503
-        - 504
     perRetry:
       timeout: 15s
       backOff:
@@ -105,13 +101,7 @@ spec:
     retryOn:
       triggers:
         - connect-failure
-        - reset
         - refused-stream
-        - retriable-status-codes
-      httpStatusCodes:
-        - 502
-        - 503
-        - 504
     perRetry:
       timeout: 15s
       backOff:

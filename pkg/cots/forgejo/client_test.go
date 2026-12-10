@@ -3,8 +3,10 @@ package forgejo
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,5 +373,44 @@ func TestForgejoClient_OrganizationAndRepositoryLifecycle(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, updatedRepo.HasActions)
+}
+
+type always503Transport struct {
+	attempts int
+}
+
+func (a *always503Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	a.attempts++
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Status:     "503 Service Unavailable",
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("unavailable")),
+		Request:    req,
+	}, nil
+}
+
+func TestForgejoRetryTransport_RetriesOnlyIdempotentMethods(t *testing.T) {
+	base := &always503Transport{}
+	rt := &retryTransport{base: base}
+
+	post, err := http.NewRequest(http.MethodPost, "http://forgejo.local/api/v1/repos/oci/monorepo/issues/1/comments", strings.NewReader(`{"body":"hi"}`))
+	require.NoError(t, err)
+	resp, err := rt.RoundTrip(post)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	_ = resp.Body.Close()
+	assert.Equal(t, 1, base.attempts, "non-idempotent POST must not be replayed after a 503")
+
+	get, err := http.NewRequest(http.MethodGet, "http://forgejo.local/api/v1/version", nil)
+	require.NoError(t, err)
+	resp, err = rt.RoundTrip(get)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	_ = resp.Body.Close()
+	assert.Equal(t, 3, base.attempts, "idempotent GET retries once after a 503")
 }
 

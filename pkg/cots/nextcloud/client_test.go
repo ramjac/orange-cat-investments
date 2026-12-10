@@ -510,3 +510,56 @@ func TestNextcloudClient_NativeWebDAVModeSkipsRedundantProbesAndRetries503(t *te
 	assert.Equal(t, 3, putAttempts, "first PUT retries once after 503; second PUT succeeds on first try")
 	mu.Unlock()
 }
+
+func TestNextcloudClient_NonIdempotentPOSTNotRetriedOn503(t *testing.T) {
+	var mu sync.Mutex
+	postAttempts := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/nextcloud/api/v1/calendar/events") {
+			mu.Lock()
+			postAttempts++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"transiently unavailable"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, AdminUser: "admin", AdminPassword: "secret"})
+	_, err := client.CreateCalendarEvent(context.Background(), CalendarEvent{Title: "Morning Shift"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "503")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, 1, postAttempts, "non-idempotent POST must not be replayed after a 503")
+}
+
+func TestNextcloudClient_DownloadWebDAVFileSurfacesTruncatedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// 200 headers plus a partial body, then abort the connection before the
+		// promised Content-Length is delivered.
+		_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\n\r\npartial-bytes-only")
+		_ = buf.Flush()
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, AdminUser: "admin", AdminPassword: "secret"})
+	data, err := client.DownloadWebDAVFile(context.Background(), "/remote.php/dav/files/admin/Reports/2026-11/report.pdf")
+	require.Error(t, err, "truncated body must surface as an error, not partial success")
+	assert.Nil(t, data)
+	assert.Contains(t, err.Error(), "failed to download file via WebDAV")
+}

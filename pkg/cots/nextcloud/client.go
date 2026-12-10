@@ -160,6 +160,20 @@ func isTransientStatus(code int) bool {
 	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
 }
 
+// isRetrySafeMethod reports whether a request may be replayed after a transient
+// failure. Only methods that are idempotent by HTTP semantics, plus the WebDAV
+// create-or-no-op MKCOL (an existing collection answers 405 without side
+// effects), qualify: a 502/503/504 response or connection reset can occur after
+// the upstream has already committed a non-idempotent POST, so replaying it
+// would duplicate the operation.
+func isRetrySafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, http.MethodDelete, "MKCOL":
+		return true
+	}
+	return false
+}
+
 func isTransientErr(err error) bool {
 	if err == nil {
 		return false
@@ -182,7 +196,9 @@ func isTransientErr(err error) bool {
 }
 
 // doWithRetry executes an HTTP request with a per-hop timeout and at most one
-// bounded retry on transient transport errors or 502/503/504 responses.
+// bounded retry. Retries apply only to idempotent methods (and WebDAV MKCOL);
+// non-idempotent POSTs fail closed because a 502/503/504 response or transport
+// reset can occur after the upstream has already committed the operation.
 func (c *Client) doWithRetry(ctx context.Context, buildReq func(context.Context) (*http.Request, error)) (*http.Response, error) {
 	perHop := c.perHopTimeout
 	if perHop <= 0 {
@@ -213,12 +229,12 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func(context.Context)
 		if err != nil {
 			cancel()
 			lastErr = err
-			if attempt == 0 && isTransientErr(err) && ctx.Err() == nil {
+			if attempt == 0 && isRetrySafeMethod(req.Method) && isTransientErr(err) && ctx.Err() == nil {
 				continue
 			}
 			return nil, err
 		}
-		if attempt == 0 && isTransientStatus(resp.StatusCode) && ctx.Err() == nil {
+		if attempt == 0 && isRetrySafeMethod(req.Method) && isTransientStatus(resp.StatusCode) && ctx.Err() == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			cancel()
@@ -226,9 +242,12 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func(context.Context)
 			continue
 		}
 		// Read body eagerly under attemptCtx so canceling attemptCtx cannot truncate caller reads.
-		body := readBoundedBody(resp.Body)
+		body, bodyErr := readBoundedBody(resp.Body)
 		_ = resp.Body.Close()
 		cancel()
+		if bodyErr != nil {
+			return nil, fmt.Errorf("failed to read upstream response body: %w", bodyErr)
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		return resp, nil
 	}
@@ -245,12 +264,11 @@ func (c *Client) webdavUser() string {
 	return "admin"
 }
 
-func readBoundedBody(r io.Reader) []byte {
+func readBoundedBody(r io.Reader) ([]byte, error) {
 	if r == nil {
-		return nil
+		return nil, nil
 	}
-	b, _ := io.ReadAll(io.LimitReader(r, maxResponseBodyBytes))
-	return b
+	return io.ReadAll(io.LimitReader(r, maxResponseBodyBytes))
 }
 
 // isEndpointAbsent reports whether a response proves the custom REST endpoint
@@ -519,7 +537,10 @@ func (c *Client) PublishDocument(ctx context.Context, doc Document) (*Document, 
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read publish document response: %w", err)
+	}
 	if isEndpointAbsent(resp, bodyBytes) {
 		c.docsAPIUnavailable.Store(true)
 		return publishViaWebDAV()
@@ -572,7 +593,10 @@ func (c *Client) ListGroupFolders(ctx context.Context) ([]GroupFolder, error) {
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read group folders response: %w", err)
+	}
 	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			OCS struct {
@@ -624,7 +648,10 @@ func (c *Client) CreateGroupFolder(ctx context.Context, mountPoint string, group
 		}
 		defer resp.Body.Close()
 
-		bodyBytes := readBoundedBody(resp.Body)
+		bodyBytes, err := readBoundedBody(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read create group folder response: %w", err)
+		}
 		if isEndpointAbsent(resp, bodyBytes) {
 			c.groupFoldersAPIUnavailable.Store(true)
 			if err := c.ensureWebDAVDir(ctx, fmt.Sprintf("/remote.php/dav/files/%s/%s", c.webdavUser(), mountPoint)); err != nil {
@@ -688,7 +715,10 @@ func (c *Client) ListDocuments(ctx context.Context, department, category, query 
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read documents response: %w", err)
+	}
 	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			Documents []Document `json:"documents"`
@@ -740,7 +770,10 @@ func (c *Client) GetDocument(ctx context.Context, id string) (*Document, error) 
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read document response: %w", err)
+	}
 	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var doc Document
 		if err := json.Unmarshal(bodyBytes, &doc); err == nil && doc.DocumentID != "" {
@@ -800,7 +833,10 @@ func (c *Client) ListCalendarEvents(ctx context.Context, calendar, department st
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read calendar events response: %w", err)
+	}
 	if resp.StatusCode == http.StatusOK && !isEndpointAbsent(resp, bodyBytes) {
 		var wrapper struct {
 			Events []CalendarEvent `json:"events"`
@@ -879,7 +915,10 @@ func (c *Client) CreateCalendarEvent(ctx context.Context, event CalendarEvent) (
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read create calendar event response: %w", err)
+	}
 	if isEndpointAbsent(resp, bodyBytes) {
 		c.calendarAPIUnavailable.Store(true)
 		c.mu.Lock()
@@ -1126,7 +1165,10 @@ func (c *Client) ensureWebDAVDir(ctx context.Context, dirPath string) error {
 		c.knownWebDAVDirs.Store(dirPath, struct{}{})
 		return nil
 	}
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read WebDAV MKCOL response for %s: %w", dirPath, err)
+	}
 	return fmt.Errorf("nextcloud WebDAV MKCOL %s returned status %d: %s", dirPath, resp.StatusCode, string(bodyBytes))
 }
 
@@ -1191,7 +1233,10 @@ func (c *Client) putWebDAVFile(ctx context.Context, webdavPath, contentType stri
 		return 0, nil, fmt.Errorf("failed to upload file via WebDAV to %s: %w", webdavPath, err)
 	}
 	defer resp.Body.Close()
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to read WebDAV PUT response for %s: %w", webdavPath, err)
+	}
 	return resp.StatusCode, bodyBytes, nil
 }
 
@@ -1253,7 +1298,10 @@ func (c *Client) DownloadWebDAVFile(ctx context.Context, webdavPath string) ([]b
 	}
 	defer resp.Body.Close()
 
-	bodyBytes := readBoundedBody(resp.Body)
+	bodyBytes, err := readBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download file via WebDAV from %s: %w", webdavPath, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("nextcloud WebDAV download from %s returned status %d: %s", webdavPath, resp.StatusCode, string(bodyBytes))
 	}

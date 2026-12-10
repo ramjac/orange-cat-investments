@@ -236,17 +236,27 @@ func (r *pgxRepository) VerifyAuditChain(ctx context.Context) (*AuditChainVerifi
 	r.verifyInFlight = call
 	r.verifyMu.Unlock()
 
-	// Run detached from any single caller's cancellation so one caller timing
-	// out does not fail every coalesced waiter.
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	call.res, call.err = r.verifyAuditChainSQL(runCtx)
+	// Run the shared verification in a detached goroutine so the first caller
+	// can bail out of its own wait on context cancellation, just like any
+	// other coalesced waiter, while one caller timing out does not fail the
+	// in-flight pass for the rest.
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		call.res, call.err = r.verifyAuditChainSQL(runCtx)
 
-	r.verifyMu.Lock()
-	r.verifyInFlight = nil
-	r.verifyMu.Unlock()
-	close(call.done)
-	return call.res, call.err
+		r.verifyMu.Lock()
+		r.verifyInFlight = nil
+		r.verifyMu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		return call.res, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 type verifyCall struct {

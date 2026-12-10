@@ -226,10 +226,11 @@ type MergePullRequestOption struct {
 	Do string `json:"Do"`
 }
 
-// retryTransport retries a request once on transient failures. Idempotent
-// methods retry on 502/503/504 and transport resets; non-idempotent methods
-// (POST/PATCH) retry only on 503, which guarantees the upstream did not process
-// the request.
+// retryTransport retries a request once on transient failures. Retries are
+// limited to idempotent methods (GET/HEAD/PUT/DELETE/OPTIONS): a 502/503/504
+// response or transport reset can occur after the upstream has already
+// committed the operation, so replaying a non-idempotent request (POST/PATCH)
+// could duplicate writes such as issue comments.
 type retryTransport struct {
 	base http.RoundTripper
 }
@@ -260,9 +261,8 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	retry := false
 	if err != nil {
 		retry = isIdempotent(req.Method) && isTransientErr(err)
-	} else if resp.StatusCode == http.StatusServiceUnavailable {
-		retry = true
-	} else if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout) && isIdempotent(req.Method) {
+	} else if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable ||
+		resp.StatusCode == http.StatusGatewayTimeout) && isIdempotent(req.Method) {
 		retry = true
 	}
 	if !retry || req.Context().Err() != nil {
