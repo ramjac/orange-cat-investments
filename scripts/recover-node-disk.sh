@@ -16,9 +16,10 @@ set -euo pipefail
 #   3. apt package cache clean.
 #   4. Stale rotated/compressed logs older than 7 days.
 #   5. Orphan kubelet pod-log directories (best effort: pod UIDs are
-#      cross-checked against Running pods via the local API server, which is a
-#      system-cluster-critical static pod and survives eviction storms; the
-#      step is skipped entirely when the API cannot be reached).
+#      cross-checked against every pod still present in the API in any
+#      phase, via the local API server, which is a system-cluster-critical
+#      static pod and survives eviction storms; the step is skipped entirely
+#      when the API cannot be reached).
 #
 # It NEVER touches PVC data, PGDATA, registry blobs, or S3 objects. Pod-level
 # and cluster-level reclamation (WAL staging, registry GC, pod stub GC) remain
@@ -214,8 +215,13 @@ pod_logs() {
         return 0
     fi
 
-    local running_uids
-    if ! running_uids="$(${kubectl_cmd} get pods -A -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.uid}{"\n"}{end}' 2>/dev/null)"; then
+    # Protect every pod UID still present in the API, in any phase: a
+    # Pending pod can run long-lived init containers and an Unknown pod may
+    # still have active containers writing nested logs while the root
+    # directory mtime is already old, so a Running-only filter could delete
+    # live logs.
+    local live_uids
+    if ! live_uids="$(${kubectl_cmd} get pods -A -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' 2>/dev/null)"; then
         echo "  Kubernetes API not reachable; skipping orphan pod-log cleanup (retry after the control plane recovers)"
         return 0
     fi
@@ -231,7 +237,7 @@ pod_logs() {
         if ! [[ "${uid}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
             continue
         fi
-        if grep -qxF "${uid}" <<<"${running_uids}"; then
+        if grep -qxF "${uid}" <<<"${live_uids}"; then
             continue
         fi
         # Never race a pod that is still being created: require the directory
