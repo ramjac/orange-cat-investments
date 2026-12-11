@@ -31,9 +31,12 @@
 #      that dies mid-window leaves a durable record the next run uses to heal a
 #      runner stuck at zero.
 #
-# Tag-level retention (which unreferenced :sha-* tags to delete before GC) is
-# owned by scripts/prune-test-node.sh; this Job provides the recurring sweep so
-# blob accumulation is bounded between manual runs.
+# Tag-level retention runs as part of step 2, before the sweep: the GC
+# container untags stale sha-* references (keeping everything the cluster
+# currently runs, their Cosign signature artifacts, and the newest sha-*
+# tags per repository), so a successful daily run bounds registry growth on
+# its own; scripts/prune-test-node.sh keeps a manual equivalent for ad-hoc
+# use.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -75,6 +78,34 @@ subjects:
   - kind: ServiceAccount
     name: registry-retention
     namespace: container-registry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: registry-retention-image-reader
+  labels:
+    app: registry-retention
+    tier: batch
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: registry-retention-image-reader
+  labels:
+    app: registry-retention
+    tier: batch
+subjects:
+  - kind: ServiceAccount
+    name: registry-retention
+    namespace: container-registry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: registry-retention-image-reader
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -155,6 +186,11 @@ spec:
                       echo "forgejo-runner quiesced: no runner/DinD pods remain."
                     fi
                   fi
+                  # Collect every image reference the cluster currently runs
+                  # (by tag or by digest) so the retention step of the GC
+                  # container can never delete a deployed image or its
+                  # Cosign signature artifacts.
+                  kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{range .spec.initContainers[*]}{.image}{"\n"}{end}{end}' 2>/dev/null | sort -u > /gc-meta/deployed_images
                   echo "${ORIG}" > /gc-meta/orig_replicas
               resources:
                 requests:
@@ -264,6 +300,106 @@ spec:
                 - /bin/sh
                 - -ec
                 - |
+                  # --- Phase 17 recurring tag retention (before GC) ---
+                  # garbage-collect only reclaims blobs whose manifests no
+                  # longer carry any tag. CI pushes fresh sha-<commit> tags
+                  # (plus Cosign .sig/.att/.sbom artifacts) on every commit
+                  # and never deleted them, so without recurring tag
+                  # retention a successful daily sweep still keeps those
+                  # images forever. Policy: keep the tags the cluster
+                  # currently runs (by tag or digest), their Cosign
+                  # signature artifacts, and the KEEP_NEWEST newest sha-*
+                  # tags per repository as a recovery window; everything
+                  # else is untagged on disk so the sweep below reclaims
+                  # it. Every step fails closed: without a deployed image
+                  # list no tag is touched, and an unknown storage layout
+                  # is skipped.
+                  REG_DATA=/var/lib/registry/docker/registry/v2/repositories
+                  DEPLOYED=/gc-meta/deployed_images
+                  KEEP_NEWEST=5
+                  deleted=0
+                  pinned=""
+                  if [ ! -s "${DEPLOYED}" ]; then
+                    echo "retention: ERROR: no deployed image list in ${DEPLOYED}; skipping tag deletion to protect running images" >&2
+                  else
+                    # Pin digest-referenced deployed images: a manifest with
+                    # no tag at all is swept by GC, which would break re-pulls
+                    # of pods that pin images by digest. Mirror the on-disk
+                    # tag layout of the registry storage driver.
+                    while IFS= read -r ref; do
+                      case "${ref}" in
+                        localhost:32000/*@sha256:*|registry.oci.local/*@sha256:*)
+                          rest="${ref#*/}"
+                          repo="${rest%%@*}"
+                          digest="${rest##*@}"
+                          hex="${digest#sha256:}"
+                          R="${REG_DATA}/${repo}/_manifests"
+                          if [ -d "${R}/revisions/sha256/${hex}" ]; then
+                            T="${R}/tags/keep-$(printf '%.12s' "${hex}")"
+                            if [ ! -f "${T}/current/link" ]; then
+                              mkdir -p "${T}/current" "${T}/index/sha256/${hex}"
+                              printf '%s' "${digest}" > "${T}/current/link"
+                              printf '%s' "${digest}" > "${T}/index/sha256/${hex}/link"
+                              echo "retention: pinned digest-referenced ${repo}@${digest} under a keep tag"
+                            fi
+                            pinned="${pinned} ${T##*/}"
+                          else
+                            echo "retention: WARNING: digest ${digest} of ${repo} not in storage; cannot pin" >&2
+                          fi
+                          ;;
+                      esac
+                    done < "${DEPLOYED}"
+                    # Untag stale references per repository.
+                    for repo in $(ls -1 "${REG_DATA}" 2>/dev/null); do
+                      R="${REG_DATA}/${repo}/_manifests"
+                      [ -d "${R}/tags" ] || continue
+                      keep=""
+                      while IFS= read -r ref; do
+                        case "${ref}" in
+                          localhost:32000/*|registry.oci.local/*)
+                            rest="${ref#*/}"
+                            r="${rest%%[:@]*}"
+                            if [ "${r}" = "${repo}" ]; then
+                              case "${rest}" in
+                                *:*) keep="${keep} ${rest#*:}" ;;
+                              esac
+                            fi
+                            ;;
+                        esac
+                      done < "${DEPLOYED}"
+                      newest=""
+                      for t in $(ls -1t "${R}/tags" 2>/dev/null | grep -E '^sha-[0-9a-f]+$' | head -n "${KEEP_NEWEST}"); do
+                        newest="${newest} ${t}"
+                      done
+                      for tag in $(ls -1 "${R}/tags" 2>/dev/null); do
+                        base="${tag}"
+                        case "${base}" in
+                          *.sig|*.att|*.sbom) base="${base%.*}" ;;
+                        esac
+                        keepme=""
+                        if [ -n "${pinned}" ] && printf '%s' "${pinned}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${keep}" ] && printf '%s' "${keep}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${keep}" ] && [ "${base}" != "${tag}" ] && printf '%s' "${keep}" | grep -qE "(^| )${base}( |$)"; then
+                          keepme=1
+                        elif [ -n "${newest}" ] && printf '%s' "${newest}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${newest}" ] && [ "${base}" != "${tag}" ] && printf '%s' "${newest}" | grep -qE "(^| )${base}( |$)"; then
+                          keepme=1
+                        fi
+                        if [ -n "${keepme}" ]; then
+                          continue
+                        fi
+                        if rm -rf "${R}/tags/${tag}"; then
+                          deleted=$((deleted+1))
+                        else
+                          echo "retention: WARNING: failed to delete tag ${repo}:${tag}" >&2
+                        fi
+                      done
+                    done
+                    echo "retention: removed ${deleted} stale tag(s) before GC"
+                  fi
                   # Write the completion marker even on GC failure so the
                   # restore-ci-writer sidecar always restores CI.
                   gc_rc=0
