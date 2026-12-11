@@ -9,8 +9,11 @@
 #
 # This CronJob runs a bounded in-cluster garbage collection daily:
 #   1. init container "quiesce-ci-writer" scales oci-internal/forgejo-runner to
-#      0 for the GC window (mark-and-sweep must not delete blobs uploaded by a
-#      concurrent push; the prune-test-node.sh script uses the same guard).
+#      0 for the GC window and waits until every runner/DinD pod has actually
+#      disappeared, failing closed (restore replicas, abort GC) when
+#      quiescence cannot be confirmed (mark-and-sweep must not delete blobs
+#      uploaded by a concurrent push; the prune-test-node.sh script uses the
+#      same guard).
 #   2. container "registry-gc" runs /bin/registry garbage-collect against the
 #      shared registry-claim PVC (untagged blobs of deleted manifests are swept;
 #      every manifest still referenced by a tag is preserved).
@@ -41,7 +44,10 @@ metadata:
 rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "deployments/scale"]
-    verbs: ["get", "list", "patch", "update"]
+    verbs: ["get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -98,8 +104,28 @@ spec:
                     if [ "${ORIG}" != "0" ]; then
                       echo "Quiescing forgejo-runner (${ORIG} -> 0) for the registry GC window..."
                       kubectl scale deployment/forgejo-runner -n oci-internal --replicas=0
-                      kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
-                      sleep 5
+                      # Scaling to zero only requests termination: wait until
+                      # every runner/DinD pod has actually disappeared before
+                      # mark-and-sweep may start, and fail closed (restore the
+                      # previous replica count and abort GC) when quiescence
+                      # cannot be confirmed.
+                      quiesced=""
+                      for _ in $(seq 1 60); do
+                        if pods_out="$(kubectl get pods -n oci-internal -l app=forgejo-runner --no-headers 2>/dev/null)"; then
+                          live="$(printf '%s\n' "${pods_out}" | awk 'NF && $3 != "Succeeded" && $3 != "Failed"' | wc -l)"
+                          if [ "${live}" = "0" ]; then
+                            quiesced=1
+                            break
+                          fi
+                        fi
+                        sleep 5
+                      done
+                      if [ -z "${quiesced}" ]; then
+                        echo "ERROR: forgejo-runner pods still present after 300s; restoring replicas and aborting GC" >&2
+                        kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}" || true
+                        exit 1
+                      fi
+                      echo "forgejo-runner quiesced: no runner/DinD pods remain."
                     fi
                   fi
                   echo "${ORIG}" > /gc-meta/orig_replicas
