@@ -392,11 +392,34 @@ spec:
                   echo "stanza-repair: stanza-create failed after S3 quarantine" >&2
                   return 1
                 fi
+                # A full backup's pg_backup_stop waits for every WAL segment
+                # generated during the backup to reach the repository, but the
+                # sidecar's archive-push loop has not started yet when repair
+                # runs from the startup stanza-create path and PostgreSQL's
+                # archive_command only stages segments locally, so the backup
+                # would wait for remote WAL that never arrives. Run an
+                # independent uploader for the whole recovery so staged
+                # segments keep flowing into the new archive chain while the
+                # backup waits for them.
+                (
+                  while true; do
+                    for wal in /var/lib/postgresql/wal_archive/0*; do
+                      [ -f "$wal" ] || continue
+                      pgbackrest --stanza=oci archive-push "$wal" >/dev/null 2>&1 && rm -f "$wal"
+                    done
+                    sleep 2
+                  done
+                ) &
+                repair_uploader_pid=$!
                 echo "stanza-repair: creating a fresh full backup (PITR base)..." >&2
                 if ! pgbackrest --stanza=oci backup --type=full --log-level-console=warn; then
                   echo "stanza-repair: fresh full backup failed; PITR has no base backup until it succeeds" >&2
+                  kill "${repair_uploader_pid}" 2>/dev/null || true
+                  wait "${repair_uploader_pid}" 2>/dev/null || true
                   return 1
                 fi
+                kill "${repair_uploader_pid}" 2>/dev/null || true
+                wait "${repair_uploader_pid}" 2>/dev/null || true
                 # The wiped repository no longer references the staged
                 # segments; drop the stale local staging copies so the queue
                 # drains instead of re-pushing segments that no longer belong
