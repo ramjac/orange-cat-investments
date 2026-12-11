@@ -211,8 +211,9 @@ spec:
               # backlog in the 2026-12-07 DiskPressure incident). repair_stanza
               # rebuilds the stale S3 repository prefix, re-creates the stanza
               # with the CURRENT cipher passphrase, takes a fresh FULL backup,
-              # and clears the stale local WAL staging so archiving resumes
-              # without operator intervention. A 6h cooldown prevents repair
+              # and leaves locally staged WAL to the archive-push loop, which
+              # removes segments only after a successful upload so archiving
+              # resumes without operator intervention. A 6h cooldown prevents
               # loops. An unreadable repository is not proof that its backups
               # are disposable, so the repair is gated behind explicit
               # authorization (PGBACKREST_STANZA_REPAIR=yes on the container)
@@ -420,11 +421,11 @@ spec:
                 fi
                 kill "${repair_uploader_pid}" 2>/dev/null || true
                 wait "${repair_uploader_pid}" 2>/dev/null || true
-                # The wiped repository no longer references the staged
-                # segments; drop the stale local staging copies so the queue
-                # drains instead of re-pushing segments that no longer belong
-                # to the new archive chain.
-                find /var/lib/postgresql/wal_archive -maxdepth 1 -type f -name '0*' -delete 2>/dev/null || true
+                # Staged WAL is deliberately left in place: segments staged
+                # after the fresh backup's stop point are already acknowledged
+                # by PostgreSQL and are required for point-in-time recovery,
+                # so only the archive-push loop (or the repair uploader) may
+                # remove a segment, and only after a successful upload.
                 date +%s > "${repair_marker}"
                 echo "stanza-repair: complete; WAL archiving resumes on the next cycle." >&2
                 return 0
