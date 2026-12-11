@@ -540,14 +540,20 @@ spec:
                     [ -f "$wal" ] && queued=$((queued+1))
                   done
                   # Phase 17 (7.68) bounded routine drain: when the queue is
-                  # deep, delete staged segments already confirmed archived in
-                  # the S3 repository (strictly older than the archive stop
-                  # segment). Same safety rule as prune-test-node.sh routine
-                  # mode, so a stalled push can never grow the local WAL
-                  # staging without bound.
+                  # deep, delete staged segments only after per-segment
+                  # verification that the segment is present in the S3
+                  # repository (pgbackrest archive-get <segment>, the same
+                  # supported call verify-pitr-restore.sh uses). Files that
+                  # cannot be verified are retained, so a stalled push can
+                  # never grow the local WAL staging without bound and a
+                  # segment is never deleted before it is archived.
+                  # Verification is throttled to one pass per 60s so a deep
+                  # queue does not hammer S3 with repeated downloads.
                   if [ "${queued}" -gt 100 ]; then
-                    arch_stop="$(pgbackrest --stanza=oci archive-get 2>/dev/null | awk '/^stop/ {print $2}')"
-                    if [ "${#arch_stop}" -eq 24 ]; then
+                    drain_last="$(cat /tmp/pgbackrest/wal-drain-ts 2>/dev/null || echo 0)"
+                    case "${drain_last}" in ''|*[!0-9]*) drain_last=0 ;; esac
+                    if [ $(( $(date +%s) - drain_last )) -ge 60 ]; then
+                      date +%s > /tmp/pgbackrest/wal-drain-ts
                       for staged in /var/lib/postgresql/wal_archive/0*; do
                         [ -f "$staged" ] || continue
                         seg="$(basename "$staged")"
@@ -555,7 +561,9 @@ spec:
                           *.gz) seg="${seg%.gz}" ;;
                           *.partial) seg="${seg%.partial}" ;;
                         esac
-                        if [ "${#seg}" -eq 24 ] && [ "$seg" \< "${arch_stop}" ]; then
+                        [ "${#seg}" -eq 24 ] || continue
+                        rm -f /tmp/pgbackrest/wal-verify-seg
+                        if pgbackrest --stanza=oci archive-get "${seg}" /tmp/pgbackrest/wal-verify-seg >/dev/null 2>&1; then
                           rm -f -- "$staged"
                         fi
                       done

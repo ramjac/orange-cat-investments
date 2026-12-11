@@ -154,25 +154,25 @@ prune_dev_wal_staging() {
         else
             # Routine maintenance: the local archive-push queue can be the ONLY
             # remaining copy of a segment during an S3 outage or slow archive
-            # drain, so delete only segments already confirmed archived in the
-            # S3 repository (pgbackrest archive-get stop segment).
-            arch_stop="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c 'export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest && pgbackrest --stanza=oci archive-get 2>/dev/null' | awk '/^stop/ {print $2}' || true)"
-            if [[ "${arch_stop}" =~ ^[0-9A-F]{24}$ ]]; then
-                echo "  S3 archive stop segment: ${arch_stop}; deleting only staged WAL segments strictly older than it..."
-                kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
-                    "find /var/lib/postgresql/wal_archive -maxdepth 1 -type f -name '0*' | while IFS= read -r f; do
-                         seg=\"\$(basename \"\$f\")\";
-                         case \"\$seg\" in *.gz) seg=\"\${seg%.gz}\";; *.partial) seg=\"\${seg%.partial}\";; esac;
-                         [ \${#seg} -eq 24 ] || continue;
-                         if awk -v a=\"\$seg\" -v b=\"${arch_stop}\" 'BEGIN { exit !(a < b) }'; then
-                             rm -f -- \"\$f\";
-                         fi
-                     done"
-                new_size="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- du -sh /var/lib/postgresql/wal_archive 2>/dev/null | awk '{print $1}' || echo 'unknown')"
-                echo "  oci-dev/postgres-dev-0 /var/lib/postgresql/wal_archive now: ${new_size}"
-            else
-                echo "  WARNING: could not verify S3 archive status (pgbackrest archive-get unavailable or returned no stop segment); keeping the WAL queue to protect PITR. Use --reset-dev-wal-stanza to force deletion."
-            fi
+            # drain, so delete only segments verified per-segment to be present
+            # in the S3 repository (pgbackrest archive-get <segment>, the same
+            # supported call the sidecar drain and verify-pitr-restore.sh use).
+            # Files that cannot be verified are retained.
+            echo "  Verifying each staged WAL segment against the S3 repository; only verified copies are deleted..."
+            kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- sh -c \
+                "export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest;
+                 find /var/lib/postgresql/wal_archive -maxdepth 1 -type f -name '0*' | while IFS= read -r f; do
+                     seg=\"\$(basename \"\$f\")\";
+                     case \"\$seg\" in *.gz) seg=\"\${seg%.gz}\";; *.partial) seg=\"\${seg%.partial}\";; esac;
+                     [ \${#seg} -eq 24 ] || continue;
+                     rm -f /tmp/pgbackrest/wal-verify-seg;
+                     if pgbackrest --stanza=oci archive-get \"\$seg\" /tmp/pgbackrest/wal-verify-seg >/dev/null 2>&1; then
+                         rm -f -- \"\$f\";
+                     fi
+                 done;
+                 rm -f /tmp/pgbackrest/wal-verify-seg"
+            new_size="$(kubectl exec -n oci-dev postgres-dev-0 -c pgbackrest -- du -sh /var/lib/postgresql/wal_archive 2>/dev/null | awk '{print $1}' || echo 'unknown')"
+            echo "  oci-dev/postgres-dev-0 /var/lib/postgresql/wal_archive now: ${new_size}"
         fi
     else
         echo "  oci-dev WAL staging directory is already clean (${wal_count} files)."
