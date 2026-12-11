@@ -136,6 +136,9 @@ spec:
                 limits:
                   cpu: 200m
                   memory: 256Mi
+              volumeMounts:
+                - name: gc-meta
+                  mountPath: /gc-meta
             # Init sidecar: guaranteed to run before the GC container and to
             # keep running after it exits, so the CI writer is always restored.
             - name: restore-ci-writer
@@ -166,6 +169,9 @@ spec:
                 limits:
                   cpu: 200m
                   memory: 256Mi
+              volumeMounts:
+                - name: gc-meta
+                  mountPath: /gc-meta
           containers:
             - name: registry-gc
               image: registry:2.8.3
