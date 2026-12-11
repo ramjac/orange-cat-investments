@@ -1,0 +1,447 @@
+# Automated :32000 Container Registry GC & Retention (Phase 17 / 7.68)
+#
+# The MicroK8s container-registry addon (container-registry/registry) stores its
+# blobs on the 20Gi registry-claim PVC, which sits on the node root filesystem.
+# CI pushes 16+ :sha-<commit> images plus Cosign .sig/.att/.sbom artifacts per
+# commit, and nothing pruned between manual prune-test-node.sh runs, so the
+# registry was one of the unbounded growth sources behind the recurring
+# thinker DiskPressure incidents (runbook test-node-disk-maintenance.md section 4).
+#
+# This CronJob runs a bounded in-cluster garbage collection daily:
+#   1. init container "quiesce-ci-writer" scales oci-internal/forgejo-runner to
+#      0 for the GC window and waits until every runner/DinD pod has actually
+#      disappeared, failing closed (restore replicas, abort GC) when
+#      quiescence cannot be confirmed (mark-and-sweep must not delete blobs
+#      uploaded by a concurrent push; the prune-test-node.sh script uses the
+#      same guard).
+#   2. container "registry-gc" runs /bin/registry garbage-collect against the
+#      shared registry-claim PVC (untagged blobs of deleted manifests are swept;
+#      every manifest still referenced by a tag is preserved). The container
+#      then stays alive until the sidecar acknowledges the restore, so kubelet
+#      cannot SIGTERM the sidecar mid-restore when the main container exits.
+#   3. init sidecar "restore-ci-writer" (restartPolicy: Always) waits for the GC
+#      completion marker and restores the forgejo-runner replica count even if
+#      the GC container fails, so CI is never left disabled. If the marker never
+#      arrives within its 1500s wait it stops the GC process (shared PID
+#      namespace) and confirms it exited before restoring, so a slow sweep can
+#      never overlap fresh CI pushes; the timeout fails the Job instead of
+#      counting as success. After restoring it writes an acknowledgement
+#      marker the GC container waits for. The quiesce step also records the
+#      restore target as a deployment annotation before scaling down, so a run
+#      that dies mid-window leaves a durable record the next run uses to heal a
+#      runner stuck at zero.
+#
+# Tag-level retention runs as part of step 2, before the sweep: the GC
+# container untags stale sha-* references (keeping everything the cluster
+# currently runs, their Cosign signature artifacts, and the newest sha-*
+# tags per repository), so a successful daily run bounds registry growth on
+# its own; scripts/prune-test-node.sh keeps a manual equivalent for ad-hoc
+# use.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: registry-retention
+  namespace: container-registry
+  labels:
+    app: registry-retention
+    tier: batch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: registry-retention-quiesce
+  namespace: oci-internal
+  labels:
+    app: registry-retention
+    tier: batch
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: registry-retention-quiesce
+  namespace: oci-internal
+  labels:
+    app: registry-retention
+    tier: batch
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: registry-retention-quiesce
+subjects:
+  - kind: ServiceAccount
+    name: registry-retention
+    namespace: container-registry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: registry-retention-image-reader
+  labels:
+    app: registry-retention
+    tier: batch
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: registry-retention-image-reader
+  labels:
+    app: registry-retention
+    tier: batch
+subjects:
+  - kind: ServiceAccount
+    name: registry-retention
+    namespace: container-registry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: registry-retention-image-reader
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: registry-retention
+  namespace: container-registry
+  labels:
+    app: registry-retention
+    tier: batch
+spec:
+  schedule: "15 5 * * *" # Daily at 05:15 UTC (staggered from dev-db-retention 03:30 and the workstation prune cron 04:30)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: registry-retention
+            tier: batch
+        spec:
+          serviceAccountName: registry-retention
+          restartPolicy: Never
+          # Shared PID namespace lets restore-ci-writer observe and stop the
+          # GC process if the completion marker never arrives.
+          shareProcessNamespace: true
+          initContainers:
+            - name: quiesce-ci-writer
+              image: bitnami/kubectl:1.31
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  ORIG=0
+                  if kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
+                    ORIG="$(kubectl get deployment forgejo-runner -n oci-internal -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)"
+                    PEND="$(kubectl get deployment forgejo-runner -n oci-internal -o "jsonpath={.metadata.annotations['registry-retention/orig-replicas']}" 2>/dev/null || true)"
+                    case "${PEND}" in
+                      ''|*[!0-9]*) PEND="" ;;
+                    esac
+                    if [ "${ORIG}" = "0" ] && [ -n "${PEND}" ]; then
+                      # A previous run died before restoring: heal the stuck runner.
+                      echo "forgejo-runner is at 0 with a pending restore record (${PEND}); healing."
+                      ORIG="${PEND}"
+                    fi
+                    if [ "${ORIG}" != "0" ]; then
+                      # Record the restore target durably BEFORE scaling down so
+                      # any later run can heal a runner stuck at zero if this
+                      # pod dies mid-window.
+                      kubectl annotate deployment forgejo-runner -n oci-internal "registry-retention/orig-replicas=${ORIG}" --overwrite >/dev/null
+                      echo "Quiescing forgejo-runner (${ORIG} -> 0) for the registry GC window..."
+                      kubectl scale deployment/forgejo-runner -n oci-internal --replicas=0
+                      # Scaling to zero only requests termination: wait until
+                      # every runner/DinD pod has actually disappeared before
+                      # mark-and-sweep may start, and fail closed (restore the
+                      # previous replica count and abort GC) when quiescence
+                      # cannot be confirmed.
+                      quiesced=""
+                      for _ in $(seq 1 60); do
+                        if pods_out="$(kubectl get pods -n oci-internal -l app=forgejo-runner --no-headers 2>/dev/null)"; then
+                          live="$(printf '%s\n' "${pods_out}" | awk 'NF && $3 != "Succeeded" && $3 != "Failed"' | wc -l)"
+                          if [ "${live}" = "0" ]; then
+                            quiesced=1
+                            break
+                          fi
+                        fi
+                        sleep 5
+                      done
+                      if [ -z "${quiesced}" ]; then
+                        echo "ERROR: forgejo-runner pods still present after 300s; restoring replicas and aborting GC" >&2
+                        kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}" || true
+                        kubectl annotate deployment forgejo-runner -n oci-internal registry-retention/orig-replicas- >/dev/null 2>&1 || true
+                        exit 1
+                      fi
+                      echo "forgejo-runner quiesced: no runner/DinD pods remain."
+                    fi
+                  fi
+                  # Collect every image reference the cluster currently runs
+                  # (by tag or by digest) so the retention step of the GC
+                  # container can never delete a deployed image or its
+                  # Cosign signature artifacts.
+                  kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{range .spec.initContainers[*]}{.image}{"\n"}{end}{end}' 2>/dev/null | sort -u > /gc-meta/deployed_images
+                  echo "${ORIG}" > /gc-meta/orig_replicas
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              volumeMounts:
+                - name: gc-meta
+                  mountPath: /gc-meta
+            # Init sidecar: guaranteed to run before the GC container and to
+            # keep running after it exits, so the CI writer is always restored.
+            - name: restore-ci-writer
+              image: bitnami/kubectl:1.31
+              restartPolicy: Always
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  # The Job allows GC to run for up to activeDeadlineSeconds
+                  # (1800s), but this wait gives up at 1500s. Restoring the CI
+                  # writer on top of a live mark-and-sweep could delete
+                  # freshly pushed blobs, so on timeout stop GC and confirm it
+                  # exited before restoring; the timeout is never treated as
+                  # successful completion (the killed GC container's exit code
+                  # fails the Job). An interrupted sweep is safe: it merely
+                  # leaves blobs uncollected for the next run.
+                  find_gc_pids() {
+                    for p in /proc/[0-9]*; do
+                      pid="${p#/proc/}"
+                      if [ "${pid}" != "$$" ] && tr '\0' ' ' < "${p}/cmdline" 2>/dev/null | grep -q "garbage-collect"; then
+                        echo "${pid}"
+                      fi
+                    done
+                    return 0
+                  }
+                  echo "Waiting for registry GC completion marker (max 1500s)..."
+                  gc_done=""
+                  for _ in $(seq 1 150); do
+                    if [ -f /gc-meta/done ]; then
+                      gc_done=1
+                      break
+                    fi
+                    sleep 10
+                  done
+                  if [ -z "${gc_done}" ]; then
+                    echo "ERROR: GC did not complete within 1500s; stopping it before restoring the CI writer" >&2
+                    for signal in TERM KILL; do
+                      gc_pids="$(find_gc_pids | tr '\n' ' ')"
+                      if [ -z "${gc_pids}" ]; then
+                        echo "GC processes confirmed exited." >&2
+                        break
+                      fi
+                      echo "Sending SIG${signal} to GC pid(s): ${gc_pids}" >&2
+                      for pid in ${gc_pids}; do
+                        kill -"${signal}" "${pid}" 2>/dev/null || true
+                      done
+                      gc_gone=""
+                      for _ in $(seq 1 15); do
+                        if [ -z "$(find_gc_pids)" ]; then
+                          gc_gone=1
+                          break
+                        fi
+                        sleep 2
+                      done
+                      if [ -n "${gc_gone}" ]; then
+                        echo "GC confirmed exited after SIG${signal}." >&2
+                        break
+                      fi
+                      echo "WARNING: GC still running 30s after SIG${signal}; escalating" >&2
+                    done
+                    if [ -z "$(find_gc_pids)" ]; then
+                      echo "GC stopped; this run is a failure and the Job will retry it." >&2
+                    else
+                      echo "ERROR: could not stop GC; the Job deadline will kill it, CI is still restored" >&2
+                    fi
+                  fi
+                  ORIG="$(cat /gc-meta/orig_replicas 2>/dev/null || echo 0)"
+                  if [ "${ORIG}" != "0" ] && kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
+                    echo "Closing GC window: restoring forgejo-runner replicas -> ${ORIG}..."
+                    kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}"
+                    kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
+                    # Clear the durable restore record now that the runner is back.
+                    kubectl annotate deployment forgejo-runner -n oci-internal registry-retention/orig-replicas- >/dev/null 2>&1 || true
+                  fi
+                  echo "forgejo-runner restored."
+                  # Acknowledge the restore so the GC container can exit: once
+                  # the main container terminates, kubelet may SIGTERM this
+                  # sidecar while it is still sleeping between polls, which
+                  # would otherwise leave the runner at zero replicas.
+                  touch /gc-meta/restored
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              volumeMounts:
+                - name: gc-meta
+                  mountPath: /gc-meta
+          containers:
+            - name: registry-gc
+              image: registry:2.8.3
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  # --- Phase 17 recurring tag retention (before GC) ---
+                  # garbage-collect only reclaims blobs whose manifests no
+                  # longer carry any tag. CI pushes fresh sha-<commit> tags
+                  # (plus Cosign .sig/.att/.sbom artifacts) on every commit
+                  # and never deleted them, so without recurring tag
+                  # retention a successful daily sweep still keeps those
+                  # images forever. Policy: keep the tags the cluster
+                  # currently runs (by tag or digest), their Cosign
+                  # signature artifacts, and the KEEP_NEWEST newest sha-*
+                  # tags per repository as a recovery window; everything
+                  # else is untagged on disk so the sweep below reclaims
+                  # it. Every step fails closed: without a deployed image
+                  # list no tag is touched, and an unknown storage layout
+                  # is skipped.
+                  REG_DATA=/var/lib/registry/docker/registry/v2/repositories
+                  DEPLOYED=/gc-meta/deployed_images
+                  KEEP_NEWEST=5
+                  deleted=0
+                  pinned=""
+                  if [ ! -s "${DEPLOYED}" ]; then
+                    echo "retention: ERROR: no deployed image list in ${DEPLOYED}; skipping tag deletion to protect running images" >&2
+                  else
+                    # Pin digest-referenced deployed images: a manifest with
+                    # no tag at all is swept by GC, which would break re-pulls
+                    # of pods that pin images by digest. Mirror the on-disk
+                    # tag layout of the registry storage driver.
+                    while IFS= read -r ref; do
+                      case "${ref}" in
+                        localhost:32000/*@sha256:*|registry.oci.local/*@sha256:*)
+                          rest="${ref#*/}"
+                          repo="${rest%%@*}"
+                          digest="${rest##*@}"
+                          hex="${digest#sha256:}"
+                          R="${REG_DATA}/${repo}/_manifests"
+                          if [ -d "${R}/revisions/sha256/${hex}" ]; then
+                            T="${R}/tags/keep-$(printf '%.12s' "${hex}")"
+                            if [ ! -f "${T}/current/link" ]; then
+                              mkdir -p "${T}/current" "${T}/index/sha256/${hex}"
+                              printf '%s' "${digest}" > "${T}/current/link"
+                              printf '%s' "${digest}" > "${T}/index/sha256/${hex}/link"
+                              echo "retention: pinned digest-referenced ${repo}@${digest} under a keep tag"
+                            fi
+                            pinned="${pinned} ${T##*/}"
+                          else
+                            echo "retention: WARNING: digest ${digest} of ${repo} not in storage; cannot pin" >&2
+                          fi
+                          ;;
+                      esac
+                    done < "${DEPLOYED}"
+                    # Untag stale references per repository.
+                    for repo in $(ls -1 "${REG_DATA}" 2>/dev/null); do
+                      R="${REG_DATA}/${repo}/_manifests"
+                      [ -d "${R}/tags" ] || continue
+                      keep=""
+                      while IFS= read -r ref; do
+                        case "${ref}" in
+                          localhost:32000/*|registry.oci.local/*)
+                            rest="${ref#*/}"
+                            r="${rest%%[:@]*}"
+                            if [ "${r}" = "${repo}" ]; then
+                              case "${rest}" in
+                                *:*) keep="${keep} ${rest#*:}" ;;
+                              esac
+                            fi
+                            ;;
+                        esac
+                      done < "${DEPLOYED}"
+                      newest=""
+                      for t in $(ls -1t "${R}/tags" 2>/dev/null | grep -E '^sha-[0-9a-f]+$' | head -n "${KEEP_NEWEST}"); do
+                        newest="${newest} ${t}"
+                      done
+                      for tag in $(ls -1 "${R}/tags" 2>/dev/null); do
+                        base="${tag}"
+                        case "${base}" in
+                          *.sig|*.att|*.sbom) base="${base%.*}" ;;
+                        esac
+                        keepme=""
+                        if [ -n "${pinned}" ] && printf '%s' "${pinned}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${keep}" ] && printf '%s' "${keep}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${keep}" ] && [ "${base}" != "${tag}" ] && printf '%s' "${keep}" | grep -qE "(^| )${base}( |$)"; then
+                          keepme=1
+                        elif [ -n "${newest}" ] && printf '%s' "${newest}" | grep -qE "(^| )${tag}( |$)"; then
+                          keepme=1
+                        elif [ -n "${newest}" ] && [ "${base}" != "${tag}" ] && printf '%s' "${newest}" | grep -qE "(^| )${base}( |$)"; then
+                          keepme=1
+                        fi
+                        if [ -n "${keepme}" ]; then
+                          continue
+                        fi
+                        if rm -rf "${R}/tags/${tag}"; then
+                          deleted=$((deleted+1))
+                        else
+                          echo "retention: WARNING: failed to delete tag ${repo}:${tag}" >&2
+                        fi
+                      done
+                    done
+                    echo "retention: removed ${deleted} stale tag(s) before GC"
+                  fi
+                  # Write the completion marker even on GC failure so the
+                  # restore-ci-writer sidecar always restores CI.
+                  gc_rc=0
+                  /bin/registry garbage-collect /etc/docker/registry/config.yml || gc_rc=$?
+                  touch /gc-meta/done
+                  # Stay alive until the sidecar acknowledges the restore:
+                  # once this container exits, kubelet may SIGTERM the
+                  # sidecar while it is still sleeping between polls, which
+                  # would otherwise leave the runner at zero replicas. A
+                  # pod killed by activeDeadlineSeconds leaves the durable
+                  # annotation record for the next run to heal.
+                  echo "Garbage-collect finished (rc=${gc_rc}); waiting for restore acknowledgement (max 300s)..."
+                  ack=""
+                  for _ in $(seq 1 60); do
+                    if [ -f /gc-meta/restored ]; then
+                      ack=1
+                      break
+                    fi
+                    sleep 5
+                  done
+                  if [ -z "${ack}" ]; then
+                    echo "ERROR: restore was not acknowledged within 300s; the next run will heal a stuck runner from the deployment annotation" >&2
+                    gc_rc=1
+                  fi
+                  exit "${gc_rc}"
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                  ephemeral-storage: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+                  ephemeral-storage: 512Mi
+              volumeMounts:
+                - name: registry-data
+                  mountPath: /var/lib/registry
+                - name: gc-meta
+                  mountPath: /gc-meta
+          volumes:
+            - name: registry-data
+              persistentVolumeClaim:
+                claimName: registry-claim
+            - name: gc-meta
+              emptyDir: {}

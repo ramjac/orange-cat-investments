@@ -179,9 +179,14 @@ spec:
             requests:
               cpu: 100m
               memory: 128Mi
+              # The /data emptyDir (act_runner workspace/cache) is charged to
+              # pod ephemeral storage (Phase 17 / 7.68); bound it so a runaway
+              # CI cache cannot saturate the node root filesystem.
+              ephemeral-storage: 256Mi
             limits:
               cpu: "1"
               memory: 1Gi
+              ephemeral-storage: 4Gi
           volumeMounts:
             - name: runner-config
               mountPath: /config
@@ -216,9 +221,14 @@ spec:
             requests:
               cpu: 100m
               memory: 256Mi
+              # dockerd image/layer state lives on the 20Gi docker-storage PVC
+              # (not ephemeral-accounted); the bound below covers container
+              # logs, /var/run socket state, and dockerd temp files (7.68).
+              ephemeral-storage: 256Mi
             limits:
               cpu: "2"
               memory: 2Gi
+              ephemeral-storage: 2Gi
           volumeMounts:
             - name: docker-storage
               mountPath: /var/lib/docker

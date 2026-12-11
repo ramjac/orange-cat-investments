@@ -197,6 +197,17 @@ if ! kubectl get svc -n container-registry registry >/dev/null 2>&1; then
     kubectl apply -f "${REPO_ROOT}/k8s/registry/harbor.yaml" || true
 else
     echo "MicroK8s container-registry already active on :32000; skipping duplicate Harbor deployment."
+    # Phase 17 (7.68): recurring in-cluster registry GC + bounded resources on the
+    # addon registry so :32000 blob growth is bounded between manual prunes.
+    # Note: pod ephemeral-storage accounting includes the 20Gi registry-claim PVC,
+    # so the limit must stay above it or the registry would evict itself.
+    # Strategic merge (not JSON merge) so the containers list is patched by
+    # name and the addon registry's image, ports, env, and volumeMounts
+    # survive this resources-only update.
+    echo "Deploying :32000 registry retention CronJob (Phase 17 / 7.68)..."
+    kubectl apply -f "${REPO_ROOT}/k8s/registry/registry-retention-cronjob.yaml"
+    kubectl -n container-registry patch deployment registry --type strategic \
+        -p '{"spec":{"template":{"spec":{"containers":[{"name":"registry","resources":{"requests":{"cpu":"50m","memory":"128Mi","ephemeral-storage":"2Gi"},"limits":{"cpu":"500m","memory":"512Mi","ephemeral-storage":"25Gi"}}}]}}}}' >/dev/null
 fi
 
 echo ""

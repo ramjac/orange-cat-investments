@@ -1518,6 +1518,104 @@ then
   failed=1
 fi
 
+# 41. Verify Phase 17 (7.68) test-node storage durability contracts
+echo "Verifying Phase 17 (7.68) nodefs alerting, registry retention, and host disk recovery..."
+if ! python3 - <<'PY'
+import os, sys, yaml
+
+errors = []
+def read(p):
+    return open(p, "r", encoding="utf-8").read()
+
+# 1. Node filesystem saturation alerting (runbook fix 2).
+prom = read("k8s/monitoring/prometheus.yaml")
+docs = list(yaml.safe_load_all(prom))
+groups = []
+for d in docs:
+    if isinstance(d, dict) and d.get("kind") == "ConfigMap":
+        rules = (d.get("data") or {}).get("alert_rules.yml")
+        if rules:
+            parsed = yaml.safe_load(rules)
+            if isinstance(parsed, dict):
+                parsed = parsed.get("groups", [])
+            groups = [g.get("name") for g in parsed if isinstance(g, dict)]
+if "node_filesystem_saturation_alerts" not in groups:
+    errors.append("prometheus.yaml alert_rules.yml missing node_filesystem_saturation_alerts group (7.68)")
+for alert in ("NodeFilesystemAlmostFree", "NodeFilesystemCritical"):
+    if alert not in prom:
+        errors.append(f"prometheus.yaml missing {alert} nodefs saturation alert (7.68)")
+
+# 2. Recurring :32000 registry GC/retention CronJob (runbook fix 3).
+cronjob_path = "k8s/registry/registry-retention-cronjob.yaml"
+if not os.path.isfile(cronjob_path):
+    errors.append(f"{cronjob_path} missing (7.68 registry retention)")
+else:
+    cj_docs = [d for d in yaml.safe_load_all(read(cronjob_path)) if isinstance(d, dict)]
+    cj = next((d for d in cj_docs if d.get("kind") == "CronJob"), None)
+    if cj is None:
+        errors.append(f"{cronjob_path} has no CronJob document")
+    else:
+        meta = cj.get("metadata", {})
+        if meta.get("namespace") != "container-registry":
+            errors.append("registry retention CronJob must live in container-registry namespace")
+        pod_spec = cj.get("spec", {}).get("jobTemplate", {}).get("spec", {}).get("template", {}).get("spec", {})
+        gc = next((c for c in (pod_spec.get("containers") or []) if c.get("name") == "registry-gc"), None)
+        if gc is None or "garbage-collect" not in " ".join(gc.get("command", [])):
+            errors.append("registry retention CronJob missing registry-gc container running /bin/registry garbage-collect")
+        if "registry-claim" not in yaml.safe_dump(pod_spec.get("volumes", [])):
+            errors.append("registry retention CronJob must mount the registry-claim PVC")
+        init_names = {c.get("name") for c in (pod_spec.get("initContainers") or [])}
+        if not {"quiesce-ci-writer", "restore-ci-writer"} <= init_names:
+            errors.append("registry retention CronJob must quiesce and restore the CI writer around GC")
+if "registry-retention-cronjob.yaml" not in read("scripts/deploy-k8s.sh"):
+    errors.append("scripts/deploy-k8s.sh must apply the registry retention CronJob")
+
+# 3. PgBackRest cipher stability + sidecar self-heal (runbook fix 4).
+bao = read("scripts/init-openbao.sh")
+if "read_bao_kv_field" not in bao or "secret/oci-dev/config" not in bao:
+    errors.append("init-openbao.sh must read PGBACKREST_REPO1_CIPHER_PASS from OpenBao KV first (7.68 cipher stability)")
+for pg in ("k8s/oci-core/postgres-core.yaml", "k8s/oci-dev/postgres-dev.yaml", "k8s/oci-internal/postgres-internal.yaml"):
+    body = read(pg)
+    if "repair_stanza" not in body:
+        errors.append(f"{pg} pgbackrest sidecar missing automatic stanza-repair (7.68)")
+    if "PGBACKREST_STANZA_REPAIR" not in body:
+        errors.append(f"{pg} stanza-repair must be gated behind explicit PGBACKREST_STANZA_REPAIR authorization (7.68)")
+    if "-quarantine-" not in body:
+        errors.append(f"{pg} stanza-repair must quarantine repository objects before deleting them (7.68)")
+    if "ephemeral-storage" not in body:
+        errors.append(f"{pg} missing ephemeral-storage requests/limits (7.68)")
+
+# 4. Ephemeral-storage bounds on the forgejo-runner growth source (runbook fix 5).
+runner = read("k8s/oci-internal/forgejo-runner.yaml")
+if runner.count("ephemeral-storage") < 4:
+    errors.append("forgejo-runner.yaml must bound ephemeral-storage on runner and daemon containers (7.68)")
+
+# 5. Host-level recovery path (runbook fix 6 + README scope item 4).
+rec = "scripts/recover-node-disk.sh"
+if not os.path.isfile(rec):
+    errors.append(f"{rec} missing (7.68 host-level disk recovery)")
+elif not os.access(rec, os.X_OK):
+    errors.append(f"{rec} must be executable")
+rb = read("docs/runbooks/test-node-disk-maintenance.md")
+if "recover-node-disk" not in rb:
+    errors.append("test-node-disk-maintenance runbook must document scripts/recover-node-disk.sh")
+if "## 5. Host-Level" not in rb:
+    errors.append("test-node-disk-maintenance runbook missing section 5 host-level recovery path")
+if "lvextend -l +100%FREE" not in rb:
+    errors.append("test-node-disk-maintenance runbook section 3.2 must document the one-time lvextend -l +100%FREE expansion")
+if "not** yet implemented" in rb:
+    errors.append("runbook still claims the remediation items are not implemented")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 17 storage durability contracts verified.")
+PY
+then
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

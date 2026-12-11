@@ -40,6 +40,44 @@ read_secret_key() {
     fi
 }
 
+# Phase 17 (7.68): the PgBackRest repository cipher passphrase is the long-term
+# encryption key for the S3 stanza archive.info. It must NEVER be regenerated:
+# a fresh passphrase makes the existing stanza unreadable (ERROR: [029] "unable
+# to load info file") and silently stalls WAL archiving until the local WAL
+# staging backlog exhausts the node root filesystem. OpenBao KV is the
+# persistent source of truth; the cluster Secret is a transient ESO projection
+# that can be deleted and recreated (see the legacy-secret cleanup loop below),
+# so it is consulted only as a fallback.
+read_bao_kv_field() {
+    local path="$1" key="$2" out="" errf="" rc=0
+    # Under `set -euo pipefail` a bare `bao kv get` pipeline would abort the
+    # whole bootstrap when the KV path or field was never written, skipping
+    # the callers' Secret fallback and initial key generation. Capture the
+    # status explicitly: only an expected KV not-found is tolerated (the
+    # function returns empty and callers fall back); auth, connectivity,
+    # seal, and any other failure stays fatal so a live cipher pass is never
+    # silently replaced by a freshly generated one.
+    errf="$(mktemp)"
+    out="$(bao_authed bao kv get -field="${key}" "${path}" 2>"${errf}")" || rc=$?
+    if (( rc == 0 )); then
+        printf '%s' "${out}" | tail -n 1
+        rm -f "${errf}"
+        return 0
+    fi
+    if grep -qiE "permission denied|invalid token|connection refused|dial tcp|i/o timeout|no such host|sealed|error from server|unavailable|EOF" "${errf}"; then
+        cat "${errf}" >&2
+        rm -f "${errf}"
+        return "${rc}"
+    fi
+    if grep -qiE "no value found|not found|no such key|not present in secret" "${errf}"; then
+        rm -f "${errf}"
+        return 0
+    fi
+    cat "${errf}" >&2
+    rm -f "${errf}"
+    return "${rc}"
+}
+
 echo "Waiting for OpenBao pod (oci-core/openbao-0) to start..."
 kubectl rollout status statefulset/openbao -n oci-core --timeout=120s 2>/dev/null || \
     kubectl wait --for=jsonpath='{.status.phase}'=Running pod/openbao-0 -n oci-core --timeout=120s
@@ -195,8 +233,12 @@ HCL
     if [[ -z "${CORE_GARAGE_RPC}" ]]; then
         CORE_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    CORE_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-core/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
+        CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    fi
+    if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
+        echo "WARNING: no existing PgBackRest cipher pass for oci-core; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         CORE_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
 
@@ -208,8 +250,12 @@ HCL
     if [[ -z "${INT_BACKUP_S3_SECRET}" ]]; then
         INT_BACKUP_S3_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    INT_PGBR_CIPHER=$(read_secret_key "oci-internal" "app-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    INT_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-internal/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${INT_PGBR_CIPHER}" ]]; then
+        INT_PGBR_CIPHER=$(read_secret_key "oci-internal" "app-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    fi
+    if [[ -z "${INT_PGBR_CIPHER}" ]]; then
+        echo "WARNING: no existing PgBackRest cipher pass for oci-internal; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         INT_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     bao_authed bao kv put secret/oci-core/config \
@@ -265,8 +311,12 @@ HCL
     if [[ -z "${DEV_GARAGE_RPC}" ]]; then
         DEV_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    DEV_PGBR_CIPHER=$(read_secret_key "oci-dev" "oci-dev-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    DEV_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-dev/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${DEV_PGBR_CIPHER}" ]]; then
+        DEV_PGBR_CIPHER=$(read_secret_key "oci-dev" "oci-dev-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+    fi
+    if [[ -z "${DEV_PGBR_CIPHER}" ]]; then
+        echo "WARNING: no existing PgBackRest cipher pass for oci-dev; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         DEV_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
 

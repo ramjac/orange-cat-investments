@@ -163,11 +163,15 @@ spec:
             requests:
               cpu: 250m
               memory: 512Mi
+              ephemeral-storage: 1Gi
             limits:
 
               cpu: "1"
 
               memory: 2Gi
+              # Pod ephemeral usage includes the 10Gi data + 10Gi WAL PVCs;
+              # the bound keeps kubelet eviction accounting correct (7.68).
+              ephemeral-storage: 25Gi
 
         - name: postgres-exporter
 
@@ -213,11 +217,15 @@ spec:
 
               memory: 32Mi
 
+              ephemeral-storage: 32Mi
+
             limits:
 
               cpu: 100m
 
               memory: 64Mi
+
+              ephemeral-storage: 256Mi
         - name: pgbackrest
           image: woblerr/pgbackrest:2.54.2
           command:
@@ -233,15 +241,274 @@ spec:
               sed -e "s|__PGBACKREST_CIPHER_PASS__|${PGBACKREST_REPO1_CIPHER_PASS}|" \
                   /etc/pgbackrest/pgbackrest.conf > /tmp/pgbackrest/pgbackrest.conf
               export PGBACKREST_CONFIG_PATH=/tmp/pgbackrest
+
+              # pgbackrest info exits 0 even when the stanza info file cannot
+              # be read (rotated cipher / corrupted archive.info): the failure
+              # is surfaced in the stanza/repo status payload of the JSON
+              # output ("status":{"code":<nonzero>,"message":...}) instead of
+              # a nonzero exit (info.c error-to-status handling), so a bare
+              # exit-code check treats a broken stanza as healthy and skips
+              # the repair path. Parse the payload and require a clean status.
+              stanza_info_ok() {
+                info_json="$(pgbackrest --stanza=oci info --output=json 2>/dev/null)" || return 1
+                [ -n "${info_json}" ] || return 1
+                printf '%s' "${info_json}" | grep -q '"status":{"code":0' || return 1
+                if printf '%s' "${info_json}" | grep -o '"status":{"code":[0-9][0-9]*' | grep -vq '"status":{"code":0$'; then
+                  return 1
+                fi
+                return 0
+              }
+
+              # ------------------------------------------------------------------
+              # Phase 17 (7.68) automatic stanza repair (stanza-repair)
+              # ------------------------------------------------------------------
+              # When the repository cipher is rotated (or archive.info is
+              # corrupted) `pgbackrest info` fails with ERROR: [029] "unable to
+              # load info file" and archiving silently stalls until
+              # /var/lib/postgresql/wal_archive grows without bound (the 40+ GB
+              # backlog in the 2026-12-07 DiskPressure incident). repair_stanza
+              # rebuilds the stale S3 repository prefix, re-creates the stanza
+              # with the CURRENT cipher passphrase, takes a fresh FULL backup,
+              # and leaves locally staged WAL to the archive-push loop, which
+              # removes segments only after a successful upload so archiving
+              # resumes without operator intervention. A 6h cooldown prevents
+              # loops. An unreadable repository is not proof that its backups
+              # are disposable, so the repair is gated behind explicit
+              # authorization (PGBACKREST_STANZA_REPAIR=yes on the container)
+              # and authorized repairs quarantine every object under a
+              # timestamped sibling prefix via server-side copies before any
+              # original is deleted, keeping the old repository restorable.
+              repair_stanza() {
+                repair_reason="$1"
+                # An unreadable repository is not proof that its backups are
+                # disposable: destructive resets require explicit
+                # authorization (PGBACKREST_STANZA_REPAIR=yes on the
+                # container, recorded in git), and even authorized repairs
+                # quarantine every object under a timestamped sibling prefix
+                # via server-side copies before any original is deleted, so
+                # the old repository stays restorable.
+                if [ "${PGBACKREST_STANZA_REPAIR:-}" != "yes" ]; then
+                  echo "stanza-repair: requested (${repair_reason}) but PGBACKREST_STANZA_REPAIR is not set to yes; refusing to touch repository objects" >&2
+                  return 1
+                fi
+                repair_marker="/tmp/pgbackrest/last-repair"
+                repair_now="$(date +%s)"
+                if [ -f "${repair_marker}" ]; then
+                  repair_last="$(cat "${repair_marker}" 2>/dev/null || echo 0)"
+                  case "${repair_last}" in
+                    ''|*[!0-9]*) repair_last=0 ;;
+                  esac
+                  if [ $((repair_now - repair_last)) -lt 21600 ]; then
+                    echo "stanza-repair: requested (${repair_reason}) but last repair is within the 6h cooldown; skipping" >&2
+                    return 1
+                  fi
+                fi
+                conf="/tmp/pgbackrest/pgbackrest.conf"
+                r_endpoint="$(sed -n 's/^repo1-s3-endpoint=//p' "${conf}" | head -n 1)"
+                r_bucket="$(sed -n 's/^repo1-s3-bucket=//p' "${conf}" | head -n 1)"
+                r_prefix="$(sed -n 's/^repo1-path=//p' "${conf}" | head -n 1)"
+                # repo1-storage-port is the TLS-terminating Garage proxy, but
+                # this sidecar image ships no TLS HTTP client; use the same
+                # Service's native non-TLS Garage S3 port (3900) for the S3 API.
+                r_port="3900"
+                if [ -z "${r_endpoint}" ] || [ -z "${r_bucket}" ] || [ -z "${r_prefix}" ]; then
+                  echo "stanza-repair: cannot determine repo1 S3 endpoint/bucket/path from ${conf}" >&2
+                  return 1
+                fi
+                if [ -z "${PGBACKREST_REPO1_S3_KEY:-}" ] || [ -z "${PGBACKREST_REPO1_S3_KEY_SECRET:-}" ]; then
+                  echo "stanza-repair: PGBACKREST_REPO1_S3_KEY(_SECRET) not available; cannot quarantine S3 prefix" >&2
+                  return 1
+                fi
+                r_prefix="$(printf '%s' "${r_prefix}" | sed 's#^/##; s#/$##')"
+                r_quarantine="${r_prefix}-quarantine-${repair_now}"
+                echo "stanza-repair: (${repair_reason}) quarantining s3://${r_bucket}/${r_prefix}/ into s3://${r_bucket}/${r_quarantine}/ before rebuild ..." >&2
+                if ! perl -e '
+              use strict;
+              use warnings;
+              use Digest::SHA qw(sha256_hex hmac_sha256);
+              use HTTP::Tiny;
+
+              my ($endpoint, $bucket, $prefix, $qprefix, $ak, $sk) = @ARGV;
+              $endpoint =~ s#/$##;
+              $bucket = uri_enc($bucket);
+              my $region = "garage";
+              my $service = "s3";
+
+              sub uri_enc {
+                my ($s) = @_;
+                $s =~ s/[^A-Za-z0-9\-_.~]/sprintf("%%%02X", ord($&))/ge;
+                return $s;
+              }
+              sub uri_enc_path {
+                my ($s) = @_;
+                return join("/", map { uri_enc($_) } grep { length } split m#/#, $s, -1);
+              }
+              sub uri_dec {
+                my ($s) = @_;
+                $s =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+                return $s;
+              }
+              sub s3_request {
+                my ($method, $path, $params, $extra) = @_;
+                my @t = gmtime(time());
+                my $amz_date = sprintf("%04d%02d%02dT%02d%02d%02dZ", $t[5]+1900, $t[4]+1, $t[3], $t[2], $t[1], $t[0]);
+                my $date_stamp = substr($amz_date, 0, 8);
+                my $payload_hash = sha256_hex("");
+                my %headers = (
+                "host" => $endpoint,
+                "x-amz-content-sha256" => $payload_hash,
+                "x-amz-date" => $amz_date,
+                );
+                if (defined $extra) {
+                  while (my ($hk, $hv) = each %$extra) {
+                    $headers{$hk} = $hv;
+                  }
+                }
+                my @signed = sort keys %headers;
+                my $canonical_headers = join("", map { $_ . ":" . $headers{$_} . "\n" } @signed);
+                my $signed_headers = join(";", @signed);
+                my @segs = grep { length } split m#/#, $path;
+                my $canonical_uri = "/" . join("/", map { uri_enc($_) } @segs);
+                my $canonical_qs = "";
+                if (defined $params && %$params) {
+                my @pairs = sort map { $_ . "=" . $params->{$_} } keys %$params;
+                $canonical_qs = join("&", map { my ($k, $v) = split /=/, $_, 2; uri_enc($k) . "=" . uri_enc($v) } @pairs);
+                }
+                my $canonical_request = join("\n", $method, $canonical_uri, $canonical_qs, $canonical_headers, $signed_headers, $payload_hash);
+                my $scope = $date_stamp . "/" . $region . "/" . $service . "/aws4_request";
+                my $string_to_sign = join("\n", "AWS4-HMAC-SHA256", $amz_date, $scope, sha256_hex($canonical_request));
+                my $k = hmac_sha256($date_stamp, "AWS4" . $sk);
+                $k = hmac_sha256($region, $k);
+                $k = hmac_sha256($service, $k);
+                $k = hmac_sha256("aws4_request", $k);
+                my $signature = Digest::SHA::hmac_sha256_hex($string_to_sign, $k);
+                my $auth = "AWS4-HMAC-SHA256 Credential=" . $ak . "/" . $scope . ", SignedHeaders=" . $signed_headers . ", Signature=" . $signature;
+                my $url = "http://" . $endpoint . $canonical_uri . ($canonical_qs ne "" ? "?" . $canonical_qs : "");
+                my %send = %headers;
+                delete $send{"host"};
+                return HTTP::Tiny->new(timeout => 30)->request($method, $url, {
+                headers => \%send,
+                });
+              }
+
+              # Pass 1: list every object under the stale prefix.
+              my @keys;
+              my $token;
+              while (1) {
+                my %params = ("list-type" => "2", "prefix" => $prefix);
+                $params{"continuation-token"} = $token if defined $token;
+                my $res = s3_request("GET", $bucket, \%params);
+                if (!$res->{success}) {
+                print "S3 list failed: HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n";
+                exit 1;
+                }
+                my $body = $res->{content};
+                push @keys, map { uri_dec($_) } ($body =~ /<Key>([^<]+)</g);
+                if ($body =~ /<IsTruncated>\s*true\s*<\/IsTruncated>/ && $body =~ /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/) {
+                $token = uri_dec($1);
+                next;
+                }
+                last;
+              }
+
+              # Pass 2: server-side copy every object into the quarantine
+              # prefix. Any copy failure aborts before a single original is
+              # deleted, so the old repository stays intact whenever it
+              # cannot be fully preserved.
+              my $copied = 0;
+              for my $key (@keys) {
+                my $res = s3_request("PUT", $bucket . "/" . $qprefix . $key, undef, {
+                "x-amz-copy-source" => "/" . $bucket . "/" . uri_enc_path($key),
+                });
+                if (!$res->{success}) {
+                print "S3 quarantine copy failed for key " . $key . ": HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n";
+                exit 1;
+                }
+                $copied++;
+              }
+              print "S3 quarantine complete: copied " . $copied . " object(s) to s3://" . $bucket . "/" . $qprefix . "\n";
+
+              # Pass 3: delete the originals now that quarantine copies exist.
+              my $deleted = 0;
+              my $failures = 0;
+              for my $key (@keys) {
+                my $del = s3_request("DELETE", $bucket . "/" . $key, undef);
+                if ($del->{success}) {
+                $deleted++;
+                } else {
+                $failures++;
+                print "S3 delete failed for key " . $key . ": HTTP " . ($del->{status} // 0) . "\n";
+                }
+              }
+              print "S3 prefix wipe complete: deleted " . $deleted . " object(s), " . $failures . " failure(s)\n";
+              exit($failures > 0 ? 1 : 0);
+                ' "${r_endpoint}:${r_port:-3900}" "${r_bucket}" "${r_prefix}/" "${r_quarantine}/" "${PGBACKREST_REPO1_S3_KEY}" "${PGBACKREST_REPO1_S3_KEY_SECRET}"; then
+                  echo "stanza-repair: S3 quarantine/delete failed; inspect the logs (any quarantine copies are preserved under s3://${r_bucket}/${r_quarantine}/)" >&2
+                  return 1
+                fi
+                echo "stanza-repair: recreating stanza oci with the current cipher pass..." >&2
+                if ! pgbackrest --stanza=oci stanza-create; then
+                  echo "stanza-repair: stanza-create failed after S3 quarantine" >&2
+                  return 1
+                fi
+                # A full backup's pg_backup_stop waits for every WAL segment
+                # generated during the backup to reach the repository, but the
+                # sidecar's archive-push loop has not started yet when repair
+                # runs from the startup stanza-create path and PostgreSQL's
+                # archive_command only stages segments locally, so the backup
+                # would wait for remote WAL that never arrives. Run an
+                # independent uploader for the whole recovery so staged
+                # segments keep flowing into the new archive chain while the
+                # backup waits for them.
+                (
+                  while true; do
+                    for wal in /var/lib/postgresql/wal_archive/0*; do
+                      [ -f "$wal" ] || continue
+                      pgbackrest --stanza=oci archive-push "$wal" >/dev/null 2>&1 && rm -f "$wal"
+                    done
+                    sleep 2
+                  done
+                ) &
+                repair_uploader_pid=$!
+                echo "stanza-repair: creating a fresh full backup (PITR base)..." >&2
+                if ! pgbackrest --stanza=oci backup --type=full --log-level-console=warn; then
+                  echo "stanza-repair: fresh full backup failed; PITR has no base backup until it succeeds" >&2
+                  kill "${repair_uploader_pid}" 2>/dev/null || true
+                  wait "${repair_uploader_pid}" 2>/dev/null || true
+                  return 1
+                fi
+                kill "${repair_uploader_pid}" 2>/dev/null || true
+                wait "${repair_uploader_pid}" 2>/dev/null || true
+                # Staged WAL is deliberately left in place: segments staged
+                # after the fresh backup's stop point are already acknowledged
+                # by PostgreSQL and are required for point-in-time recovery,
+                # so only the archive-push loop (or the repair uploader) may
+                # remove a segment, and only after a successful upload.
+                date +%s > "${repair_marker}"
+                echo "stanza-repair: complete; WAL archiving resumes on the next cycle." >&2
+                return 0
+              }
+
               # Retry stanza creation until both PostgreSQL and the S3 bucket
               # bootstrap have settled; a single failed attempt previously
               # left every later backup and archive without a stanza.
               stanza_ok=""
               for i in $(seq 1 60); do
-                if pgbackrest --stanza=oci stanza-create; then
+                sc_out=""
+                if sc_out="$(pgbackrest --stanza=oci stanza-create 2>&1)"; then
                   stanza_ok=1
                   break
                 fi
+                case "${sc_out}" in
+                  *"unable to load info file"*|*"[029]"*)
+                    echo "stanza-create: repository info file is corrupted or was encrypted with a rotated cipher:" >&2
+                    printf '%s\n' "${sc_out}" | tail -n 5 >&2
+                    if repair_stanza "stanza-create info/cipher mismatch"; then
+                      stanza_ok=1
+                      break
+                    fi
+                    ;;
+                esac
                 echo "stanza-create failed (attempt ${i}/60); retrying in 10s" >&2
                 sleep 10
               done
@@ -254,7 +521,7 @@ spec:
               # while waiting so PgBackRestArchiveMetricsStale stays quiet.
               verified=""
               for i in $(seq 1 12); do
-                if pgbackrest --stanza=oci info >/dev/null 2>&1; then
+                if stanza_info_ok; then
                   verified=1
                   break
                 fi
@@ -269,8 +536,12 @@ spec:
               done
               (
                 while true; do
-                  if [ -z "$verified" ] && pgbackrest --stanza=oci info >/dev/null 2>&1; then
-                    verified=1
+                  if [ -z "$verified" ]; then
+                    if stanza_info_ok; then
+                      verified=1
+                    else
+                      repair_stanza "info file unreadable during archive loop" || true
+                    fi
                   fi
                   ok=1
                   for wal in /var/lib/postgresql/wal_archive/0*; do
@@ -285,6 +556,36 @@ spec:
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] && queued=$((queued+1))
                   done
+                  # Phase 17 (7.68) bounded routine drain: when the queue is
+                  # deep, delete staged segments only after per-segment
+                  # verification that the segment is present in the S3
+                  # repository (pgbackrest archive-get <segment>, the same
+                  # supported call verify-pitr-restore.sh uses). Files that
+                  # cannot be verified are retained, so a stalled push can
+                  # never grow the local WAL staging without bound and a
+                  # segment is never deleted before it is archived.
+                  # Verification is throttled to one pass per 60s so a deep
+                  # queue does not hammer S3 with repeated downloads.
+                  if [ "${queued}" -gt 100 ]; then
+                    drain_last="$(cat /tmp/pgbackrest/wal-drain-ts 2>/dev/null || echo 0)"
+                    case "${drain_last}" in ''|*[!0-9]*) drain_last=0 ;; esac
+                    if [ $(( $(date +%s) - drain_last )) -ge 60 ]; then
+                      date +%s > /tmp/pgbackrest/wal-drain-ts
+                      for staged in /var/lib/postgresql/wal_archive/0*; do
+                        [ -f "$staged" ] || continue
+                        seg="$(basename "$staged")"
+                        case "$seg" in
+                          *.gz) seg="${seg%.gz}" ;;
+                          *.partial) seg="${seg%.partial}" ;;
+                        esac
+                        [ "${#seg}" -eq 24 ] || continue
+                        rm -f /tmp/pgbackrest/wal-verify-seg
+                        if pgbackrest --stanza=oci archive-get "${seg}" /tmp/pgbackrest/wal-verify-seg >/dev/null 2>&1; then
+                          rm -f -- "$staged"
+                        fi
+                      done
+                    fi
+                  fi
                   status=0
                   if [ "$ok" = "1" ] && [ -n "$verified" ]; then
                     status=1
@@ -296,10 +597,18 @@ spec:
               ) &
               last_diff_day=""
               while true; do
-                today=$(date -u +%Y-%m-%d)
+                today="$(date -u +%Y-%m-%d)"
                 if [ "$today" != "$last_diff_day" ]; then
                   if pgbackrest --stanza=oci backup --type=diff || pgbackrest --stanza=oci backup --type=full; then
                     last_diff_day="$today"
+                  else
+                    # A backup failing against an otherwise healthy stanza is
+                    # usually a transient S3 blip; a stanza that cannot be
+                    # read at all (rotated cipher / corrupted info file) is
+                    # repaired instead of silently stalling.
+                    if ! stanza_info_ok; then
+                      repair_stanza "backup failure with unreadable info file" || true
+                    fi
                   fi
                 fi
                 sleep 30
@@ -332,6 +641,8 @@ spec:
                 secretKeyRef:
                   name: app-secrets
                   key: PGBACKREST_REPO1_CIPHER_PASS
+            - name: PGBACKREST_STANZA_REPAIR
+              value: "yes"
           volumeMounts:
             - name: postgres-storage
               mountPath: /var/lib/postgresql/data
@@ -348,9 +659,11 @@ spec:
             requests:
               cpu: 25m
               memory: 64Mi
+              ephemeral-storage: 64Mi
             limits:
               cpu: 250m
               memory: 256Mi
+              ephemeral-storage: 1Gi
         - name: pgbackrest-metrics-server
           image: docker.io/library/busybox:1.36
           command:
@@ -371,9 +684,11 @@ spec:
             requests:
               cpu: 5m
               memory: 8Mi
+              ephemeral-storage: 16Mi
             limits:
               cpu: 50m
               memory: 32Mi
+              ephemeral-storage: 128Mi
       volumes:
         - name: postgres-storage
           persistentVolumeClaim:
