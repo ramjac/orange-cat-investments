@@ -1578,6 +1578,10 @@ for pg in ("k8s/oci-core/postgres-core.yaml", "k8s/oci-dev/postgres-dev.yaml", "
     body = read(pg)
     if "repair_stanza" not in body:
         errors.append(f"{pg} pgbackrest sidecar missing automatic stanza-repair (7.68)")
+    if "PGBACKREST_STANZA_REPAIR" not in body:
+        errors.append(f"{pg} stanza-repair must be gated behind explicit PGBACKREST_STANZA_REPAIR authorization (7.68)")
+    if "-quarantine-" not in body:
+        errors.append(f"{pg} stanza-repair must quarantine repository objects before deleting them (7.68)")
     if "ephemeral-storage" not in body:
         errors.append(f"{pg} missing ephemeral-storage requests/limits (7.68)")
 
