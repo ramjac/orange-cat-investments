@@ -16,14 +16,20 @@
 #      same guard).
 #   2. container "registry-gc" runs /bin/registry garbage-collect against the
 #      shared registry-claim PVC (untagged blobs of deleted manifests are swept;
-#      every manifest still referenced by a tag is preserved).
+#      every manifest still referenced by a tag is preserved). The container
+#      then stays alive until the sidecar acknowledges the restore, so kubelet
+#      cannot SIGTERM the sidecar mid-restore when the main container exits.
 #   3. init sidecar "restore-ci-writer" (restartPolicy: Always) waits for the GC
 #      completion marker and restores the forgejo-runner replica count even if
 #      the GC container fails, so CI is never left disabled. If the marker never
 #      arrives within its 1500s wait it stops the GC process (shared PID
 #      namespace) and confirms it exited before restoring, so a slow sweep can
 #      never overlap fresh CI pushes; the timeout fails the Job instead of
-#      counting as success.
+#      counting as success. After restoring it writes an acknowledgement
+#      marker the GC container waits for. The quiesce step also records the
+#      restore target as a deployment annotation before scaling down, so a run
+#      that dies mid-window leaves a durable record the next run uses to heal a
+#      runner stuck at zero.
 #
 # Tag-level retention (which unreferenced :sha-* tags to delete before GC) is
 # owned by scripts/prune-test-node.sh; this Job provides the recurring sweep so
@@ -108,7 +114,20 @@ spec:
                   ORIG=0
                   if kubectl get deployment forgejo-runner -n oci-internal >/dev/null 2>&1; then
                     ORIG="$(kubectl get deployment forgejo-runner -n oci-internal -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)"
+                    PEND="$(kubectl get deployment forgejo-runner -n oci-internal -o "jsonpath={.metadata.annotations['registry-retention/orig-replicas']}" 2>/dev/null || true)"
+                    case "${PEND}" in
+                      ''|*[!0-9]*) PEND="" ;;
+                    esac
+                    if [ "${ORIG}" = "0" ] && [ -n "${PEND}" ]; then
+                      # A previous run died before restoring: heal the stuck runner.
+                      echo "forgejo-runner is at 0 with a pending restore record (${PEND}); healing."
+                      ORIG="${PEND}"
+                    fi
                     if [ "${ORIG}" != "0" ]; then
+                      # Record the restore target durably BEFORE scaling down so
+                      # any later run can heal a runner stuck at zero if this
+                      # pod dies mid-window.
+                      kubectl annotate deployment forgejo-runner -n oci-internal "registry-retention/orig-replicas=${ORIG}" --overwrite >/dev/null
                       echo "Quiescing forgejo-runner (${ORIG} -> 0) for the registry GC window..."
                       kubectl scale deployment/forgejo-runner -n oci-internal --replicas=0
                       # Scaling to zero only requests termination: wait until
@@ -130,6 +149,7 @@ spec:
                       if [ -z "${quiesced}" ]; then
                         echo "ERROR: forgejo-runner pods still present after 300s; restoring replicas and aborting GC" >&2
                         kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}" || true
+                        kubectl annotate deployment forgejo-runner -n oci-internal registry-retention/orig-replicas- >/dev/null 2>&1 || true
                         exit 1
                       fi
                       echo "forgejo-runner quiesced: no runner/DinD pods remain."
@@ -218,8 +238,15 @@ spec:
                     echo "Closing GC window: restoring forgejo-runner replicas -> ${ORIG}..."
                     kubectl scale deployment/forgejo-runner -n oci-internal --replicas="${ORIG}"
                     kubectl rollout status deployment/forgejo-runner -n oci-internal --timeout=180s >/dev/null 2>&1 || true
+                    # Clear the durable restore record now that the runner is back.
+                    kubectl annotate deployment forgejo-runner -n oci-internal registry-retention/orig-replicas- >/dev/null 2>&1 || true
                   fi
                   echo "forgejo-runner restored."
+                  # Acknowledge the restore so the GC container can exit: once
+                  # the main container terminates, kubelet may SIGTERM this
+                  # sidecar while it is still sleeping between polls, which
+                  # would otherwise leave the runner at zero replicas.
+                  touch /gc-meta/restored
               resources:
                 requests:
                   cpu: 25m
@@ -239,9 +266,29 @@ spec:
                 - |
                   # Write the completion marker even on GC failure so the
                   # restore-ci-writer sidecar always restores CI.
-                  trap 'touch /gc-meta/done' EXIT
-                  echo "Running registry garbage-collect on /var/lib/registry..."
-                  /bin/registry garbage-collect /etc/docker/registry/config.yml
+                  gc_rc=0
+                  /bin/registry garbage-collect /etc/docker/registry/config.yml || gc_rc=$?
+                  touch /gc-meta/done
+                  # Stay alive until the sidecar acknowledges the restore:
+                  # once this container exits, kubelet may SIGTERM the
+                  # sidecar while it is still sleeping between polls, which
+                  # would otherwise leave the runner at zero replicas. A
+                  # pod killed by activeDeadlineSeconds leaves the durable
+                  # annotation record for the next run to heal.
+                  echo "Garbage-collect finished (rc=${gc_rc}); waiting for restore acknowledgement (max 300s)..."
+                  ack=""
+                  for _ in $(seq 1 60); do
+                    if [ -f /gc-meta/restored ]; then
+                      ack=1
+                      break
+                    fi
+                    sleep 5
+                  done
+                  if [ -z "${ack}" ]; then
+                    echo "ERROR: restore was not acknowledged within 300s; the next run will heal a stuck runner from the deployment annotation" >&2
+                    gc_rc=1
+                  fi
+                  exit "${gc_rc}"
               resources:
                 requests:
                   cpu: 50m
