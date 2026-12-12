@@ -1616,6 +1616,131 @@ then
   failed=1
 fi
 
+# 42. Verify Phase 13 (7.53) ZITADEL OIDC Authorization Code + PKCE customer login contracts
+echo "Verifying Phase 13 (7.53) ZITADEL OIDC customer login contracts..."
+for pat_file in \
+  "internal/app/customerbff/oidc.go:oauth/v2/authorize" \
+  "internal/app/customerbff/oidc.go:oauth/v2/token" \
+  "internal/app/customerbff/oidc.go:oidc/v1/userinfo" \
+  "internal/app/customerbff/oidc.go:oidc/v1/end_session" \
+  "internal/app/customerbff/oidc.go:code_challenge_method" \
+  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/login" \
+  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/callback" \
+  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/logout" \
+  "internal/app/customerbff/oidc_handlers.go:__Host-customer-session" \
+  "internal/app/customerbff/auth_handlers.go:self-asserted login is disabled in production" \
+  "internal/app/customerbff/router.go:oidcLoginPath" \
+  "internal/app/customerbff/router.go:oidcCallbackPath" \
+  "internal/app/customerbff/router.go:oidcLogoutPath" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_ISSUER" \
+  "k8s/oci-core/oci-customer-bff.yaml:https://auth.oci.local" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_CLIENT_ID" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_CLIENT_SECRET" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_ISSUER" \
+  "k8s/oci-dev/oci-customer-bff.yaml:https://dev.auth.oci.local" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_CLIENT_ID" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_CLIENT_SECRET" \
+  "scripts/bootstrap-zitadel-oidc.sh:arthur@oci.local" \
+  "scripts/bootstrap-zitadel-oidc.sh:chloe@oci.local" \
+  "scripts/bootstrap-zitadel-oidc.sh:018e0000-0000-7000-8000-000000000099" \
+  "scripts/bootstrap-zitadel-oidc.sh:018e0000-0000-7000-8000-000000000098" \
+  "scripts/bootstrap-zitadel-oidc.sh:ZITADEL_CLIENT_ID" \
+  "scripts/bootstrap-zitadel-oidc.sh:ZITADEL_CLIENT_SECRET" \
+  "scripts/bootstrap-zitadel-oidc.sh:oci-core/config" \
+  "scripts/bootstrap-zitadel-oidc.sh:oci-dev/config" \
+  "web/customer-portal/src/App.vue:startOidcLogin" \
+  "web/customer-portal/src/App.vue:full_name" \
+  "web/customer-portal/src/App.vue:bank_public_token" \
+  "web/customer-portal/src/App.vue:/api/v1/customer/auth/oidc/login" do
+  fpath="${pat_file%%:*}"
+  fpat="${pat_file#*:}"
+  if [ ! -f "$fpath" ] || ! grep -q "$fpat" "$fpath"; then
+    echo "ERROR: $fpath missing expected Phase 13 (7.53) symbol: $fpat"
+    failed=1
+  fi
+done
+# The 1-click persona bypass must be gone: no "Switch Persona" button and no
+# direct self-asserted login call from the customer portal.
+if grep -q "Switch Persona" web/customer-portal/src/App.vue; then
+  echo "ERROR: web/customer-portal/src/App.vue still renders the 1-click Switch Persona bypass"
+  failed=1
+fi
+if grep -q "auth/login" web/customer-portal/src/App.vue; then
+  echo "ERROR: web/customer-portal/src/App.vue still calls the self-asserted /auth/login endpoint"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+rec = "scripts/bootstrap-zitadel-oidc.sh"
+if not os.path.isfile(rec):
+    errors.append(f"{rec} missing (7.53 ZITADEL OIDC bootstrap)")
+elif not os.access(rec, os.X_OK):
+    errors.append(f"{rec} must be executable")
+
+# __Host-customer-session must be Secure: true wherever the OIDC/login path
+# writes it (RFC 6265bis; browsers drop non-Secure __Host cookies).
+oh = read("internal/app/customerbff/oidc_handlers.go")
+m = re.search(r"func \(b \*CustomerBFF\) setCustomerSessionCookies\(.*?\n}", oh, re.S)
+if not m:
+    errors.append("oidc_handlers.go missing setCustomerSessionCookies")
+elif "Secure:   true" not in m.group(0) or "__Host-customer-session" not in m.group(0):
+    errors.append("setCustomerSessionCookies must set Secure: true on __Host-customer-session")
+
+# The shared double-submit CSRF cookie must be Secure as well.
+mw = read("pkg/session/middleware.go")
+m = re.search(r"func SetCSRFCookie\(.*?\n}", mw, re.S)
+if not m or "Secure:   true" not in m.group(0):
+    errors.append("pkg/session SetCSRFCookie must mark the CSRF cookie Secure")
+
+# Offline verification gate: the customerbff unit tests must cover state/PKCE
+# exchange, single-use state, production login rejection, and Valkey-backed
+# token storage with zero JWT exposure to the browser.
+ot = read("internal/app/customerbff/oidc_test.go")
+for fn in ("TestOIDCLoginRedirectsToZitadelWithStateAndPKCE",
+           "TestOIDCCallbackFullPKCEFlow",
+           "TestOIDCCallbackStateIsSingleUse",
+           "TestSelfAssertedLoginRejectedInProduction",
+           "TestRegisterSetsSecureHostCookie",
+           "TestOIDCLogoutIsRPInitiatedAndClearsTokens"):
+    if f"func {fn}(" not in ot:
+        errors.append(f"oidc_test.go missing {fn} (7.53 verification gate)")
+vt = read("internal/app/customerbff/oidc_valkey_store_test.go")
+for fn in ("TestValkeyOIDCStoreStateAndTokensWithMockValkey",
+           "TestOIDCCallbackWithValkeyStoresExposesNoTokens"):
+    if f"func {fn}(" not in vt:
+        errors.append(f"oidc_valkey_store_test.go missing {fn} (7.53 Valkey token storage gate)")
+
+# Client credentials are optional secretKeyRefs so the BFF fails safe (OIDC
+# disabled, self-asserted login still blocked) until the bootstrap runs.
+for ns in ("oci-core", "oci-dev"):
+    bff = read(f"k8s/{ns}/oci-customer-bff.yaml")
+    for key in ("ZITADEL_CLIENT_ID", "ZITADEL_CLIENT_SECRET"):
+        km = re.search(rf"- name: {key}\n(?:.*\n)*?          optional: (\w+)", bff)
+        if not km:
+            errors.append(f"k8s/{ns}/oci-customer-bff.yaml missing optional secretKeyRef for {key}")
+        elif km.group(1) != "true":
+            errors.append(f"k8s/{ns}/oci-customer-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.53) ZITADEL OIDC customer login contracts verified.")
+PY
+then
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

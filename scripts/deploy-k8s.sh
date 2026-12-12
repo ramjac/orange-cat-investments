@@ -480,7 +480,7 @@ if kubectl get namespace oci-internal &>/dev/null && kubectl get secret starter-
         ADMIN_PWD=$(kubectl get secret starter-admin-credentials -n oci-internal -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d 2>/dev/null || true)
         if [[ -n "${ADMIN_PWD}" ]]; then
             kubectl exec -n oci-internal deployment/forgejo -- \
-                forgejo admin user create --admin --username "admin" --password "${ADMIN_PWD}" --email "admin@oci.local" 2>/dev/null || true
+                forgejo admin user create --admin --username "oci-admin" --password "${ADMIN_PWD}" --email "admin@oci.local" 2>/dev/null || true
             echo "Starter admin account 'admin' provisioned in Forgejo."
         fi
 

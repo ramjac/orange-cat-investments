@@ -69,6 +69,26 @@ spec:
                   name: oci-dev-secrets
                   key: TURN_AUTH_SECRET
                   optional: false
+            # Phase 13 (7.53): ZITADEL OIDC Authorization Code + PKCE is the
+            # exclusive customer sign-in path. Credentials are synced from
+            # OpenBao (secret/oci-dev/config) by scripts/bootstrap-zitadel-oidc.sh
+            # and are optional so the BFF fails safe until provisioned.
+            - name: ZITADEL_ISSUER
+              value: "https://dev.auth.oci.local"
+            - name: CUSTOMER_PUBLIC_URL
+              value: "https://dev.customer.oci.local"
+            - name: ZITADEL_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: ZITADEL_CLIENT_ID
+                  optional: true
+            - name: ZITADEL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: ZITADEL_CLIENT_SECRET
+                  optional: true
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs

@@ -488,14 +488,14 @@ data:
               summary: "No PgBackRest WAL archive metrics are being exported"
               description: "The pgbackrest scrape job found no pgbackrest_wal_archive_status series for 10m; every WAL archive alert is blind until this is restored."
           - alert: PostgresWALQueueBacklog
-            expr: pgbackrest_wal_ready_files > 100
+            expr: pgbackrest_wal_ready_files > 100 or pgbackrest_pg_wal_ready_files > 100
             for: 5m
             labels:
               severity: critical
               tier: database
             annotations:
               summary: "PgBackRest WAL archive queue backlog on {{ $labels.instance }}"
-              description: "{{ $value }} WAL segments are queued in /var/lib/postgresql/wal_archive on {{ $labels.instance }}; archive-push is falling behind and PITR RPO is at risk. Check the pgbackrest sidecar logs and repository connectivity."
+              description: "{{ $value }} WAL segments are queued in /var/lib/postgresql/wal_archive or pgdata/pg_wal/archive_status on {{ $labels.instance }}; archiving is falling behind and PITR RPO / disk space is at risk. Check postgres and pgbackrest sidecar logs."
 
       - name: meilisearch_alerts
         rules:

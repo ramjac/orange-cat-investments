@@ -1,0 +1,504 @@
+package customerbff
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	sessionvalkey "github.com/orange-cat-investments/oci/pkg/session/valkey"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeZitadel is a minimal stand-in for the ZITADEL OIDC provider used to
+// exercise the Authorization Code + PKCE exchange end to end. It records the
+// token request form fields so tests can assert the PKCE verifier and
+// redirect URI byte-match the authorize request.
+type fakeZitadel struct {
+	server         *httptest.Server
+	clientID       string
+	clientSecret   string
+	expectedSub    string
+	expectedUN     string
+	tokenForm      url.Values
+	tokenAuthOK    bool
+	userinfoCalls  int
+	requireBearer  string
+	tokenStatus    int
+	userinfoStatus int
+}
+
+func newFakeZitadel(t *testing.T) *fakeZitadel {
+	t.Helper()
+	f := &fakeZitadel{
+		clientID:      "oci-customer-portal",
+		clientSecret:  "test-client-secret",
+		expectedSub:   "018e0000-0000-7000-8000-000000000099",
+		expectedUN:    "018e0000-0000-7000-8000-000000000099",
+		tokenAuthOK:   true,
+		requireBearer: "fake-access-token",
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/v2/token", func(w http.ResponseWriter, r *http.Request) {
+		if f.tokenStatus != 0 {
+			w.WriteHeader(f.tokenStatus)
+			return
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != f.clientID || pass != f.clientSecret {
+			f.tokenAuthOK = false
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = r.ParseForm()
+		f.tokenForm = url.Values(r.PostForm)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "fake-access-token",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+			"id_token":      "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fake-signature",
+			"refresh_token": "fake-refresh-token",
+		})
+	})
+	mux.HandleFunc("/oidc/v1/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if f.userinfoStatus != 0 {
+			w.WriteHeader(f.userinfoStatus)
+			return
+		}
+		f.userinfoCalls++
+		if got := r.Header.Get("Authorization"); got != "Bearer "+f.requireBearer {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sub":                f.expectedSub,
+			"email":              "arthur@oci.local",
+			"name":               "Arthur Pendelton",
+			"preferred_username": f.expectedUN,
+			"email_verified":     true,
+		})
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func setupOIDCTestBFF(t *testing.T, issuer string) (*CustomerBFF, *http.ServeMux, oidcStore, oidcStore) {
+	t.Helper()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	bff := NewCustomerBFF(newMockCustomerBLLClient(), logger)
+	bff.SetSessionStore(sessionvalkey.NewMemoryCustomerSessionStore())
+	states := NewMemoryOIDCStore()
+	tokens := NewMemoryOIDCStore()
+	bff.SetOIDCStores(states, tokens)
+	bff.SetOIDCConfig(OIDCConfig{
+		Issuer:       issuer,
+		ClientID:     "oci-customer-portal",
+		ClientSecret: "test-client-secret",
+		PublicURL:    "https://customer.oci.local",
+	})
+	mux := http.NewServeMux()
+	bff.RegisterRoutes(mux)
+	return bff, mux, states, tokens
+}
+
+func TestOIDCLoginRedirectsToZitadelWithStateAndPKCE(t *testing.T) {
+	_, mux, states, _ := setupOIDCTestBFF(t, "https://auth.oci.local")
+
+	req := httptest.NewRequest(http.MethodGet, oidcLoginPath, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusFound, rec.Code)
+	loc := rec.Header().Get("Location")
+	require.NotEmpty(t, loc)
+	parsed, err := url.Parse(loc)
+	require.NoError(t, err)
+	assert.Equal(t, "https://auth.oci.local/oauth/v2/authorize", parsed.Scheme+"://"+parsed.Host+parsed.Path)
+
+	q := parsed.Query()
+	assert.Equal(t, "oci-customer-portal", q.Get("client_id"))
+	assert.Equal(t, "code", q.Get("response_type"))
+	assert.Equal(t, "https://customer.oci.local"+oidcCallbackPath, q.Get("redirect_uri"))
+	assert.Contains(t, q.Get("scope"), "openid")
+	assert.Equal(t, "S256", q.Get("code_challenge_method"))
+	assert.NotEmpty(t, q.Get("code_challenge"))
+
+	state := q.Get("state")
+	require.NotEmpty(t, state)
+
+	// The state must be persisted with the PKCE verifier and the exact
+	// redirect URI for the callback to consume.
+	binding, ok := states.ConsumeState(context.Background(), state)
+	require.True(t, ok)
+	assert.NotEmpty(t, binding.CodeVerifier)
+	assert.GreaterOrEqual(t, len(binding.CodeVerifier), 43)
+	assert.Equal(t, "https://customer.oci.local"+oidcCallbackPath, binding.RedirectURI)
+
+	// State is single-use.
+	_, ok = states.ConsumeState(context.Background(), state)
+	assert.False(t, ok)
+}
+
+func TestOIDCLoginNotConfiguredFailsClosed(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	bff := NewCustomerBFF(newMockCustomerBLLClient(), logger)
+	bff.SetSessionStore(sessionvalkey.NewMemoryCustomerSessionStore())
+	mux := http.NewServeMux()
+	bff.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, oidcLoginPath, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
+// runLoginHandshake performs the authorize step and returns the state plus
+// the code challenge the fake IdP will later validate.
+func runLoginHandshake(t *testing.T, mux *http.ServeMux) (state, codeChallenge, redirectURI string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, oidcLoginPath, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+	parsed, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	q := parsed.Query()
+	return q.Get("state"), q.Get("code_challenge"), q.Get("redirect_uri")
+}
+
+func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, tokenStore := setupOIDCTestBFF(t, f.server.URL)
+
+	state, challenge, _ := runLoginHandshake(t, mux)
+
+	// Callback with the authorization code. The fake IdP records the token
+	// request form so the test can verify the PKCE verifier the BFF sent
+	// hashes (S256) to the challenge issued at the authorize endpoint.
+	req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+url.Values{
+		"code":  {"fake-auth-code"},
+		"state": {state},
+	}.Encode(), nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusFound, rec.Code, "body: %s", rec.Body.String())
+	assert.True(t, f.tokenAuthOK, "token request must use confidential-client basic auth")
+	assert.Equal(t, "fake-auth-code", f.tokenForm.Get("code"))
+	assert.Equal(t, "https://customer.oci.local"+oidcCallbackPath, f.tokenForm.Get("redirect_uri"))
+	require.NotEmpty(t, f.tokenForm.Get("code_verifier"))
+	assert.Equal(t, challenge, pkceS256Challenge(f.tokenForm.Get("code_verifier")),
+		"token endpoint code_verifier must satisfy the S256 challenge from the authorize request")
+	assert.Equal(t, 1, f.userinfoCalls)
+
+	// Redirect back to the portal with success.
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "https://customer.oci.local/", loc.Scheme+"://"+loc.Host+loc.Path)
+	assert.Equal(t, "success", loc.Query().Get("auth"))
+
+	// Session cookie: opaque id only, Secure + HttpOnly + SameSite=Lax.
+	var hostCookie *http.Cookie
+	var csrfCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		switch c.Name {
+		case "__Host-customer-session":
+			hostCookie = c
+		case "csrf_token":
+			csrfCookie = c
+		}
+	}
+	require.NotNil(t, hostCookie, "__Host-customer-session cookie must be set")
+	assert.True(t, hostCookie.Secure, "__Host-customer-session must be Secure (RFC 6265bis)")
+	assert.True(t, hostCookie.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, hostCookie.SameSite)
+	assert.NotContains(t, hostCookie.Value, ".", "session cookie must be an opaque id, never a JWT")
+	require.NotNil(t, csrfCookie)
+	assert.True(t, csrfCookie.Secure, "CSRF cookie must be Secure")
+
+	// Zero JWTs exposed to the browser: no cookie or header carries the
+	// ZITADEL access/id tokens.
+	for _, c := range rec.Result().Cookies() {
+		assert.False(t, strings.HasPrefix(c.Value, "eyJ"), "cookie %s must never carry a JWT", c.Name)
+	}
+	assert.Empty(t, rec.Header().Get("X-ZITADEL-Access-Token"))
+
+	// Tokens are stored exclusively server-side, keyed by the session id.
+	bundle, ok := tokenStore.Tokens(context.Background(), hostCookie.Value)
+	require.True(t, ok, "token bundle must be persisted server-side")
+	assert.Equal(t, "fake-access-token", bundle.AccessToken)
+	assert.Equal(t, "fake-refresh-token", bundle.RefreshToken)
+	assert.Equal(t, f.expectedSub, bundle.Subject)
+
+	// Session identity: seeded investors carry their canonical platform
+	// customer id as the ZITADEL username (preferred_username claim).
+	assert.Equal(t, f.expectedUN, bundle.Username)
+}
+
+func TestOIDCCallbackFallsBackToSubjectWithoutUsername(t *testing.T) {
+	f := newFakeZitadel(t)
+	f.expectedUN = ""
+	f.expectedSub = "zitadel-sub-abc123"
+	_, mux, _, tokenStore := setupOIDCTestBFF(t, f.server.URL)
+
+	state, _, _ := runLoginHandshake(t, mux)
+	req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code, "body: %s", rec.Body.String())
+
+	var hostCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-customer-session" {
+			hostCookie = c
+		}
+	}
+	require.NotNil(t, hostCookie)
+	bundle, ok := tokenStore.Tokens(context.Background(), hostCookie.Value)
+	require.True(t, ok)
+	resolved := bundle.Subject
+	if bundle.Username != "" {
+		resolved = bundle.Username
+	}
+	assert.Equal(t, "zitadel-sub-abc123", resolved)
+}
+
+func TestOIDCCallbackRejectsUnknownState(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
+
+	req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state=forged-state", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusFound, rec.Code)
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_state", loc.Query().Get("auth_error"))
+	assert.Empty(t, rec.Result().Cookies(), "no session may be created for an invalid state")
+
+	// The forged code was never exchanged.
+	assert.Nil(t, f.tokenForm)
+	assert.Equal(t, 0, f.userinfoCalls)
+}
+
+func TestOIDCCallbackStateIsSingleUse(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
+
+	state, _, _ := runLoginHandshake(t, mux)
+	query := url.Values{"code": {"fake-auth-code"}, "state": {state}}.Encode()
+
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil))
+	require.Equal(t, http.StatusFound, rec1.Code)
+
+	// Replay with the same state must be rejected.
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil))
+	require.Equal(t, http.StatusFound, rec2.Code)
+	loc, err := url.Parse(rec2.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_state", loc.Query().Get("auth_error"))
+}
+
+func TestOIDCCallbackProviderErrorRedirectsSafely(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
+
+	req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?error=access_denied&state=anything", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "provider_error", loc.Query().Get("auth_error"))
+}
+
+func TestSelfAssertedLoginRejectedInProduction(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	bff := NewCustomerBFF(newMockCustomerBLLClient(), logger)
+	bff.SetSessionStore(sessionvalkey.NewMemoryCustomerSessionStore())
+	bff.SetIsProd(true)
+	mux := http.NewServeMux()
+	bff.RegisterRoutes(mux)
+
+	body := strings.NewReader(`{"customer_id":"018e0000-0000-7000-8000-000000000099","name":"Arthur Pendelton","email":"arthur@oci.local"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/login", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "self-asserted login is disabled in production")
+	// No session cookie may be issued by the rejected request.
+	for _, c := range rec.Result().Cookies() {
+		assert.NotEqual(t, "__Host-customer-session", c.Name)
+	}
+}
+
+func TestSelfAssertedLoginAllowedOutsideProduction(t *testing.T) {
+	_, mux := setupTestBFF()
+
+	body := strings.NewReader(`{"customer_id":"018e0000-0000-7000-8000-000000000099","name":"Arthur Pendelton","email":"arthur@oci.local"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/login", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var hostCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-customer-session" {
+			hostCookie = c
+		}
+	}
+	require.NotNil(t, hostCookie)
+	assert.True(t, hostCookie.Secure, "__Host-customer-session must be Secure")
+	assert.True(t, hostCookie.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, hostCookie.SameSite)
+}
+
+func TestRegisterSetsSecureHostCookie(t *testing.T) {
+	_, mux := setupTestBFF()
+
+	body := strings.NewReader(`{"full_name":"New Investor","email":"new@investor.com","password":"Str0ng!Passw0rd","bank_public_token":"tok-123","target_fund":"OCI Alpha Growth Fund"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/register", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+	var hostCookie, csrfCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		switch c.Name {
+		case "__Host-customer-session":
+			hostCookie = c
+		case "csrf_token":
+			csrfCookie = c
+		}
+	}
+	require.NotNil(t, hostCookie)
+	assert.True(t, hostCookie.Secure)
+	assert.True(t, hostCookie.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, hostCookie.SameSite)
+	require.NotNil(t, csrfCookie)
+	assert.True(t, csrfCookie.Secure)
+}
+
+func TestOIDCLogoutIsRPInitiatedAndClearsTokens(t *testing.T) {
+	f := newFakeZitadel(t)
+	bff, mux, _, tokenStore := setupOIDCTestBFF(t, f.server.URL)
+
+	// Establish a full session via the callback flow.
+	state, _, _ := runLoginHandshake(t, mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-customer-session" {
+			sessionCookie = c
+		}
+	}
+	require.NotNil(t, sessionCookie)
+
+	_, ok := tokenStore.Tokens(context.Background(), sessionCookie.Value)
+	require.True(t, ok)
+
+	req := httptest.NewRequest(http.MethodGet, oidcLogoutPath, nil)
+	req.AddCookie(sessionCookie)
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, req)
+
+	require.Equal(t, http.StatusFound, logoutRec.Code)
+	loc, err := url.Parse(logoutRec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, f.server.URL+"/oidc/v1/end_session", loc.Scheme+"://"+loc.Host+loc.Path)
+	assert.Equal(t, "https://customer.oci.local/", loc.Query().Get("post_logout_redirect_uri"))
+	assert.NotEmpty(t, loc.Query().Get("id_token_hint"), "RP-initiated logout must present the id_token_hint")
+
+	// Local session and stored tokens are gone.
+	_, ok = tokenStore.Tokens(context.Background(), sessionCookie.Value)
+	assert.False(t, ok)
+	_, sessOK := bff.sessions.Get(sessionCookie.Value)
+	assert.False(t, sessOK)
+
+	// Expired cookies are emitted.
+	var cleared bool
+	for _, c := range logoutRec.Result().Cookies() {
+		if c.Name == "__Host-customer-session" {
+			assert.Equal(t, -1, c.MaxAge)
+			cleared = true
+		}
+	}
+	assert.True(t, cleared)
+}
+
+func TestLogoutResponseIncludesRPInitiatedLogoutURL(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
+
+	state, _, _ := runLoginHandshake(t, mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-customer-session" {
+			sessionCookie = c
+		}
+	}
+	require.NotNil(t, sessionCookie)
+
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/logout", nil)
+	logoutReq.AddCookie(sessionCookie)
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, logoutReq)
+	require.Equal(t, http.StatusOK, logoutRec.Code)
+
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(logoutRec.Body.Bytes(), &payload))
+	assert.Equal(t, "logged_out", payload["status"])
+	assert.Contains(t, payload["logout_url"], "/oidc/v1/end_session")
+}
+
+func TestPKCEVerifierAndChallenge(t *testing.T) {
+	verifier, err := generatePKCEVerifier()
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, len(verifier), 43)
+	assert.LessOrEqual(t, len(verifier), 128)
+	assert.NotContains(t, verifier, "=")
+
+	// Known-answer S256 check: challenge = base64url(sha256(verifier)).
+	sum := sha256.Sum256([]byte(verifier))
+	expected := base64.RawURLEncoding.EncodeToString(sum[:])
+	assert.Equal(t, expected, pkceS256Challenge(verifier))
+
+	state, err := generateOIDCState()
+	require.NoError(t, err)
+	assert.Len(t, state, 64)
+}
+
+func TestResolveOIDCCustomerIDPrefersUsername(t *testing.T) {
+	assert.Equal(t, "platform-cust-id", resolveOIDCCustomerID(&oidcUserInfo{
+		Subject:           "zitadel-sub",
+		PreferredUsername: "platform-cust-id",
+	}))
+	assert.Equal(t, "zitadel-sub", resolveOIDCCustomerID(&oidcUserInfo{
+		Subject:           "zitadel-sub",
+		PreferredUsername: "  ",
+	}))
+}

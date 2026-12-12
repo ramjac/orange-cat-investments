@@ -25,6 +25,13 @@ func (b *CustomerBFF) handleGetCSRFToken(w http.ResponseWriter, r *http.Request)
 }
 
 func (b *CustomerBFF) handleLogin(w http.ResponseWriter, r *http.Request) {
+	// Production invariant: self-asserted login is forbidden; identity comes
+	// exclusively from the ZITADEL OIDC Authorization Code + PKCE flow.
+	if b.isProd {
+		httputil.WriteError(w, http.StatusForbidden, "forbidden: self-asserted login is disabled in production; authenticate through ZITADEL OIDC (/api/v1/customer/auth/oidc/login)")
+		return
+	}
+
 	var req struct {
 		Persona    string `json:"persona"`
 		CustomerID string `json:"customer_id"`
@@ -82,22 +89,7 @@ func (b *CustomerBFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set session cookies
-	http.SetCookie(w, &http.Cookie{
-		Name:     "customer_session",
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  sess.ExpiresAt,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     "__Host-customer-session",
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  sess.ExpiresAt,
-	})
+	b.setCustomerSessionCookies(w, sess)
 
 	csrfToken, err := session.GenerateRandomToken(16)
 	if err != nil {
@@ -115,27 +107,20 @@ func (b *CustomerBFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *CustomerBFF) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie("customer_session"); err == nil {
-		b.sessions.Delete(c.Value)
+	sess := b.sessionFromRequest(r)
+	if sess != nil {
+		b.sessions.Delete(sess.SessionID)
+		b.oidcTokens.DeleteTokens(r.Context(), sess.SessionID)
 	}
-	if c, err := r.Cookie("__Host-customer-session"); err == nil {
-		b.sessions.Delete(c.Value)
+	b.clearCustomerSessionCookies(w)
+
+	resp := map[string]string{"status": "logged_out"}
+	if b.oidcConfig.Enabled() {
+		// RP-initiated logout endpoint: the frontend can navigate here to also
+		// terminate the ZITADEL IdP session.
+		resp["logout_url"] = b.oidcConfig.endSessionURL("", strings.TrimRight(b.oidcConfig.PublicURL, "/")+"/")
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "customer_session",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		MaxAge:   -1,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     "__Host-customer-session",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		MaxAge:   -1,
-	})
-	httputil.WriteJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
+	httputil.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (b *CustomerBFF) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -200,22 +185,8 @@ func (b *CustomerBFF) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "customer_session",
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  sess.ExpiresAt,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     "__Host-customer-session",
-		Value:    sess.SessionID,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Expires:  sess.ExpiresAt,
-	})
+	// Set session cookies
+	b.setCustomerSessionCookies(w, sess)
 
 	csrfToken, err := session.GenerateRandomToken(16)
 	if err == nil {

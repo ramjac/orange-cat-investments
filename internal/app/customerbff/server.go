@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	cachevalkey "github.com/orange-cat-investments/oci/pkg/cache/valkey"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
@@ -33,6 +34,11 @@ type CustomerBFF struct {
 	searchClient     *meilisearch.Client
 	turnServerHost   string
 	turnAuthSecret   string
+	isProd           bool
+	oidcConfig       OIDCConfig
+	oidcStates       oidcStore
+	oidcTokens       oidcStore
+	oidcHTTPClient   *http.Client
 }
 
 // NewCustomerBFF initializes a new CustomerBFF instance.
@@ -68,6 +74,20 @@ func NewCustomerBFF(bllClient customerbllv1.CustomerBLLServiceClient, logger *sl
 	}
 	turnAuthSecret := os.Getenv("TURN_AUTH_SECRET")
 
+	isProd := os.Getenv("ENV") == "production" || os.Getenv("OCI_ENV") == "production"
+
+	oidcCfg := OIDCConfig{
+		Issuer:         strings.TrimSpace(os.Getenv("ZITADEL_ISSUER")),
+		ClientID:       strings.TrimSpace(os.Getenv("ZITADEL_CLIENT_ID")),
+		ClientSecret:   os.Getenv("ZITADEL_CLIENT_SECRET"),
+		PublicURL:      strings.TrimSpace(os.Getenv("CUSTOMER_PUBLIC_URL")),
+		Scopes:         strings.TrimSpace(os.Getenv("ZITADEL_SCOPES")),
+		AuthPath:       strings.TrimSpace(os.Getenv("ZITADEL_AUTH_PATH")),
+		TokenPath:      strings.TrimSpace(os.Getenv("ZITADEL_TOKEN_PATH")),
+		UserinfoPath:   strings.TrimSpace(os.Getenv("ZITADEL_USERINFO_PATH")),
+		EndSessionPath: strings.TrimSpace(os.Getenv("ZITADEL_END_SESSION_PATH")),
+	}
+
 	return &CustomerBFF{
 		bllClient:        bllClient,
 		sessions:         sess,
@@ -78,7 +98,35 @@ func NewCustomerBFF(bllClient customerbllv1.CustomerBLLServiceClient, logger *sl
 		searchClient:     sClient,
 		turnServerHost:   turnServerHost,
 		turnAuthSecret:   turnAuthSecret,
+		isProd:           isProd,
+		oidcConfig:       oidcCfg,
+		oidcStates:       NewValkeyOIDCStore(valkeyAddr, valkeyPass, 0, logger),
+		oidcTokens:       NewValkeyOIDCStore(valkeyAddr, valkeyPass, 0, logger),
+		oidcHTTPClient:   &http.Client{Timeout: 10 * time.Second},
 	}
+}
+
+// SetIsProd toggles the production authentication policy: self-asserted login
+// is strictly forbidden in production (mirrors the employee BFF policy).
+func (b *CustomerBFF) SetIsProd(isProd bool) {
+	b.isProd = isProd
+}
+
+// SetOIDCConfig replaces the ZITADEL OIDC Relying-Party configuration.
+func (b *CustomerBFF) SetOIDCConfig(cfg OIDCConfig) {
+	b.oidcConfig = cfg
+}
+
+// SetOIDCStores replaces the OIDC state and token stores (tests/local dev).
+func (b *CustomerBFF) SetOIDCStores(states, tokens oidcStore) {
+	b.oidcStates = states
+	b.oidcTokens = tokens
+}
+
+// SetOIDCHTTPClient replaces the HTTP client used for ZITADEL token exchange
+// and userinfo calls (tests point it at a fake IdP).
+func (b *CustomerBFF) SetOIDCHTTPClient(client *http.Client) {
+	b.oidcHTTPClient = client
 }
 
 func (b *CustomerBFF) SetIdempotencyStore(store *cachevalkey.IdempotencyStore) {

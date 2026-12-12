@@ -81,7 +81,9 @@ func GetCSRFCookie(r *http.Request, primaryName string) string {
 	return ""
 }
 
-// SetCSRFCookie sets the non-HttpOnly double-submit CSRF cookie.
+// SetCSRFCookie sets the non-HttpOnly double-submit CSRF cookie. The cookie
+// is marked Secure: the double-submit token travels on state-changing
+// requests and must never be sent over plaintext HTTP (RFC 6265bis).
 func SetCSRFCookie(w http.ResponseWriter, cookieName, token string) {
 	if cookieName == "" {
 		cookieName = "csrf_token"
@@ -91,6 +93,7 @@ func SetCSRFCookie(w http.ResponseWriter, cookieName, token string) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: false, // Readable by frontend JS for X-CSRF-Token double-submit header
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
 }

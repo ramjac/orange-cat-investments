@@ -1,5 +1,33 @@
 <template>
-  <div class="container">
+  <div class="container" v-if="!authChecked">
+    <div class="auth-gate-card">
+      <h2 style="color: var(--secondary-color, #ea580c);">🐱 Orange Cat Investments</h2>
+      <p class="subtext">Checking your secure session…</p>
+    </div>
+  </div>
+
+  <!-- UNAUTHENTICATED GATE: ZITADEL OIDC is the exclusive sign-in path.
+       There is deliberately no 1-click persona bypass (README 7.53). -->
+  <div class="container" v-else-if="!session">
+    <div class="auth-gate-card">
+      <h2 style="color: var(--secondary-color, #ea580c);">🐱 Orange Cat Investments</h2>
+      <p class="subtext">Customer Investor Portal — Portfolio, Live Habitat Stream & Momentum Trading</p>
+      <p class="subtext">Sign in securely with your OCI investor identity (ZITADEL OIDC).</p>
+      <div v-if="authError" class="alert-error" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; border-radius: 0.5rem; padding: 0.6rem 0.9rem; font-size: 0.85rem;">
+        {{ authError }}
+      </div>
+      <div style="display: flex; gap: 0.75rem; justify-content: center; margin-top: 1rem;">
+        <button class="btn-primary" style="width: auto; padding: 0.7rem 1.5rem;" @click="startOidcLogin">
+          🔐 Sign in with ZITADEL
+        </button>
+        <button class="btn-secondary" style="width: auto; padding: 0.7rem 1.5rem;" @click="showRegisterModal = true">
+          ✨ Register New Account
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container" v-else>
     <header>
       <div class="brand">
         <span class="brand-icon">🐱</span>
@@ -34,19 +62,16 @@
         </div>
       </div>
       <div class="user-profile">
-        <div class="avatar">{{ currentPersona === 'arthur' ? 'AP' : 'CS' }}</div>
+        <div class="avatar">{{ userInitials }}</div>
         <div class="user-info">
-          <h4>{{ portfolio.customer_name || (currentPersona === 'arthur' ? 'Arthur Pendelton' : 'Chloe Spark') }}</h4>
-          <span>{{ portfolio.account_name || (currentPersona === 'arthur' ? 'Long-Term Value Investor' : 'Short-Term Momentum Alpha Trader') }}</span>
+          <h4>{{ session?.name || 'OCI Investor' }}</h4>
+          <span>{{ session?.email || '' }}</span>
         </div>
         <a href="https://status.oci.local" target="_blank" class="switch-persona-btn" style="text-decoration: none; color: #4ade80; display: inline-flex; align-items: center; gap: 4px;" title="Real-Time System Uptime & Status">
           🟢 Status
         </a>
-        <button class="switch-persona-btn" @click="togglePersona" style="margin-right: 0.5rem;">
-          Switch Persona
-        </button>
-        <button class="switch-persona-btn" style="background: var(--secondary-color, #ea580c); color: white;" @click="showRegisterModal = true">
-          ✨ Register New Account
+        <button class="switch-persona-btn" style="margin-right: 0.5rem;" @click="handleSignOut">
+          Sign Out
         </button>
       </div>
     </header>
@@ -575,15 +600,15 @@
               v-for="msg in ticketComments"
               :key="msg.comment_id"
               :style="{
-                background: msg.author_username === portfolio.customer_name || msg.author_username === currentPersona ? '#0f172a' : '#1e293b',
-                border: msg.author_username === portfolio.customer_name || msg.author_username === currentPersona ? '1px solid #334155' : '1px solid #0284c7',
+                background: msg.author_username === portfolio.customer_name || msg.author_username === sessionName ? '#0f172a' : '#1e293b',
+                border: msg.author_username === portfolio.customer_name || msg.author_username === sessionName ? '1px solid #334155' : '1px solid #0284c7',
                 borderRadius: '0.5rem',
                 padding: '0.75rem'
               }"
             >
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem;">
                 <strong style="font-size: 0.8rem; color: #38bdf8;">
-                  {{ msg.author_username === portfolio.customer_name || msg.author_username === currentPersona ? 'You (' + msg.author_username + ')' : '🛡️ ' + msg.author_username + ' (OCI Support Desk)' }}
+                  {{ msg.author_username === portfolio.customer_name || msg.author_username === sessionName ? 'You (' + msg.author_username + ')' : '🛡️ ' + msg.author_username + ' (OCI Support Desk)' }}
                 </strong>
                 <span style="font-size: 0.7rem; color: #94a3b8;">{{ formatDate(msg.created_at) }}</span>
               </div>
@@ -880,13 +905,14 @@
           <button class="btn-secondary" style="padding: 0.25rem 0.5rem;" @click="showRegisterModal = false">✕</button>
         </div>
         <p class="subtext">
-          Onboard directly to OCI with automated ZITADEL OIDC identity creation, NIST-compliant password validation, and instant zero-balance portfolio generation.
+          Onboard directly to OCI with a zero-balance investment portfolio. After registration you sign in
+          through ZITADEL OIDC — there is no password-only or 1-click bypass.
         </p>
 
         <form @submit.prevent="handleRegisterCustomer" style="display: flex; flex-direction: column; gap: 0.85rem;">
           <div class="form-group" style="margin: 0;">
             <label>Legal Full Name *</label>
-            <input v-model="registerForm.name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
+            <input v-model="registerForm.full_name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
           </div>
 
           <div class="form-group" style="margin: 0;">
@@ -910,13 +936,24 @@
           </div>
 
           <div class="form-group" style="margin: 0;">
-            <label>Linked Bank Account (ACH via Plaid) *</label>
-            <input v-model="registerForm.bank_account" required class="form-control" placeholder="e.g. Chase Premier Checking (****4821)" />
+            <label>Linked Bank Account (Plaid public token)</label>
+            <input v-model="registerForm.bank_public_token" class="form-control" placeholder="public-sandbox-… (Plaid link token)" />
+            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
+              Optional. Exchange a Plaid public token to link ACH funding at onboarding.
+            </div>
+          </div>
+
+          <div class="form-group" style="margin: 0;">
+            <label>Target Fund</label>
+            <input v-model="registerForm.target_fund" class="form-control" placeholder="e.g. OCI Alpha Growth Fund" />
           </div>
 
           <div class="form-group" style="margin: 0;">
             <label>Initial Cash Deposit (USD)</label>
             <input v-model.number="registerForm.initial_deposit" type="number" step="100" min="0" class="form-control" placeholder="0.00" />
+            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
+              Optional. Executed as a one-time ACH deposit against your new portfolio.
+            </div>
           </div>
 
           <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
@@ -1009,7 +1046,12 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 
-const currentPersona = ref('arthur');
+// Auth state (README 7.53): ZITADEL OIDC is the exclusive sign-in path.
+// The browser only ever holds the opaque __Host-customer-session cookie;
+// ZITADEL tokens stay server-side (Valkey) and are never exposed here.
+const authChecked = ref(false);
+const session = ref(null);
+const authError = ref('');
 const currentTab = ref('portfolio');
 const toastMessage = ref('');
 const isSubmittingOrder = ref(false);
@@ -1162,11 +1204,15 @@ const taxYear = ref(2025);
 // Lifecycle & Privacy State
 const showRegisterModal = ref(false);
 const isRegistering = ref(false);
+// Keys match the Customer BFF contract (full_name / bank_public_token);
+// the initial deposit is executed as a one-time ACH deposit right after
+// the zero-balance portfolio is created.
 const registerForm = ref({
-  name: '',
+  full_name: '',
   email: '',
   password: '',
-  bank_account: 'Chase Premier Checking (****4821)',
+  bank_public_token: '',
+  target_fund: '',
   initial_deposit: 0
 });
 
@@ -1415,21 +1461,97 @@ function setupMockVideoStream() {
   }
 }
 
-async function loginSession(customerID, name, email) {
+const sessionName = computed(() => session.value?.name || '');
+const customerId = computed(() => session.value?.customer_id || '');
+const userInitials = computed(() => {
+  const parts = (session.value?.name || '').split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '??';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+});
+
+function readCsrfCookie() {
+  const match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+// checkSession resolves the opaque session cookie against the BFF. The
+// ?auth=success / ?auth_error=... query params are surfaced from the OIDC
+// callback redirect and then stripped from the URL.
+async function checkSession() {
+  authError.value = '';
   try {
-    const res = await fetch('/api/v1/customer/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customer_id: customerID, name, email })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.csrf_token) {
-        csrfToken.value = data.csrf_token;
+    const params = new URLSearchParams(window.location.search);
+    const authErr = params.get('auth_error');
+    const authOk = params.get('auth');
+    if (authErr || authOk === 'success') {
+      if (authErr) {
+        authError.value = `Sign-in failed (${authErr}). Please try again.`;
       }
+      params.delete('auth_error');
+      params.delete('auth');
+      const qs = params.toString();
+      window.history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : ''));
+    }
+  } catch (e) {}
+
+  try {
+    const res = await fetch('/api/v1/customer/auth/session', { credentials: 'same-origin' });
+    if (res.ok) {
+      session.value = await res.json();
+      csrfToken.value = readCsrfCookie();
+    } else {
+      session.value = null;
     }
   } catch (e) {
-    if (!csrfToken.value) csrfToken.value = 'oci-dev-csrf-token';
+    session.value = null;
+  } finally {
+    authChecked.value = true;
+  }
+}
+
+// startOidcLogin hands the browser to the Customer BFF OIDC endpoint, which
+// redirects to the ZITADEL authorization endpoint (Authorization Code + PKCE).
+function startOidcLogin() {
+  window.location.assign('/api/v1/customer/auth/oidc/login');
+}
+
+// handleSignOut clears the local session, then follows the RP-initiated
+// logout URL so the ZITADEL IdP session is terminated as well.
+async function handleSignOut() {
+  try {
+    const res = await fetch('/api/v1/customer/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': csrfToken.value }
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      session.value = null;
+      csrfToken.value = '';
+      if (data.logout_url) {
+        window.location.assign(data.logout_url);
+        return;
+      }
+    }
+  } catch (e) {}
+  window.location.assign('/');
+}
+
+async function loadAuthenticatedData() {
+  fetchPortfolio();
+  fetchTradeLogs();
+  fetchStreams();
+  fetchDeposits();
+  fetchAPIKeys();
+  fetchWebhooks();
+  fetchESGTransparency();
+  fetchZoomieIndex();
+  fetchTickerData();
+  fetchCustomerTickets();
+  fetchStatements();
+  if (currentTab.value === 'stream') {
+    initWebRTCStream();
   }
 }
 
@@ -1446,8 +1568,9 @@ async function fetchESGTransparency() {
 }
 
 async function fetchPortfolio() {
+  if (!customerId.value) return;
   try {
-    const res = await fetch(`/api/v1/customer/portfolio?customer_id=${currentPersona.value}`);
+    const res = await fetch(`/api/v1/customer/portfolio?customer_id=${encodeURIComponent(customerId.value)}`, { credentials: 'same-origin' });
     if (res.ok) {
       const data = await res.json();
       if (data && data.portfolio_id) {
@@ -1551,30 +1674,6 @@ async function fetchTickerData() {
       }
     }
   } catch (e) {}
-}
-
-async function togglePersona() {
-  if (currentPersona.value === 'arthur') {
-    currentPersona.value = 'chloe';
-    currentTab.value = 'trading';
-    await loginSession('018e0000-0000-7000-8000-000000000098', 'Chloe Spark', 'chloe@oci.local');
-    fetchPortfolio();
-    fetchTradeLogs();
-    selectedTicket.value = null;
-    fetchCustomerTickets();
-    fetchStatements();
-    showToast('Switched to Chloe Spark (Momentum Trader mode)');
-  } else {
-    currentPersona.value = 'arthur';
-    currentTab.value = 'portfolio';
-    await loginSession('018e0000-0000-7000-8000-000000000099', 'Arthur Pendelton', 'arthur@oci.local');
-    fetchPortfolio();
-    fetchTradeLogs();
-    selectedTicket.value = null;
-    fetchCustomerTickets();
-    fetchStatements();
-    showToast('Switched to Arthur Pendelton (Long-Term Investor mode)');
-  }
 }
 
 function generateIdempotencyKey() {
@@ -1932,28 +2031,49 @@ async function handleRegisterCustomer() {
     return;
   }
   isRegistering.value = true;
+  const initialDeposit = Number(registerForm.value.initial_deposit || 0);
   try {
     const res = await fetch('/api/v1/customer/auth/register', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: registerForm.value.name,
+        full_name: registerForm.value.full_name,
         email: registerForm.value.email,
         password: registerForm.value.password,
-        bank_account: registerForm.value.bank_account,
-        initial_deposit_usd: registerForm.value.initial_deposit || 0
+        bank_public_token: registerForm.value.bank_public_token || undefined,
+        target_fund: registerForm.value.target_fund || undefined
       })
     });
     if (res.ok) {
       const data = await res.json();
-      showToast(`Account successfully registered! Welcome, ${data.name}`);
+      if (data.csrf_token) csrfToken.value = data.csrf_token;
+      if (data.session) session.value = data.session;
+      showToast(`Account successfully registered! Welcome, ${data.session?.name || registerForm.value.full_name}`);
       showRegisterModal.value = false;
-      registerForm.value = { name: '', email: '', password: '', bank_account: 'Chase Premier Checking (****4821)', initial_deposit: 0 };
-      if (data.portfolio && data.portfolio.portfolio_id) {
-        portfolio.value = data.portfolio;
+      registerForm.value = { full_name: '', email: '', password: '', bank_public_token: '', target_fund: '', initial_deposit: 0 };
+
+      // Initial deposit rides the authenticated ACH deposit endpoint against
+      // the freshly created zero-balance portfolio.
+      const portfolioId = data.result?.portfolio_id;
+      if (initialDeposit > 0 && portfolioId) {
+        try {
+          await fetch('/api/v1/customer/deposits', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': csrfToken.value
+            },
+            body: JSON.stringify({
+              portfolio_id: portfolioId,
+              amount_usd: initialDeposit,
+              frequency: 'one_time'
+            })
+          });
+        } catch (e) {}
       }
-      fetchPortfolio();
-      fetchStatements();
+      loadAuthenticatedData();
     } else {
       const err = await res.json().catch(() => ({}));
       showToast(err.error || 'Failed to register account');
@@ -2041,25 +2161,11 @@ watch(currentTab, (newTab) => {
 });
 
 onMounted(async () => {
-  if (currentPersona.value === 'chloe') {
-    await loginSession('018e0000-0000-7000-8000-000000000098', 'Chloe Spark', 'chloe@oci.local');
-  } else {
-    await loginSession('018e0000-0000-7000-8000-000000000099', 'Arthur Pendelton', 'arthur@oci.local');
-  }
-  fetchPortfolio();
-  fetchTradeLogs();
-  fetchStreams();
-  fetchDeposits();
-  fetchAPIKeys();
-  fetchWebhooks();
-  fetchESGTransparency();
-  fetchZoomieIndex();
-  fetchTickerData();
-  fetchCustomerTickets();
-  fetchStatements();
-  if (currentTab.value === 'stream') {
-    initWebRTCStream();
-  }
+  // No auto-login: the portal renders an auth gate until a real ZITADEL OIDC
+  // session cookie is presented (README 7.53, zero 1-click bypass).
+  await checkSession();
+  if (!session.value) return;
+  loadAuthenticatedData();
 });
 
 onUnmounted(() => {

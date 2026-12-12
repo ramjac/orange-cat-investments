@@ -88,9 +88,9 @@ spec:
             - "-c"
             - "archive_mode=on"
             - "-c"
-            - "archive_timeout=60s"
+            - "archive_timeout=300s"
             - "-c"
-            - "archive_command=mkdir -p /var/lib/postgresql/wal_archive && test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f # pgbackrest"
+            - "archive_command=mkdir -p /var/lib/postgresql/wal_archive && test ! -f /var/lib/postgresql/wal_archive/%f && (cp %p /var/lib/postgresql/wal_archive/.%f.tmp && mv /var/lib/postgresql/wal_archive/.%f.tmp /var/lib/postgresql/wal_archive/%f || { rm -f /var/lib/postgresql/wal_archive/.%f.tmp; exit 1; }) # pgbackrest"
           ports:
             - containerPort: 5432
               name: postgres
@@ -192,7 +192,9 @@ spec:
             - -ec
             - |
               mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest /pgbackrest-metrics
-              printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+              stanza_repair_authorized="${PGBACKREST_STANZA_REPAIR:-}"
+              unset PGBACKREST_STANZA_REPAIR
+              printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_pg_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
               mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
               # Render pgbackrest.conf from the template using the managed
               # cipher passphrase so the encryption key never appears in a
@@ -246,7 +248,7 @@ spec:
                 # quarantine every object under a timestamped sibling prefix
                 # via server-side copies before any original is deleted, so
                 # the old repository stays restorable.
-                if [ "${PGBACKREST_STANZA_REPAIR:-}" != "yes" ]; then
+                if [ "${stanza_repair_authorized}" != "yes" ]; then
                   echo "stanza-repair: requested (${repair_reason}) but PGBACKREST_STANZA_REPAIR is not set to yes; refusing to touch repository objects" >&2
                   return 1
                 fi
@@ -505,6 +507,15 @@ spec:
                   ok=1
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] || continue
+                    seg="$(basename "$wal")"
+                    if [ "${#seg}" -eq 24 ]; then
+                      staged_size="$(stat -c %s "$wal" 2>/dev/null || wc -c < "$wal" 2>/dev/null || echo 0)"
+                      if [ "${staged_size:-0}" -lt 16777216 ] && [ -f "/var/lib/postgresql/data/pgdata/pg_wal/${seg}" ]; then
+                        echo "wal-archive: removing truncated staged segment ${seg} (${staged_size} bytes); intact copy exists in pg_wal" >&2
+                        rm -f -- "$wal"
+                        continue
+                      fi
+                    fi
                     if pgbackrest --stanza=oci archive-push "$wal"; then
                       rm -f "$wal"
                     else
@@ -514,6 +525,10 @@ spec:
                   queued=0
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] && queued=$((queued+1))
+                  done
+                  pg_wal_ready=0
+                  for ready in /var/lib/postgresql/data/pgdata/pg_wal/archive_status/*.ready; do
+                    [ -f "$ready" ] && pg_wal_ready=$((pg_wal_ready+1))
                   done
                   # Phase 17 (7.68) bounded routine drain: when the queue is
                   # deep, delete staged segments only after per-segment
@@ -549,7 +564,7 @@ spec:
                   if [ "$ok" = "1" ] && [ -n "$verified" ]; then
                     status=1
                   fi
-                  printf "pgbackrest_wal_archive_status %d\npgbackrest_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$status" "$queued" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+                  printf "pgbackrest_wal_archive_status %d\npgbackrest_wal_ready_files %d\npgbackrest_pg_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$status" "$queued" "$pg_wal_ready" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
                   mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
                   sleep 2
                 done
@@ -720,6 +735,7 @@ spec:
               set -e
               echo "Starting OCI Core PostgreSQL automated backup..."
               pg_dump -h postgres-core-backend -U "${POSTGRES_USER}" -d oci -F c -b -v -f /backups/oci_core_backup_$(date +%Y%m%d_%H%M%S).dump
+              find /backups -maxdepth 1 -name 'oci_core_backup_*.dump' -mtime +7 -delete
               echo "OCI Core database backup completed successfully!"
             env:
             - name: POSTGRES_USER

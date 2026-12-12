@@ -165,6 +165,7 @@ The original README acceptance target (`>100 GiB` free) was superseded by the op
 | 4 | **Fix the PgBackRest `ERROR: [029]` cipher mismatch** — `scripts/init-openbao.sh` keeps the repository cipher stable in OpenBao KV, and the `pgbackrest` sidecars self-heal (`stanza-repair` + bounded WAL drain) | Code/config | **Implemented** | Removes the `40+ GB` WAL backlog source |
 | 5 | **Ephemeral-storage `requests`/`limits` on high-growth pods** — postgres `{core,dev,internal}` manifests, `forgejo-runner` (runner + DinD daemon), `:32000` registry addon (patched by `scripts/deploy-k8s.sh`), retention CronJob containers | Manifest | **Implemented** | Makes kubelet accounting correct and keeps reclaim paths schedulable under pressure |
 | 6 | **Host-level (SSH) recovery path** that does not depend on evicted pods — `scripts/recover-node-disk.sh` (§5) | Script/runbook | **Implemented** | Breaks the chicken-and-egg when the disk is already full |
+| 7 | **Atomic `archive_command` + truncated WAL self-heal + `pg_wal` backlog alerting** — `k8s/oci-{core,dev,internal}/postgres-*.yaml` & `k8s/monitoring/prometheus.yaml` | Manifest | **Implemented** | Prevents 0-byte `ENOSPC` staging files from deadlocking PostgreSQL `archive_command` / `pgbackrest` and accumulating 400+ GiB of unrecyclable `pgdata/pg_wal`; exposes `pgbackrest_pg_wal_ready_files` and bounds daily `.dump`/`.sql` files to 7 days |
 
 Keep the weekly `prune-test-node.sh` crontab (§2.2) as **defense-in-depth**; with fixes 1–6 in place it should become a rare manual fallback rather than a weekly necessity.
 

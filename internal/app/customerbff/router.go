@@ -56,7 +56,14 @@ func (b *CustomerBFF) Routes() http.Handler {
 	// Public routes
 	r.Get("/healthz", b.handleHealthCheck)
 	r.Get("/api/v1/customer/csrf", b.handleGetCSRFToken)
+	// Self-asserted login is strictly forbidden in production (handleLogin
+	// fails closed with 403 there); customers authenticate exclusively through
+	// ZITADEL OIDC (Authorization Code + PKCE). In non-production development
+	// mode it remains available for local tooling and the simulation driver.
 	r.With(loginLimiter).Post("/api/v1/customer/auth/login", b.handleLogin)
+	r.Get(oidcLoginPath, b.handleOIDCLogin)
+	r.Get(oidcCallbackPath, b.handleOIDCCallback)
+	r.Get(oidcLogoutPath, b.handleOIDCLogout)
 	r.Post("/api/v1/customer/auth/logout", b.handleLogout)
 	r.Post("/api/v1/customer/auth/register", b.handleRegister)
 	r.Get("/api/v1/customer/privacy/gdpr-certificate/{id}", b.handleGetGDPRCertificate)

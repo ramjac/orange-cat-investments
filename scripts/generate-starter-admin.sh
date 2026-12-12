@@ -99,7 +99,7 @@ if command -v kubectl &>/dev/null; then
   if kubectl get namespace oci-internal &>/dev/null; then
     kubectl create secret generic starter-admin-credentials \
       --namespace oci-internal \
-      --from-literal=ADMIN_USERNAME="admin" \
+      --from-literal=ADMIN_USERNAME="oci-admin" \
       --from-literal=ADMIN_EMAIL="admin@oci.local" \
       --from-literal=ADMIN_PASSWORD="${GENERATED_PASSWORD}" \
       --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1 || true
