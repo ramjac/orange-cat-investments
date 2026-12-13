@@ -81,6 +81,16 @@ func (b *EmployeeBFF) SetIssueTrackerURL(url string) {
 	}
 }
 
+// SetForgejoOAuth configures the Forgejo OAuth2 Authorization Code flow on
+// the auth handler. The one-time flow state is persisted in the shared cache
+// (Valkey in production, in-memory fallback) so multi-replica deployments
+// validate callbacks consistently. Call after SetCache.
+func (b *EmployeeBFF) SetForgejoOAuth(cfg ForgejoOAuthConfig, c cachevalkey.Cache) {
+	if b.authHandler != nil {
+		b.authHandler.SetForgejoOAuth(cfg, c)
+	}
+}
+
 func (b *EmployeeBFF) SetIsProd(isProd bool) {
 	b.isProd = isProd
 	if b.authHandler != nil {

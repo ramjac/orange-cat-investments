@@ -1651,7 +1651,7 @@ for pat_file in \
   "web/customer-portal/src/App.vue:startOidcLogin" \
   "web/customer-portal/src/App.vue:full_name" \
   "web/customer-portal/src/App.vue:bank_public_token" \
-  "web/customer-portal/src/App.vue:/api/v1/customer/auth/oidc/login" do
+  "web/customer-portal/src/App.vue:/api/v1/customer/auth/oidc/login"; do
   fpath="${pat_file%%:*}"
   fpat="${pat_file#*:}"
   if [ ! -f "$fpath" ] || ! grep -q "$fpat" "$fpath"; then
@@ -1725,7 +1725,7 @@ for fn in ("TestValkeyOIDCStoreStateAndTokensWithMockValkey",
 for ns in ("oci-core", "oci-dev"):
     bff = read(f"k8s/{ns}/oci-customer-bff.yaml")
     for key in ("ZITADEL_CLIENT_ID", "ZITADEL_CLIENT_SECRET"):
-        km = re.search(rf"- name: {key}\n(?:.*\n)*?          optional: (\w+)", bff)
+        km = re.search(rf"- name: {key}\n(?:.*\n)*? +optional: (\w+)", bff)
         if not km:
             errors.append(f"k8s/{ns}/oci-customer-bff.yaml missing optional secretKeyRef for {key}")
         elif km.group(1) != "true":
@@ -1736,6 +1736,123 @@ if errors:
         print("ERROR:", e)
     sys.exit(1)
 print("Phase 13 (7.53) ZITADEL OIDC customer login contracts verified.")
+PY
+then
+  failed=1
+fi
+
+# 43. Verify Phase 13 (7.54) Employee Portal Forgejo OAuth2 / Double-Submit CSRF / Live Backtesting contracts
+echo "Verifying Phase 13 (7.54) Employee Portal auth/CSRF/backtest contracts..."
+for pat_file in \
+  "internal/app/employeebff/forgejo_oauth.go:/login/oauth/authorize" \
+  "internal/app/employeebff/forgejo_oauth.go:/login/oauth/access_token" \
+  "internal/app/employeebff/forgejo_oauth.go:/api/v1/employee/auth/forgejo/oidc/login" \
+  "internal/app/employeebff/forgejo_oauth.go:/api/v1/employee/auth/forgejo/oidc/callback" \
+  "internal/app/employeebff/auth_handlers.go:HandleForgejoOAuthLogin" \
+  "internal/app/employeebff/auth_handlers.go:HandleForgejoOAuthCallback" \
+  "internal/app/employeebff/auth_handlers.go:SetForgejoOAuth" \
+  "cmd/employee-bff/main.go:FORGEJO_OAUTH_CLIENT_ID" \
+  "cmd/employee-bff/main.go:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "cmd/employee-bff/main.go:EMPLOYEE_PORTAL_URL" \
+  "k8s/oci-core/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_ID" \
+  "k8s/oci-core/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "k8s/oci-dev/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_ID" \
+  "k8s/oci-dev/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "scripts/provision-forgejo-oauth-app.sh:FORGEJO_OAUTH_CLIENT_ID" \
+  "web/employee-portal/src/App.vue:apiFetch" \
+  "web/employee-portal/src/App.vue:/api/v1/employee/auth/forgejo/oidc/login" \
+  "web/employee-portal/src/App.vue:/api/v1/core-invest/backtesting/runs"; do
+  fpath="${pat_file%%:*}"
+  fpat="${pat_file#*:}"
+  if [ ! -f "$fpath" ] || ! grep -q "$fpat" "$fpath"; then
+    echo "ERROR: $fpath missing expected Phase 13 (7.54) symbol: $fpat"
+    failed=1
+  fi
+done
+if [ ! -x scripts/provision-forgejo-oauth-app.sh ]; then
+  echo "ERROR: scripts/provision-forgejo-oauth-app.sh must exist and be executable"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+app = read("web/employee-portal/src/App.vue")
+
+# Shared double-submit CSRF boundary: every mutating portal call routes through
+# apiFetch, which attaches same-origin credentials and the X-CSRF-Token header.
+af = re.search(r"async function apiFetch\(.*?\n}", app, re.S)
+if not af:
+    errors.append("App.vue missing the apiFetch shared fetch wrapper (7.54)")
+else:
+    body = af.group(0)
+    if "X-CSRF-Token" not in body:
+        errors.append("apiFetch must attach the X-CSRF-Token header (7.54)")
+    if "credentials: 'same-origin'" not in body:
+        errors.append("apiFetch must send same-origin credentials (7.54)")
+
+# Offline gate: no raw fetch( may issue a mutating method outside apiFetch, so
+# every POST/PUT/PATCH/DELETE carries the double-submit CSRF token.
+MUT = re.compile(r"method:\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]", re.I)
+for m in re.finditer(r"(?<![A-Za-z])fetch\(", app):
+    window = app[m.start():m.start() + 300]
+    if MUT.search(window):
+        errors.append("raw fetch( with a mutating method found; route mutations through apiFetch (7.54)")
+
+# Offline gate: the backtest must hit the real BFF endpoint with no Math.random
+# simulation mock remaining.
+rb = re.search(r"async function runBacktest\(.*?\n}", app, re.S)
+if not rb:
+    errors.append("App.vue missing runBacktest (7.54)")
+else:
+    rbbody = rb.group(0)
+    if "Math.random" in rbbody:
+        errors.append("runBacktest still contains a Math.random backtest mock (7.54)")
+    if "/api/v1/core-invest/backtesting/runs" not in rbbody:
+        errors.append("runBacktest must call the real backtesting endpoint (7.54)")
+
+# Offline gate: employeebff unit tests must cover the OAuth2 flow, one-time
+# state, CSRF cookie seeding, and double-submit CSRF enforcement.
+ot = read("internal/app/employeebff/forgejo_oauth_test.go")
+for fn in ("TestForgejoOAuthConfigAuthorizeURL",
+           "TestForgejoStateStoreRoundTripAndOneTimeUse",
+           "TestHandleForgejoOAuthLoginRedirectsAndPersistsState",
+           "TestHandleForgejoOAuthCallbackHappyPath",
+           "TestHandleForgejoOAuthCallbackStateReplay",
+           "TestEstablishForgejoSessionSeedsCSRFCookie",
+           "TestCSRFProtectMiddlewareDoubleSubmit",
+           "TestRegisterAuthRoutesIncludesOAuthEndpoints"):
+    if f"func {fn}(" not in ot:
+        errors.append(f"forgejo_oauth_test.go missing {fn} (7.54 verification gate)")
+
+# OAuth client credentials are optional secretKeyRefs so the BFF fails safe
+# (OAuth endpoints return 503) until scripts/provision-forgejo-oauth-app.sh runs.
+for ns in ("oci-core", "oci-dev"):
+    bff = read(f"k8s/{ns}/oci-employee-bff.yaml")
+    for key in ("FORGEJO_OAUTH_CLIENT_ID", "FORGEJO_OAUTH_CLIENT_SECRET"):
+        idx = bff.find(f"- name: {key}\n")
+        if idx == -1:
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml missing env {key}")
+            continue
+        om = re.search(r"optional:\s*(\w+)", bff[idx:idx + 300])
+        if not om:
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml missing optional secretKeyRef for {key}")
+        elif om.group(1) != "true":
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.54) Employee Portal auth/CSRF/backtest contracts verified.")
 PY
 then
   failed=1

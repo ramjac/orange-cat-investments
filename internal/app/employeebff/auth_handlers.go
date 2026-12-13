@@ -1,28 +1,43 @@
 package employeebff
 
 import (
+	crand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	cachevalkey "github.com/orange-cat-investments/oci/pkg/cache/valkey"
 )
 
 type AuthHandler struct {
-	store      SessionStore
-	forgejoURL string
-	httpClient *http.Client
-	isProd     bool
+	store       SessionStore
+	forgejoURL  string
+	httpClient  *http.Client
+	isProd      bool
+	oauthCfg    ForgejoOAuthConfig
+	oauthStates forgejoStateStore
 }
 
 func NewAuthHandler(store SessionStore, forgejoURL string, isProd bool) *AuthHandler {
 	return &AuthHandler{
-		store:      store,
-		forgejoURL: strings.TrimRight(forgejoURL, "/"),
-		httpClient: &http.Client{Timeout: 10 * time.Second},
-		isProd:     isProd,
+		store:       store,
+		forgejoURL:  strings.TrimRight(forgejoURL, "/"),
+		httpClient:  &http.Client{Timeout: 10 * time.Second},
+		isProd:      isProd,
+		oauthStates: NewForgejoStateStore(nil),
 	}
+}
+
+// SetForgejoOAuth configures the Forgejo OAuth2 Authorization Code flow and
+// wires the one-time flow state store onto the shared cache.
+func (h *AuthHandler) SetForgejoOAuth(cfg ForgejoOAuthConfig, cache cachevalkey.Cache) {
+	h.oauthCfg = cfg
+	h.oauthStates = NewForgejoStateStore(cache)
 }
 
 func (h *AuthHandler) RegisterAuthRoutes(mux *http.ServeMux) {
@@ -32,6 +47,10 @@ func (h *AuthHandler) RegisterAuthRoutes(mux *http.ServeMux) {
 
 	// Forgejo-authenticated login endpoint (production & dev)
 	mux.HandleFunc("POST /api/v1/employee/auth/forgejo/login", h.HandleForgejoLogin)
+
+	// Forgejo OAuth2 Authorization Code flow (browser redirect based).
+	mux.HandleFunc("GET "+forgejoOAuthLoginPath, h.HandleForgejoOAuthLogin)
+	mux.HandleFunc("GET "+forgejoOAuthCallbackPath, h.HandleForgejoOAuthCallback)
 
 	// Self-asserted login is strictly forbidden in production.
 	// Only register self-asserted login in non-production development/test modes.
@@ -105,35 +124,46 @@ func (h *AuthHandler) HandleForgejoLogin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var forgejoUser struct {
-		ID       int64  `json:"id"`
-		UserName string `json:"username"`
-		Email    string `json:"email"`
-		FullName string `json:"full_name"`
-		IsAdmin  bool   `json:"is_admin"`
-	}
+	var forgejoUser forgejoUserProfile
 	if err := json.NewDecoder(resp.Body).Decode(&forgejoUser); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "failed to parse Forgejo identity response"})
 		return
 	}
 
-	role := "engineering"
-	dept := "Engineering & Operations"
-	if forgejoUser.IsAdmin {
-		role = "admin"
-		dept = "Executive Leadership"
-	}
-	name := forgejoUser.FullName
-	if name == "" {
-		name = forgejoUser.UserName
-	}
-
-	session, err := h.store.Create(fmt.Sprintf("emp-%s", forgejoUser.UserName), forgejoUser.Email, name, role, dept)
+	session, csrfToken, err := h.establishForgejoSession(w, r, &forgejoUser)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "failed to create employee session"})
 		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":     "authenticated",
+		"session":    session,
+		"csrf_token": csrfToken,
+	})
+}
+
+// establishForgejoSession creates the Valkey-backed employee session for an
+// authenticated Forgejo identity, sets the opaque session cookies, and seeds
+// the double-submit CSRF cookie.
+func (h *AuthHandler) establishForgejoSession(w http.ResponseWriter, r *http.Request, profile *forgejoUserProfile) (*EmployeeSession, string, error) {
+	role := "engineering"
+	dept := "Engineering & Operations"
+	if profile.IsAdmin {
+		role = "admin"
+		dept = "Executive Leadership"
+	}
+	name := profile.FullName
+	if name == "" {
+		name = profile.UserName
+	}
+
+	session, err := h.store.Create(fmt.Sprintf("emp-%s", profile.UserName), profile.Email, name, role, dept)
+	if err != nil {
+		return nil, "", err
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -158,13 +188,104 @@ func (h *AuthHandler) HandleForgejoLogin(w http.ResponseWriter, r *http.Request)
 	csrfToken, _ := GenerateRandomToken(16)
 	SetCSRFCookie(w, csrfToken)
 	w.Header().Set("X-CSRF-Token", csrfToken)
+	return session, csrfToken, nil
+}
 
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":     "authenticated",
-		"session":    session,
-		"csrf_token": csrfToken,
-	})
+// HandleForgejoOAuthLogin redirects the browser to the Forgejo OAuth2
+// authorization endpoint (Authorization Code flow), persisting a one-time
+// state bound to the exact callback redirect URI.
+func (h *AuthHandler) HandleForgejoOAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if !h.oauthCfg.Enabled() || h.forgejoURL == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Forgejo OAuth2 identity provider is not configured"})
+		return
+	}
+
+	stateBytes := make([]byte, forgejoOAuthStateBytes)
+	if _, err := crand.Read(stateBytes); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "failed to generate OAuth state"})
+		return
+	}
+	state := hex.EncodeToString(stateBytes)
+
+	redirectURI := h.oauthCfg.redirectURIFor(r)
+	if h.oauthStates == nil {
+		h.oauthStates = NewForgejoStateStore(nil)
+	}
+	if err := h.oauthStates.SaveState(r.Context(), state, &forgejoOAuthStateBinding{RedirectURI: redirectURI}, forgejoOAuthStateTTL); err != nil {
+		slog.Error("failed to persist Forgejo OAuth state", "error", err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "failed to initiate OAuth flow"})
+		return
+	}
+
+	http.Redirect(w, r, h.oauthCfg.authorizeURL(h.forgejoURL, redirectURI, state), http.StatusFound)
+}
+
+// HandleForgejoOAuthCallback completes the Forgejo OAuth2 Authorization Code
+// flow: it validates and consumes the one-time state, exchanges the
+// authorization code for an access token, resolves the Forgejo identity,
+// establishes the employee session, and hands the browser back to the portal.
+func (h *AuthHandler) HandleForgejoOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if !h.oauthCfg.Enabled() || h.forgejoURL == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Forgejo OAuth2 identity provider is not configured"})
+		return
+	}
+
+	portalBase := h.portalRedirectBase()
+	fail := func(code string) {
+		q := url.Values{}
+		q.Set("auth_error", code)
+		http.Redirect(w, r, portalBase+"/?"+q.Encode(), http.StatusFound)
+	}
+
+	query := r.URL.Query()
+	if query.Get("error") != "" {
+		slog.Warn("Forgejo OAuth provider denied authorization", "provider_error", query.Get("error"))
+		fail("provider_denied")
+		return
+	}
+
+	state := query.Get("state")
+	code := query.Get("code")
+	if state == "" || code == "" {
+		fail("missing_state_or_code")
+		return
+	}
+
+	binding, ok := h.oauthStates.ConsumeState(r.Context(), state)
+	if !ok || binding == nil {
+		fail("state_validation_failed")
+		return
+	}
+
+	accessToken, err := h.exchangeForgejoCode(r, code, binding.RedirectURI)
+	if err != nil {
+		slog.Warn("Forgejo OAuth code exchange failed", "error", err)
+		fail("token_exchange_failed")
+		return
+	}
+
+	profile, err := h.fetchForgejoUser(r, accessToken)
+	if err != nil {
+		slog.Warn("Forgejo OAuth identity resolution failed", "error", err)
+		fail("identity_fetch_failed")
+		return
+	}
+
+	if _, _, err := h.establishForgejoSession(w, r, profile); err != nil {
+		slog.Error("failed to create employee session from Forgejo OAuth identity", "error", err)
+		fail("session_creation_failed")
+		return
+	}
+
+	http.Redirect(w, r, portalBase+"/?auth=forgejo_success", http.StatusFound)
 }
 
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {

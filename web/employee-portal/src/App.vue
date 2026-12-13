@@ -1,5 +1,41 @@
 <template>
-  <div class="container">
+  <div class="container" v-if="!authChecked">
+    <div class="auth-gate-card">
+      <h2 style="color: var(--secondary-color, #ea580c);">🐈 Orange Cat Investments</h2>
+      <p class="subtext">Checking your secure session…</p>
+    </div>
+  </div>
+
+  <!-- UNAUTHENTICATED GATE: Forgejo is the exclusive employee sign-in path
+       (OAuth2 Authorization Code redirect or credential login), README 7.54.
+       There is deliberately no 1-click persona bypass. -->
+  <div class="container" v-else-if="!session">
+    <div class="auth-gate-card">
+      <h2 style="color: var(--secondary-color, #ea580c);">🐈 Orange Cat Investments</h2>
+      <p class="subtext">Employee Portal — Operations, Care &amp; Quantitative Workbench</p>
+      <p class="subtext">Sign in with your OCI employee identity (Forgejo).</p>
+      <div v-if="authError" class="auth-error-banner" role="alert">{{ authError }}</div>
+      <div class="auth-gate-actions">
+        <button class="btn-primary" @click="startForgejoLogin">🔐 Sign in with Forgejo</button>
+        <button class="btn-secondary" @click="showCredentialLogin = !showCredentialLogin">🔑 Username &amp; Password</button>
+      </div>
+      <form v-if="showCredentialLogin" class="auth-credential-form" @submit.prevent="submitCredentialLogin">
+        <div class="form-group">
+          <label>Forgejo Username</label>
+          <input type="text" class="form-control" v-model="credentialForm.username" autocomplete="username" required />
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" class="form-control" v-model="credentialForm.password" autocomplete="current-password" required />
+        </div>
+        <button type="submit" class="btn-primary" :disabled="isCredentialLoginPending">
+          {{ isCredentialLoginPending ? '⌛ Signing in…' : 'Sign In' }}
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="container" v-else>
     <header>
       <div class="brand">
         <span class="brand-icon">🐈</span>
@@ -17,11 +53,12 @@
         <a href="https://status.oci.local" target="_blank" style="text-decoration: none; color: #4ade80; font-size: 0.8rem; font-weight: bold; margin-right: 0.5rem;" title="System Uptime Status (Gatus)">
           🟢 Status
         </a>
-        <div class="avatar">{{ currentTab === 'care' || currentTab === 'vhr' ? 'ER' : (currentTab === 'helpdesk' ? 'FO' : (currentTab === 'leave' || currentTab === 'review' || currentTab === 'timesheets' || currentTab === 'payroll' || currentTab === 'lifecycle' || currentTab === 'docs' ? 'AV' : 'DQ')) }}</div>
+        <div class="avatar">{{ userInitials }}</div>
         <div class="user-info">
-          <h4>{{ currentTab === 'care' || currentTab === 'vhr' ? 'Dr. Elena Rostova' : (currentTab === 'helpdesk' ? 'Frank Operations' : (currentTab === 'leave' || currentTab === 'review' || currentTab === 'timesheets' || currentTab === 'payroll' || currentTab === 'lifecycle' || currentTab === 'docs' ? 'Alice Vance' : 'David Quant')) }}</h4>
-          <span>{{ currentTab === 'care' || currentTab === 'vhr' ? 'Chief Veterinary Officer' : (currentTab === 'helpdesk' ? 'Platform Security & K8s Infrastructure Lead' : (currentTab === 'leave' || currentTab === 'review' || currentTab === 'timesheets' || currentTab === 'payroll' || currentTab === 'lifecycle' || currentTab === 'docs' ? 'Head of Human & Feline Resources' : 'Feline Behavioral Data Scientist')) }}</span>
+          <h4>{{ session?.name || 'OCI Employee' }}</h4>
+          <span>{{ session?.role || 'staff' }}{{ session?.department ? ' · ' + session.department : '' }}</span>
         </div>
+        <button class="sign-out-btn" @click="handleSignOut">Sign Out</button>
       </div>
     </header>
 
@@ -472,20 +509,20 @@
                 <th>Strategy</th>
                 <th>Status</th>
                 <th>Sharpe Ratio</th>
-                <th>Alpha</th>
-                <th>Cumulative Return</th>
+                <th>Max Drawdown</th>
+                <th>Final Capital</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="run in backtestRuns" :key="run.backtest_id">
-                <td><code class="code-font">{{ run.backtest_id.substring(0, 8) }}...</code></td>
-                <td>{{ run.strategy_id }}</td>
+              <tr v-for="run in backtestRuns" :key="run.run_id">
+                <td><code class="code-font">{{ (run.run_id || '').substring(0, 8) }}...</code></td>
+                <td>{{ run.strategy_name }}</td>
                 <td>
-                  <span :class="['status-badge', run.status]">{{ run.status.toUpperCase() }}</span>
+                  <span :class="['status-badge', run.status]">{{ (run.status || '').toUpperCase() }}</span>
                 </td>
-                <td><strong>{{ run.results?.sharpe_ratio ?? '1.85' }}</strong></td>
-                <td><span class="positive-text">+{{ run.results?.alpha ?? '12.4%' }}</span></td>
-                <td><span class="positive-text">+{{ run.results?.cumulative_return ?? '24.8%' }}</span></td>
+                <td><strong>{{ formatBacktestMetric(run.sharpe_ratio) }}</strong></td>
+                <td>{{ formatBacktestMetric(run.max_drawdown) }}</td>
+                <td>{{ formatBacktestCapital(run.final_capital) }}</td>
               </tr>
             </tbody>
           </table>
@@ -2538,6 +2575,180 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 
+// Auth state (README 7.54): Forgejo is the exclusive employee sign-in path —
+// OAuth2 Authorization Code redirect or credential login. The browser only
+// holds the opaque session cookie; the login flow seeds the double-submit
+// CSRF cookie (employee_csrf_token) and apiFetch attaches the matching
+// X-CSRF-Token header on every mutating request.
+const authChecked = ref(false);
+const session = ref(null);
+const authError = ref('');
+const showCredentialLogin = ref(false);
+const isCredentialLoginPending = ref(false);
+const credentialForm = ref({ username: '', password: '' });
+const csrfToken = ref('');
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const userInitials = computed(() => {
+  const name = (session.value && session.value.name) || '';
+  const parts = name.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '??';
+  if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+});
+
+function readCsrfCookie() {
+  const match = document.cookie.match(/(?:^|;\s*)employee_csrf_token=([^;]+)/);
+  if (match) return decodeURIComponent(match[1]);
+  const hostMatch = document.cookie.match(/(?:^|;\s*)__Host-employee-csrf-token=([^;]+)/);
+  if (hostMatch) return decodeURIComponent(hostMatch[1]);
+  return '';
+}
+
+async function ensureCsrfToken() {
+  if (csrfToken.value) return csrfToken.value;
+  try {
+    const res = await fetch('/api/v1/employee/csrf', { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      csrfToken.value = data.csrf_token || readCsrfCookie();
+    } else {
+      csrfToken.value = readCsrfCookie();
+    }
+  } catch (e) {
+    csrfToken.value = readCsrfCookie();
+  }
+  return csrfToken.value;
+}
+
+// apiFetch is the single network boundary for every portal API call: each
+// request carries same-origin credentials, and each mutating method carries
+// the double-submit X-CSRF-Token header (README 7.54). A 401 on an established
+// session drops the browser back to the sign-in gate.
+async function apiFetch(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = { ...(options.headers || {}) };
+  if (options.body !== undefined && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (MUTATING_METHODS.has(method)) {
+    headers['X-CSRF-Token'] = await ensureCsrfToken();
+  }
+  const res = await fetch(path, { credentials: 'same-origin', ...options, method, headers });
+  if (res.status === 401 && session.value) {
+    session.value = null;
+    csrfToken.value = '';
+  }
+  return res;
+}
+
+function forgejoAuthErrorMessage(code) {
+  const messages = {
+    provider_denied: 'Forgejo sign-in was cancelled or denied.',
+    missing_state_or_code: 'The Forgejo sign-in response was incomplete. Please try again.',
+    state_validation_failed: 'Your sign-in session expired or was already used. Please try again.',
+    token_exchange_failed: 'Forgejo sign-in could not complete the token exchange. Please try again.',
+    identity_fetch_failed: 'Forgejo sign-in could not resolve your identity. Please try again.',
+    session_creation_failed: 'Failed to establish your employee session. Please try again.'
+  };
+  return messages[code] || `Forgejo sign-in failed (${code}).`;
+}
+
+async function checkSession() {
+  const params = new URLSearchParams(window.location.search);
+  const authErrorParam = params.get('auth_error');
+  if (authErrorParam) {
+    authError.value = forgejoAuthErrorMessage(authErrorParam);
+    params.delete('auth_error');
+    params.delete('auth');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : ''));
+  }
+
+  try {
+    const res = await apiFetch('/api/v1/employee/auth/session');
+    if (res.ok) {
+      session.value = await res.json();
+      csrfToken.value = readCsrfCookie();
+      if (!csrfToken.value) {
+        await ensureCsrfToken();
+      }
+    } else {
+      session.value = null;
+    }
+  } catch (e) {
+    session.value = null;
+  } finally {
+    authChecked.value = true;
+  }
+}
+
+// startForgejoLogin hands the browser to the Employee BFF, which redirects to
+// the Forgejo OAuth2 authorization endpoint (Authorization Code flow).
+function startForgejoLogin() {
+  window.location.assign('/api/v1/employee/auth/forgejo/oidc/login');
+}
+
+async function submitCredentialLogin() {
+  if (isCredentialLoginPending.value) return;
+  isCredentialLoginPending.value = true;
+  authError.value = '';
+  try {
+    const res = await apiFetch('/api/v1/employee/auth/forgejo/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: credentialForm.value.username,
+        password: credentialForm.value.password
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      session.value = data.session || null;
+      csrfToken.value = data.csrf_token || readCsrfCookie();
+      showCredentialLogin.value = false;
+      credentialForm.value = { username: '', password: '' };
+      if (session.value) {
+        loadAuthenticatedData();
+      }
+    } else {
+      authError.value = data.error || `Sign-in failed (HTTP ${res.status}).`;
+    }
+  } catch (e) {
+    authError.value = 'Unable to reach the Forgejo identity provider.';
+  } finally {
+    isCredentialLoginPending.value = false;
+  }
+}
+
+async function handleSignOut() {
+  try {
+    await apiFetch('/api/v1/employee/auth/logout', { method: 'POST' });
+  } catch (e) {
+    // Best-effort: the local session is cleared regardless.
+  }
+  session.value = null;
+  csrfToken.value = '';
+  window.location.assign('/');
+}
+
+function loadAuthenticatedData() {
+  fetchEmployees();
+  fetchLeaveRequests();
+  fetchReviewCycles();
+  fetchVHRRecords();
+  fetchIncidents();
+  fetchTimesheets();
+  fetchSalarySlips();
+  fetchHubFolders();
+  fetchDocuments();
+  fetchCalendarEvents();
+  fetchHelpdeskTickets();
+  fetchExecutiveReports();
+  fetchBacktestRuns();
+  initIncidentSSE();
+}
+
 const currentTab = ref('care');
 
 const showSearchModal = ref(false);
@@ -2553,7 +2764,7 @@ const performSearch = async () => {
     if (searchFilter.value) {
       url += `&category=${encodeURIComponent(searchFilter.value)}`;
     }
-    const resp = await fetch(url, { credentials: 'same-origin' });
+    const resp = await apiFetch(url, { credentials: 'same-origin' });
     if (resp.ok) {
       const data = await resp.json();
       searchResults.value = data.hits || [];
@@ -2583,32 +2794,11 @@ const selectSearchResult = (item) => {
   }
 };
 
-const felineRoster = ref([
-  { id: 'emp-feline-garfield', name: 'Garfield', title: 'Chief Observation Officer', avatar: '🐱' },
-  { id: 'emp-feline-barneby', name: 'Barneby', title: 'Senior Alpha Perch Analyst', avatar: '🐈‍⬛' }
-]);
+const felineRoster = ref([]);
 
-const staffList = ref([
-  { id: 'emp-feline-garfield', name: 'Garfield', role: 'Chief Observation Officer (Feline)', icon: '🐱' },
-  { id: 'emp-feline-barneby', name: 'Barneby', role: 'Senior Alpha Perch Analyst (Feline)', icon: '🐈‍⬛' },
-  { id: 'emp-human-alice', name: 'Alice Vance', role: 'Head of Human & Feline Resources (Human)', icon: '👩‍💼' },
-  { id: 'emp-human-elena', name: 'Dr. Elena Rostova', role: 'Chief Veterinary Officer (Human)', icon: '🩺' },
-  { id: 'emp-human-rick', name: 'Rick Newhire', role: 'Junior Operations Associate (Human)', icon: '🧑‍💼' },
-  { id: 'emp-human-elise', name: 'Elise Dev', role: 'Software Developer (Human)', icon: '👩‍💻' },
-  { id: 'emp-human-frank', name: 'Frank Operations', role: 'Platform Security & K8s Infrastructure Lead (Human)', icon: '🛡️' },
-  { id: 'emp-human-bob', name: 'Bob Builder', role: 'Lead Facilities & Edge Telemetry Engineer (Human)', icon: '🛠️' }
-]);
+const staffList = ref([]);
 
-const defaultLifecycleEmployees = [
-  { employee_id: 'emp-feline-garfield', first_name: 'Garfield', employee_type: 'feline', role_title: 'Chief Observation Officer', department: 'Executive Feline Board', status: 'active' },
-  { employee_id: 'emp-feline-barneby', first_name: 'Barneby', employee_type: 'feline', role_title: 'Senior Alpha Perch Analyst', department: 'Alpha Habitat Monitoring', status: 'active' },
-  { employee_id: 'emp-human-alice', first_name: 'Alice', last_name: 'Vance', employee_type: 'human', role_title: 'Head of Human & Feline Resources', department: 'Workforce Operations', status: 'active', email: 'alice.vance@oci.local' },
-  { employee_id: 'emp-human-elena', first_name: 'Dr. Elena', last_name: 'Rostova', employee_type: 'human', role_title: 'Chief Veterinary Officer', department: 'Veterinary Operations', status: 'active', email: 'elena.rostova@oci.local' },
-  { employee_id: 'emp-human-bob', first_name: 'Bob', last_name: 'Builder', employee_type: 'human', role_title: 'Lead Facilities & Edge Telemetry Engineer', department: 'Facilities & Habitat Infrastructure', status: 'active', email: 'bob.builder@oci.local' },
-  { employee_id: 'emp-human-elise', first_name: 'Elise', last_name: 'Dev', employee_type: 'human', role_title: 'Software Developer', department: 'Engineering Operations', status: 'active', email: 'elise.dev@oci.local' },
-  { employee_id: 'emp-human-frank', first_name: 'Frank', last_name: 'Operations', employee_type: 'human', role_title: 'Platform Security & K8s Infrastructure Lead', department: 'Security & Infrastructure', status: 'active', email: 'frank.ops@oci.local' },
-  { employee_id: 'emp-human-rick', first_name: 'Rick', last_name: 'Newhire', employee_type: 'human', role_title: 'Junior Operations Associate', department: 'Workforce Operations', status: 'onboarding', email: 'rick.newhire@oci.local' }
-];
+const defaultLifecycleEmployees = [];
 
 const lifecycleEmployees = ref([...defaultLifecycleEmployees]);
 const showOnboardModal = ref(false);
@@ -2676,56 +2866,7 @@ const newCommentForm = ref({
 });
 
 // --- Executive Reporting & Business Intelligence State ---
-const defaultExecutiveReports = [
-  {
-    report_id: 'rep-2026-10',
-    period: '2026-10',
-    title: 'OCI Executive Management Summary - October 2026',
-    status: 'archived',
-    total_revenue: 125000.00,
-    operating_expenses: 45000.00,
-    payroll_expenses: 38500.00,
-    net_profit: 41500.00,
-    operational_burn: 83500.00,
-    cash_reserves: 540000.00,
-    runway_months: 6.47,
-    total_headcount: 12,
-    human_headcount: 7,
-    feline_headcount: 5,
-    attendance_rate: 98.4,
-    overtime_hours: 14.5,
-    timesheets_approved: 28,
-    webdav_path_pdf: '/remote.php/dav/files/admin/Executive/Reports/2026-10/executive_summary_2026-10.pdf',
-    webdav_path_csv: '/remote.php/dav/files/admin/Executive/Reports/2026-10/executive_summary_2026-10.csv',
-    generated_by: 'system-reporting-worker',
-    created_at: '2026-10-01T00:00:00Z',
-    updated_at: '2026-10-01T00:00:00Z'
-  },
-  {
-    report_id: 'rep-2026-09',
-    period: '2026-09',
-    title: 'OCI Executive Management Summary - September 2026',
-    status: 'archived',
-    total_revenue: 118000.00,
-    operating_expenses: 42000.00,
-    payroll_expenses: 38500.00,
-    net_profit: 37500.00,
-    operational_burn: 80500.00,
-    cash_reserves: 582000.00,
-    runway_months: 7.23,
-    total_headcount: 12,
-    human_headcount: 7,
-    feline_headcount: 5,
-    attendance_rate: 99.1,
-    overtime_hours: 11.0,
-    timesheets_approved: 30,
-    webdav_path_pdf: '/remote.php/dav/files/admin/Executive/Reports/2026-09/executive_summary_2026-09.pdf',
-    webdav_path_csv: '/remote.php/dav/files/admin/Executive/Reports/2026-09/executive_summary_2026-09.csv',
-    generated_by: 'system-reporting-worker',
-    created_at: '2026-09-01T00:00:00Z',
-    updated_at: '2026-09-01T00:00:00Z'
-  }
-];
+const defaultExecutiveReports = [];
 
 const executiveReports = ref([...defaultExecutiveReports]);
 const selectedReport = ref(defaultExecutiveReports[0]);
@@ -2812,7 +2953,7 @@ function openLifecycleDetailModal(emp) {
 async function submitOnboardingSaga() {
   isOnboarding.value = true;
   try {
-    const res = await fetch('/api/v1/workforce/employees/onboard', {
+    const res = await apiFetch('/api/v1/workforce/employees/onboard', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(onboardForm.value)
@@ -2837,19 +2978,7 @@ async function submitOnboardingSaga() {
       showToast(err.message || 'Onboarding saga failed');
     }
   } catch (e) {
-    const fallbackEmp = {
-      employee_id: `emp-sim-${Date.now()}`,
-      first_name: onboardForm.value.first_name,
-      last_name: onboardForm.value.last_name,
-      employee_type: onboardForm.value.employee_type,
-      role_title: onboardForm.value.role_title,
-      department: onboardForm.value.department,
-      status: 'onboarding',
-      email: onboardForm.value.email
-    };
-    lifecycleEmployees.value.unshift(fallbackEmp);
-    showOnboardModal.value = false;
-    showToast(`Onboarding saga completed! Workspace provisioned for ${fallbackEmp.first_name}`);
+    showToast('Unable to reach the workforce service; onboarding saga was not started.');
   } finally {
     isOnboarding.value = false;
   }
@@ -2860,7 +2989,7 @@ async function submitOffboardingEngine() {
   isOffboarding.value = true;
   const empId = targetOffboardEmp.value.employee_id;
   try {
-    const res = await fetch(`/api/v1/workforce/employees/${empId}/offboard`, {
+    const res = await apiFetch(`/api/v1/workforce/employees/${empId}/offboard`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2881,12 +3010,7 @@ async function submitOffboardingEngine() {
       showToast(err.message || 'Offboarding engine failed');
     }
   } catch (e) {
-    const idx = lifecycleEmployees.value.findIndex(e => e.employee_id === empId);
-    if (idx !== -1) {
-      lifecycleEmployees.value[idx].status = offboardForm.value.target_status;
-    }
-    showOffboardModal.value = false;
-    showToast(`Offboarding engine completed. Storage archived to compliance vault.`);
+    showToast('Unable to reach the workforce service; offboarding was not completed.');
   } finally {
     isOffboarding.value = false;
   }
@@ -2924,56 +3048,7 @@ const isSubmittingTimesheet = ref(false);
 const selectedPayrollEmployee = ref('emp-human-bob');
 const isExecutingPayrollRun = ref(false);
 const selectedSalarySlip = ref(null);
-const salarySlips = ref([
-  {
-    name: 'SAL-SLIP-2026-09-01',
-    salary_slip_id: 'SAL-SLIP-2026-09-01',
-    employee: 'emp-human-bob',
-    employee_id: 'emp-human-bob',
-    employee_name: 'Bob Builder',
-    posting_date: '2026-09-30',
-    start_date: '2026-09-01',
-    end_date: '2026-09-30',
-    gross_pay: 5833.33,
-    total_deductions: 1420.00,
-    net_pay: 4413.33,
-    currency: 'USD',
-    status: 'Submitted',
-    earnings: [
-      { salary_component: 'Basic Salary', type: 'Earning', amount: 5000.00 },
-      { salary_component: 'Facilities On-Call Differential', type: 'Earning', amount: 833.33 }
-    ],
-    deductions: [
-      { salary_component: 'Federal Income Tax', type: 'Deduction', amount: 850.00 },
-      { salary_component: 'State Income Tax', type: 'Deduction', amount: 280.00 },
-      { salary_component: 'FICA / Social Security', type: 'Deduction', amount: 290.00 }
-    ]
-  },
-  {
-    name: 'SAL-SLIP-2026-08-01',
-    salary_slip_id: 'SAL-SLIP-2026-08-01',
-    employee: 'emp-human-bob',
-    employee_id: 'emp-human-bob',
-    employee_name: 'Bob Builder',
-    posting_date: '2026-08-31',
-    start_date: '2026-08-01',
-    end_date: '2026-08-31',
-    gross_pay: 5833.33,
-    total_deductions: 1420.00,
-    net_pay: 4413.33,
-    currency: 'USD',
-    status: 'Submitted',
-    earnings: [
-      { salary_component: 'Basic Salary', type: 'Earning', amount: 5000.00 },
-      { salary_component: 'Facilities On-Call Differential', type: 'Earning', amount: 833.33 }
-    ],
-    deductions: [
-      { salary_component: 'Federal Income Tax', type: 'Deduction', amount: 850.00 },
-      { salary_component: 'State Income Tax', type: 'Deduction', amount: 280.00 },
-      { salary_component: 'FICA / Social Security', type: 'Deduction', amount: 290.00 }
-    ]
-  }
-]);
+const salarySlips = ref([]);
 
 const ytdGrossPay = computed(() => {
   return salarySlips.value.reduce((acc, s) => acc + (s.gross_pay || 0), 0);
@@ -3000,39 +3075,7 @@ const timesheetForm = ref({
   notes: 'Habitat perch inspection, edge camera wiring & HVAC calibration'
 });
 
-const timesheets = ref([
-  {
-    timesheet_id: '018e0000-0000-7000-8000-000000000091',
-    employee_id: 'emp-human-bob',
-    shift_date: '2026-10-14',
-    start_time: '2026-10-14T08:00:00Z',
-    end_time: '2026-10-14T16:30:00Z',
-    break_minutes: 30,
-    task_code: 'habitat_maintenance',
-    hours_worked: 8.0,
-    billable: true,
-    cost_center: 'Facilities Operations',
-    notes: 'Habitat perch inspection & edge camera wiring',
-    status: 'submitted',
-    frappe_timesheet_id: null
-  },
-  {
-    timesheet_id: '018e0000-0000-7000-8000-000000000092',
-    employee_id: 'emp-human-elena',
-    shift_date: '2026-10-14',
-    start_time: '2026-10-14T09:00:00Z',
-    end_time: '2026-10-14T17:00:00Z',
-    break_minutes: 60,
-    task_code: 'veterinary_assist',
-    hours_worked: 7.0,
-    billable: false,
-    cost_center: 'Veterinary & Care',
-    notes: 'Routine health check and VHR documentation',
-    status: 'approved',
-    approved_by: 'emp-human-alice',
-    frappe_timesheet_id: 'TS-2026-00042'
-  }
-]);
+const timesheets = ref([]);
 
 const filteredTimesheets = computed(() => {
   if (timesheetFilter.value === 'all') return timesheets.value;
@@ -3070,35 +3113,7 @@ const leaveForm = ref({
   reason: 'Scheduled organic catnip break & alpha perch decompression'
 });
 
-const leaveRequests = ref([
-  {
-    leave_id: '018e0000-0000-7000-8000-000000000010',
-    employee_id: 'emp-feline-garfield',
-    leave_type: 'catnip_break',
-    start_date: '2026-10-01',
-    end_date: '2026-10-03',
-    status: 'approved',
-    reason: 'Mandatory post-alpha observation rest & organic catnip relaxation'
-  },
-  {
-    leave_id: '018e0000-0000-7000-8000-000000000011',
-    employee_id: 'emp-feline-barneby',
-    leave_type: 'catnip_break',
-    start_date: '2026-10-05',
-    end_date: '2026-10-06',
-    status: 'pending',
-    reason: 'Alpha perch rotation decompression and premium catnip session'
-  },
-  {
-    leave_id: '018e0000-0000-7000-8000-000000000012',
-    employee_id: 'emp-human-elena',
-    leave_type: 'vacation',
-    start_date: '2026-10-15',
-    end_date: '2026-10-20',
-    status: 'approved',
-    reason: 'Annual veterinary feline habitat conference'
-  }
-]);
+const leaveRequests = ref([]);
 
 // Review Cycles & Assessments State
 const reviewFilter = ref('all');
@@ -3136,57 +3151,7 @@ const gradingForm = ref({
   vhr_record_id: ''
 });
 
-const reviewCycles = ref([
-  {
-    review_id: '018e0000-0000-7000-8000-000000000020',
-    employee_id: 'emp-feline-garfield',
-    review_type: 'feline_health_assessment',
-    review_period: '2026-Q3',
-    phase: 'completed',
-    scheduled_for: '2026-09-24',
-    status: 'completed',
-    reviewer_id: 'emp-human-elena',
-    peer_reviewer_id: 'emp-human-bob',
-    clinical_auditor_id: 'emp-human-elena',
-    self_appraisal: 'Maintained optimal alpha perch vigilance, elevated sunbeam absorption, and flawless oversight of feline trading algorithms.',
-    self_score: 4.90,
-    peer_feedback: 'Exemplary leadership from the high perch. Calming purr presence during high volatility trading windows.',
-    peer_score: 4.95,
-    manager_assessment: 'Outstanding performance across corporate feline responsibilities. Unanimously recognized by human and feline staff.',
-    manager_score: 5.00,
-    score: 4.95,
-    kpi_ratings: '{"market_vigilance": 5.0, "whisker_symmetry": 4.9, "purr_acoustics": 5.0}',
-    wellness_audit_score: 4.95,
-    habitat_recommendations: 'Optimal alpha perch alignment with sunlight verified. Maintain daily grooming and catnip break intervals.',
-    notes: 'Superb whisker symmetry, resting purr acoustics 92dB, optimal alpha sunbeam positioning. Lasagna tolerance remains peak.'
-  },
-  {
-    review_id: '018e0000-0000-7000-8000-000000000021',
-    employee_id: 'emp-feline-barneby',
-    review_type: 'feline_health_assessment',
-    review_period: '2026-Q3',
-    phase: 'manager_review',
-    scheduled_for: '2026-10-02',
-    status: 'in_progress',
-    reviewer_id: 'emp-human-elena',
-    peer_reviewer_id: 'emp-human-alice',
-    self_appraisal: 'Steadily defended territory and participated in daily habitat agility trials.',
-    self_score: 4.75,
-    peer_feedback: 'Demonstrated high vigilance and agility during physical drills.',
-    peer_score: 4.80,
-    notes: 'Quarterly weight check and alpha perch mobility audit'
-  },
-  {
-    review_id: '018e0000-0000-7000-8000-000000000022',
-    employee_id: 'emp-human-alice',
-    review_type: 'performance',
-    review_period: '2026-Q3',
-    phase: 'self_appraisal',
-    scheduled_for: '2026-10-10',
-    status: 'scheduled',
-    notes: 'Joint human-feline HR operations & catnip compliance review'
-  }
-]);
+const reviewCycles = ref([]);
 
 const vhrForm = ref({
   feline_id: 'emp-feline-garfield',
@@ -3197,17 +3162,7 @@ const vhrForm = ref({
   clinical_notes: 'Whisker symmetry optimal, coat shine excellent, active purr acoustics.'
 });
 
-const vhrRecords = ref([
-  {
-    record_id: 'vhr-018f-0001',
-    feline_id: 'emp-feline-garfield',
-    visit_date: '2026-09-20',
-    weight_kg: 5.8,
-    dental_score: 5,
-    vaccination_status: 'Up to date',
-    clinical_notes: 'Quarterly checkup completed. Perfect health score.'
-  }
-]);
+const vhrRecords = ref([]);
 
 const incidentForm = ref({
   title: 'Alpha Perch Displacement Incident',
@@ -3217,21 +3172,11 @@ const incidentForm = ref({
   description: 'Garfield occupied Barneby perch zone during peak sunbeam alignment.'
 });
 
-const incidentLogs = ref([
-  {
-    incident_id: 'inc-018f-001',
-    title: 'Alpha Perch Displacement Incident',
-    category: 'perch_dispute',
-    involved_feline_id: 'emp-feline-garfield',
-    severity: 'medium',
-    status: 'open',
-    description: 'Garfield occupied Barneby perch zone during peak sunbeam alignment.'
-  }
-]);
+const incidentLogs = ref([]);
 
 async function fetchVHRRecords() {
   try {
-    const res = await fetch('/api/v1/workforce/vhr');
+    const res = await apiFetch('/api/v1/workforce/vhr');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -3252,7 +3197,7 @@ async function submitVHRRecord() {
       clinical_notes: vhrForm.value.clinical_notes
     };
 
-    const res = await fetch('/api/v1/workforce/vhr', {
+    const res = await apiFetch('/api/v1/workforce/vhr', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3273,7 +3218,7 @@ async function submitVHRRecord() {
 
 async function fetchIncidents() {
   try {
-    const res = await fetch('/api/v1/workforce/incidents');
+    const res = await apiFetch('/api/v1/workforce/incidents');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -3294,7 +3239,7 @@ async function submitIncident() {
       description: incidentForm.value.description
     };
 
-    const res = await fetch('/api/v1/workforce/incidents', {
+    const res = await apiFetch('/api/v1/workforce/incidents', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3315,7 +3260,7 @@ async function submitIncident() {
 
 async function updateIncidentStatus(id, status, notes) {
   try {
-    const res = await fetch(`/api/v1/workforce/incidents/${id}/status`, {
+    const res = await apiFetch(`/api/v1/workforce/incidents/${id}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3407,20 +3352,7 @@ const backtestForm = ref({
   parameters: '{\n  "confidence_threshold": 0.85,\n  "holding_period_hours": 4\n}'
 });
 
-const backtestRuns = ref([
-  {
-    backtest_id: 'bt-9038f21a-412d-4b8c',
-    strategy_id: 'strat-feline-zoomies-v1',
-    status: 'completed',
-    results: { sharpe_ratio: '2.14', alpha: '15.2%', cumulative_return: '31.4%' }
-  },
-  {
-    backtest_id: 'bt-71bc3910-18e4-40aa',
-    strategy_id: 'strat-nap-divestment-v2',
-    status: 'completed',
-    results: { sharpe_ratio: '1.68', alpha: '8.7%', cumulative_return: '14.2%' }
-  }
-]);
+const backtestRuns = ref([]);
 
 const selectedFeline = computed(() => felineRoster.value.find(c => c.id === selectedFelineId.value));
 const currentSchedule = computed(() => schedules.value[selectedFelineId.value]);
@@ -3544,7 +3476,7 @@ async function saveSchedule() {
 
 async function fetchEmployees() {
   try {
-    const res = await fetch('/api/v1/workforce/employees');
+    const res = await apiFetch('/api/v1/workforce/employees');
     if (res.ok) {
       const data = await res.json();
       if (data && Array.isArray(data.items) && data.items.length > 0) {
@@ -3599,7 +3531,7 @@ async function fetchEmployees() {
 
 async function fetchLeaveRequests() {
   try {
-    const res = await fetch('/api/v1/workforce/leave-requests');
+    const res = await apiFetch('/api/v1/workforce/leave-requests');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -3607,7 +3539,7 @@ async function fetchLeaveRequests() {
       }
     }
   } catch (e) {
-    // Local fallback
+    // Surface load failures instead of keeping demo data
   }
 }
 
@@ -3622,7 +3554,7 @@ async function submitLeaveRequest() {
       reason: leaveForm.value.reason || undefined
     };
 
-    const res = await fetch('/api/v1/workforce/leave-requests', {
+    const res = await apiFetch('/api/v1/workforce/leave-requests', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3631,29 +3563,13 @@ async function submitLeaveRequest() {
     if (res.ok) {
       const created = await res.json();
       leaveRequests.value.unshift(created);
+      showToast(`Leave request submitted for ${getStaffName(leaveForm.value.employee_id)}!`);
     } else {
-      // Local fallback
-      const localCreated = {
-        leave_id: 'leave-' + Math.random().toString(36).substring(2, 9),
-        ...payload,
-        status: 'pending'
-      };
-      leaveRequests.value.unshift(localCreated);
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Leave request could not be submitted (HTTP ${res.status}).`);
     }
-    showToast(`Leave request submitted for ${getStaffName(leaveForm.value.employee_id)}!`);
   } catch (e) {
-    // Fallback local insert
-    const localCreated = {
-      leave_id: 'leave-' + Math.random().toString(36).substring(2, 9),
-      employee_id: leaveForm.value.employee_id,
-      leave_type: leaveForm.value.leave_type,
-      start_date: leaveForm.value.start_date,
-      end_date: leaveForm.value.end_date,
-      reason: leaveForm.value.reason,
-      status: 'pending'
-    };
-    leaveRequests.value.unshift(localCreated);
-    showToast(`Leave request recorded locally.`);
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSubmittingLeave.value = false;
   }
@@ -3661,7 +3577,7 @@ async function submitLeaveRequest() {
 
 async function updateLeaveStatus(leaveId, newStatus) {
   try {
-    const res = await fetch(`/api/v1/workforce/leave-requests/${leaveId}/status`, {
+    const res = await apiFetch(`/api/v1/workforce/leave-requests/${leaveId}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: newStatus })
@@ -3672,20 +3588,19 @@ async function updateLeaveStatus(leaveId, newStatus) {
       if (idx !== -1) {
         leaveRequests.value[idx] = updated;
       }
+      showToast(`Leave request marked as ${newStatus.toUpperCase()}`);
     } else {
-      const req = leaveRequests.value.find(r => r.leave_id === leaveId);
-      if (req) req.status = newStatus;
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Leave status update failed (HTTP ${res.status}).`);
     }
   } catch (e) {
-    const req = leaveRequests.value.find(r => r.leave_id === leaveId);
-    if (req) req.status = newStatus;
+    showToast('Unable to reach the workforce service.');
   }
-  showToast(`Leave request marked as ${newStatus.toUpperCase()}`);
 }
 
 async function fetchReviewCycles() {
   try {
-    const res = await fetch('/api/v1/workforce/review-cycles');
+    const res = await apiFetch('/api/v1/workforce/review-cycles');
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) {
@@ -3693,7 +3608,7 @@ async function fetchReviewCycles() {
       }
     }
   } catch (e) {
-    // Local fallback
+    // Surface load failures instead of keeping demo data
   }
 }
 
@@ -3710,7 +3625,7 @@ async function submitReviewCycle() {
       notes: reviewForm.value.notes || undefined
     };
 
-    const res = await fetch('/api/v1/workforce/review-cycles', {
+    const res = await apiFetch('/api/v1/workforce/review-cycles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3719,29 +3634,13 @@ async function submitReviewCycle() {
     if (res.ok) {
       const created = await res.json();
       reviewCycles.value.unshift(created);
+      showToast(`Review scheduled for ${getStaffName(reviewForm.value.employee_id)}!`);
     } else {
-      const localCreated = {
-        review_id: 'rev-' + Math.random().toString(36).substring(2, 9),
-        ...payload,
-        status: 'scheduled'
-      };
-      reviewCycles.value.unshift(localCreated);
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Review cycle could not be scheduled (HTTP ${res.status}).`);
     }
-    showToast(`Review scheduled for ${getStaffName(reviewForm.value.employee_id)}!`);
   } catch (e) {
-    const localCreated = {
-      review_id: 'rev-' + Math.random().toString(36).substring(2, 9),
-      employee_id: reviewForm.value.employee_id,
-      review_type: reviewForm.value.review_type,
-      review_period: reviewForm.value.review_period || '2026-Q3',
-      phase: reviewForm.value.phase || 'self_appraisal',
-      scheduled_for: reviewForm.value.scheduled_for,
-      reviewer_id: reviewForm.value.reviewer_id || undefined,
-      notes: reviewForm.value.notes || undefined,
-      status: 'scheduled'
-    };
-    reviewCycles.value.unshift(localCreated);
-    showToast('Review scheduled locally.');
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSubmittingReview.value = false;
   }
@@ -3782,7 +3681,7 @@ async function submitSelfAppraisalAction() {
     self_score: Number(gradingForm.value.self_score)
   };
   try {
-    const res = await fetch(`/api/v1/workforce/review-cycles/${reviewId}/self-appraisal`, {
+    const res = await apiFetch(`/api/v1/workforce/review-cycles/${reviewId}/self-appraisal`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3792,27 +3691,14 @@ async function submitSelfAppraisalAction() {
       const idx = reviewCycles.value.findIndex(r => r.review_id === reviewId);
       if (idx !== -1) reviewCycles.value[idx] = updated;
       activeReviewForGrading.value = updated;
+      showToast('Self-appraisal submitted! Cycle transitioned to Peer Feedback.');
+      evaluationTab.value = 'peer';
     } else {
-      const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-      if (rc) {
-        rc.self_appraisal = payload.self_appraisal;
-        rc.self_score = payload.self_score;
-        rc.phase = 'peer_feedback';
-        rc.status = 'in_progress';
-      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Self-appraisal could not be submitted (HTTP ${res.status}).`);
     }
-    showToast('Self-appraisal submitted! Cycle transitioned to Peer Feedback.');
-    evaluationTab.value = 'peer';
   } catch (e) {
-    const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-    if (rc) {
-      rc.self_appraisal = payload.self_appraisal;
-      rc.self_score = payload.self_score;
-      rc.phase = 'peer_feedback';
-      rc.status = 'in_progress';
-    }
-    showToast('Self-appraisal saved locally.');
-    evaluationTab.value = 'peer';
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSavingGrading.value = false;
   }
@@ -3828,7 +3714,7 @@ async function submitPeerFeedbackAction() {
     peer_score: Number(gradingForm.value.peer_score)
   };
   try {
-    const res = await fetch(`/api/v1/workforce/review-cycles/${reviewId}/peer-feedback`, {
+    const res = await apiFetch(`/api/v1/workforce/review-cycles/${reviewId}/peer-feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3838,27 +3724,14 @@ async function submitPeerFeedbackAction() {
       const idx = reviewCycles.value.findIndex(r => r.review_id === reviewId);
       if (idx !== -1) reviewCycles.value[idx] = updated;
       activeReviewForGrading.value = updated;
+      showToast('Peer feedback recorded! Cycle transitioned to Manager Review.');
+      evaluationTab.value = 'manager';
     } else {
-      const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-      if (rc) {
-        rc.peer_reviewer_id = payload.peer_reviewer_id;
-        rc.peer_feedback = payload.peer_feedback;
-        rc.peer_score = payload.peer_score;
-        rc.phase = 'manager_review';
-      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Peer feedback could not be recorded (HTTP ${res.status}).`);
     }
-    showToast('Peer feedback recorded! Cycle transitioned to Manager Review.');
-    evaluationTab.value = 'manager';
   } catch (e) {
-    const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-    if (rc) {
-      rc.peer_reviewer_id = payload.peer_reviewer_id;
-      rc.peer_feedback = payload.peer_feedback;
-      rc.peer_score = payload.peer_score;
-      rc.phase = 'manager_review';
-    }
-    showToast('Peer feedback saved locally.');
-    evaluationTab.value = 'manager';
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSavingGrading.value = false;
   }
@@ -3876,7 +3749,7 @@ async function submitManagerAssessmentAction() {
     kpi_ratings: gradingForm.value.kpi_ratings
   };
   try {
-    const res = await fetch(`/api/v1/workforce/review-cycles/${reviewId}/manager-assessment`, {
+    const res = await apiFetch(`/api/v1/workforce/review-cycles/${reviewId}/manager-assessment`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3886,40 +3759,18 @@ async function submitManagerAssessmentAction() {
       const idx = reviewCycles.value.findIndex(r => r.review_id === reviewId);
       if (idx !== -1) reviewCycles.value[idx] = updated;
       activeReviewForGrading.value = updated;
-    } else {
-      const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-      if (rc) {
-        rc.reviewer_id = payload.reviewer_id;
-        rc.manager_assessment = payload.manager_assessment;
-        rc.manager_score = payload.manager_score;
-        rc.score = payload.overall_score;
-        rc.kpi_ratings = payload.kpi_ratings;
-        rc.phase = 'completed';
-        rc.status = 'completed';
+      showToast('Manager assessment finalized! Review cycle completed.');
+      if (activeReviewForGrading.value && activeReviewForGrading.value.review_type === 'feline_health_assessment') {
+        evaluationTab.value = 'vet';
+      } else {
+        activeReviewForGrading.value = null;
       }
-    }
-    showToast('Manager assessment finalized! Review cycle completed.');
-    if (activeReviewForGrading.value && activeReviewForGrading.value.review_type === 'feline_health_assessment') {
-      evaluationTab.value = 'vet';
     } else {
-      activeReviewForGrading.value = null;
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Manager assessment could not be finalized (HTTP ${res.status}).`);
     }
   } catch (e) {
-    const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-    if (rc) {
-      rc.reviewer_id = payload.reviewer_id;
-      rc.manager_assessment = payload.manager_assessment;
-      rc.manager_score = payload.manager_score;
-      rc.score = payload.overall_score;
-      rc.phase = 'completed';
-      rc.status = 'completed';
-    }
-    showToast('Manager assessment finalized locally.');
-    if (activeReviewForGrading.value && activeReviewForGrading.value.review_type === 'feline_health_assessment') {
-      evaluationTab.value = 'vet';
-    } else {
-      activeReviewForGrading.value = null;
-    }
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSavingGrading.value = false;
   }
@@ -3936,7 +3787,7 @@ async function submitVeterinaryAuditAction() {
     vhr_record_id: gradingForm.value.vhr_record_id || undefined
   };
   try {
-    const res = await fetch(`/api/v1/workforce/review-cycles/${reviewId}/vet-audit`, {
+    const res = await apiFetch(`/api/v1/workforce/review-cycles/${reviewId}/vet-audit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -3945,56 +3796,83 @@ async function submitVeterinaryAuditAction() {
       const updated = await res.json();
       const idx = reviewCycles.value.findIndex(r => r.review_id === reviewId);
       if (idx !== -1) reviewCycles.value[idx] = updated;
+      showToast(`Veterinary clinical audit recorded for ${getStaffName(activeReviewForGrading.value.employee_id)}!`);
+      activeReviewForGrading.value = null;
     } else {
-      const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-      if (rc) {
-        rc.clinical_auditor_id = payload.clinical_auditor_id;
-        rc.wellness_audit_score = payload.wellness_audit_score;
-        rc.habitat_recommendations = payload.habitat_recommendations;
-        rc.vhr_record_id = payload.vhr_record_id;
-      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Veterinary clinical audit could not be recorded (HTTP ${res.status}).`);
     }
-    showToast(`Veterinary clinical audit recorded for ${getStaffName(activeReviewForGrading.value.employee_id)}!`);
-    activeReviewForGrading.value = null;
   } catch (e) {
-    const rc = reviewCycles.value.find(r => r.review_id === reviewId);
-    if (rc) {
-      rc.clinical_auditor_id = payload.clinical_auditor_id;
-      rc.wellness_audit_score = payload.wellness_audit_score;
-      rc.habitat_recommendations = payload.habitat_recommendations;
-      rc.vhr_record_id = payload.vhr_record_id;
-    }
-    showToast('Veterinary clinical audit saved locally.');
-    activeReviewForGrading.value = null;
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSavingGrading.value = false;
   }
 }
 
-async function runBacktest() {
-  isSubmitting.value = true;
-  showToast('Initiating historical backtest simulation worker...');
+function formatBacktestMetric(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(2) : '—';
+}
 
-  setTimeout(() => {
-    const newRun = {
-      backtest_id: 'bt-' + Math.random().toString(36).substring(2, 11) + '-' + Date.now().toString(36),
-      strategy_id: backtestForm.value.strategy_id,
-      status: 'completed',
-      results: {
-        sharpe_ratio: (1.5 + Math.random() * 1.0).toFixed(2),
-        alpha: (5.0 + Math.random() * 12.0).toFixed(1) + '%',
-        cumulative_return: (10.0 + Math.random() * 25.0).toFixed(1) + '%'
-      }
-    };
-    backtestRuns.value.unshift(newRun);
+function formatBacktestCapital(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  return num.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+}
+
+// fetchBacktestRuns loads the real backtest run history from the Employee BFF
+// (which proxies internal-bll / core-invest). README 7.54: no fake demo rows.
+async function fetchBacktestRuns() {
+  try {
+    const res = await apiFetch('/api/v1/core-invest/backtesting/runs');
+    if (res.ok) {
+      const data = await res.json();
+      const items = Array.isArray(data) ? data : (data.runs || data.items || []);
+      backtestRuns.value = items;
+    }
+  } catch (e) {
+    // Surface load failures instead of keeping demo data
+  }
+}
+
+// runBacktest submits a real backtest run through the Employee BFF to the
+// internal-bll / core-invest backtesting worker. README 7.54 replaces the old
+// setTimeout + Math.random simulation with the live endpoint.
+async function runBacktest() {
+  if (isSubmitting.value) return;
+  isSubmitting.value = true;
+  try {
+    const res = await apiFetch('/api/v1/core-invest/backtesting/runs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        researcher_id: (session.value && session.value.employee_id) || '',
+        strategy_id: backtestForm.value.strategy_id,
+        strategy_name: backtestForm.value.strategy_id,
+        start_date: backtestForm.value.start_date,
+        end_date: backtestForm.value.end_date
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      showToast(`Backtest run ${(data.run_id || '').substring(0, 8)}... submitted to the backtesting worker.`);
+      await fetchBacktestRuns();
+      // Refresh shortly after so the worker's status transition is reflected live.
+      setTimeout(fetchBacktestRuns, 4000);
+      setTimeout(fetchBacktestRuns, 10000);
+    } else {
+      showToast(data.error || `Backtest run could not be started (HTTP ${res.status}).`);
+    }
+  } catch (e) {
+    showToast('Unable to reach the backtesting service.');
+  } finally {
     isSubmitting.value = false;
-    showToast(`Backtest ${newRun.backtest_id.substring(0, 8)}... completed successfully!`);
-  }, 1200);
+  }
 }
 
 async function fetchTimesheets() {
   try {
-    const res = await fetch('/api/v1/workforce/timesheets');
+    const res = await apiFetch('/api/v1/workforce/timesheets');
     if (res.ok) {
       const data = await res.json();
       const items = Array.isArray(data) ? data : (data.items || []);
@@ -4003,7 +3881,7 @@ async function fetchTimesheets() {
       }
     }
   } catch (e) {
-    // Local fallback
+    // Surface load failures instead of keeping demo data
   }
 }
 
@@ -4025,7 +3903,7 @@ async function submitTimesheet() {
       notes: timesheetForm.value.notes || undefined
     };
 
-    const res = await fetch('/api/v1/workforce/timesheets', {
+    const res = await apiFetch('/api/v1/workforce/timesheets', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -4034,32 +3912,13 @@ async function submitTimesheet() {
     if (res.ok) {
       const created = await res.json();
       timesheets.value.unshift(created);
+      showToast(`Timesheet shift logged for ${getStaffName(timesheetForm.value.employee_id)}!`);
     } else {
-      const localCreated = {
-        timesheet_id: 'ts-' + Math.random().toString(36).substring(2, 9),
-        ...payload,
-        hours_worked: 8.0,
-        status: 'submitted',
-        cost_center: 'Facilities Operations'
-      };
-      timesheets.value.unshift(localCreated);
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Timesheet could not be logged (HTTP ${res.status}).`);
     }
-    showToast(`Timesheet shift logged for ${getStaffName(timesheetForm.value.employee_id)}!`);
   } catch (e) {
-    const localCreated = {
-      timesheet_id: 'ts-' + Math.random().toString(36).substring(2, 9),
-      employee_id: timesheetForm.value.employee_id,
-      shift_date: timesheetForm.value.shift_date,
-      start_time: `${timesheetForm.value.shift_date}T08:00:00Z`,
-      end_time: `${timesheetForm.value.shift_date}T16:30:00Z`,
-      break_minutes: timesheetForm.value.break_minutes,
-      task_code: timesheetForm.value.task_code,
-      hours_worked: 8.0,
-      billable: timesheetForm.value.billable,
-      status: 'submitted'
-    };
-    timesheets.value.unshift(localCreated);
-    showToast(`Timesheet recorded locally.`);
+    showToast('Unable to reach the workforce service.');
   } finally {
     isSubmittingTimesheet.value = false;
   }
@@ -4073,7 +3932,7 @@ async function updateTimesheetStatus(timesheetId, newStatus) {
       reviewer_id: 'emp-human-alice',
       reason: newStatus === 'rejected' ? 'Shift documentation incomplete' : undefined
     };
-    const res = await fetch(`/api/v1/workforce/timesheets/${timesheetId}/status`, {
+    const res = await apiFetch(`/api/v1/workforce/timesheets/${timesheetId}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -4084,21 +3943,13 @@ async function updateTimesheetStatus(timesheetId, newStatus) {
       if (idx !== -1) {
         timesheets.value[idx] = updated;
       }
+      showToast(`Timesheet ${newStatus === 'approved' ? 'approved & synced with Frappe HR' : 'rejected'}.`);
     } else {
-      const ts = timesheets.value.find(t => t.timesheet_id === timesheetId);
-      if (ts) {
-        ts.status = newStatus;
-        if (newStatus === 'approved') ts.approved_by = 'emp-human-alice';
-      }
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Timesheet status update failed (HTTP ${res.status}).`);
     }
-    showToast(`Timesheet ${newStatus === 'approved' ? 'approved & synced with Frappe HR' : 'rejected'}.`);
   } catch (e) {
-    const ts = timesheets.value.find(t => t.timesheet_id === timesheetId);
-    if (ts) {
-      ts.status = newStatus;
-      if (newStatus === 'approved') ts.approved_by = 'emp-human-alice';
-    }
-    showToast(`Timesheet ${newStatus}.`);
+    showToast('Unable to reach the workforce service.');
   }
 }
 
@@ -4106,7 +3957,7 @@ async function fetchSalarySlips() {
   try {
     const emp = selectedPayrollEmployee.value;
     const url = emp ? `/api/v1/workforce/payroll/slips?employee_id=${encodeURIComponent(emp)}` : '/api/v1/workforce/payroll/slips';
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     if (res.ok) {
       const data = await res.json();
       const items = Array.isArray(data) ? data : (data.items || []);
@@ -4115,7 +3966,7 @@ async function fetchSalarySlips() {
       }
     }
   } catch (e) {
-    // fallback to local seeded
+    // Surface load failures instead of keeping demo data
   }
 }
 
@@ -4129,7 +3980,7 @@ async function executePayrollRun() {
     const startDate = `${y}-${m}-01`;
     const endDate = `${y}-${m}-${lastDay}`;
 
-    const res = await fetch('/api/v1/workforce/payroll/run', {
+    const res = await apiFetch('/api/v1/workforce/payroll/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -4142,32 +3993,8 @@ async function executePayrollRun() {
       await fetchSalarySlips();
       showToast('Monthly payroll run successfully executed & disbursed!');
     } else {
-      const newSlip = {
-        name: `SAL-SLIP-${y}-${m}-LOCAL`,
-        salary_slip_id: `SAL-SLIP-${y}-${m}-LOCAL`,
-        employee: selectedPayrollEmployee.value,
-        employee_id: selectedPayrollEmployee.value,
-        employee_name: getStaffName(selectedPayrollEmployee.value),
-        posting_date: `${y}-${m}-${lastDay}`,
-        start_date: startDate,
-        end_date: endDate,
-        gross_pay: 5833.33,
-        total_deductions: 1420.00,
-        net_pay: 4413.33,
-        currency: 'USD',
-        status: 'Submitted',
-        earnings: [
-          { salary_component: 'Basic Salary', type: 'Earning', amount: 5000.00 },
-          { salary_component: 'Operational Milestone Bonus', type: 'Earning', amount: 833.33 }
-        ],
-        deductions: [
-          { salary_component: 'Federal Income Tax', type: 'Deduction', amount: 850.00 },
-          { salary_component: 'State Income Tax', type: 'Deduction', amount: 280.00 },
-          { salary_component: 'FICA / Social Security', type: 'Deduction', amount: 290.00 }
-        ]
-      };
-      salarySlips.value.unshift(newSlip);
-      showToast('Payroll run generated local draft pay slip.');
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Payroll run could not be executed (HTTP ${res.status}).`);
     }
   } catch (e) {
     showToast('Failed to execute payroll run.');
@@ -4185,121 +4012,11 @@ function printPayStub() {
 }
 
 // Nextcloud Departmental Hub & Intranet State
-const defaultHubFolders = [
-  { id: 1, mount_point: 'HR & Policies', quota: '50 GB', groups: ['hr', 'workforce', 'all-staff'] },
-  { id: 2, mount_point: 'Facilities & Maintenance SOPs', quota: '100 GB', groups: ['facilities', 'operations', 'technicians'] },
-  { id: 3, mount_point: 'Veterinary Protocols', quota: '50 GB', groups: ['veterinary', 'medical', 'caretakers'] },
-  { id: 4, mount_point: 'Executive Reporting & Finance', quota: '25 GB', groups: ['executive', 'finance', 'audit'] }
-];
+const defaultHubFolders = [];
 
-const defaultDocuments = [
-  {
-    document_id: 'doc-001',
-    title: 'OCI Employee & Feline Care Onboarding Handbook',
-    department: 'HR & Policies',
-    category: 'Policy',
-    author: 'emp-human-alice',
-    content: '# OCI Employee & Feline Care Onboarding Handbook\n\nWelcome to Orange Cat Investments! This handbook outlines company standards, feline executive etiquette, catnip safety compliance, and IT equipment policies.\n\n### 1. Feline Executive Respect\n- Always respect feline napping schedules.\n- Never alter dietary formulas without veterinary approval from Dr. Elena Rostova.\n\n### 2. IT & Security\n- All laptop assets are secured via Snipe-IT.\n- Use Git SSH keys for all Forgejo repositories.',
-    shared_with: ['emp-human-rick', 'emp-human-frank'],
-    webdav_path: '/remote.php/dav/files/admin/HR & Policies/onboarding_handbook.md',
-    version: '1.4'
-  },
-  {
-    document_id: 'doc-002',
-    title: 'Zero-Trust Microservices & PKI Security Standard',
-    department: 'Facilities & Maintenance SOPs',
-    category: 'Architecture',
-    author: 'emp-human-frank',
-    content: '# Zero-Trust Microservices & PKI Security Standard\n\n### Principles\n- Zero long-lived or static certificates.\n- Dynamic cert-manager X.509 rotation in Go standard library `crypto/tls`.\n- Opaque session cookies in Valkey; no raw JWTs exposed to web browsers.\n- Double-submit CSRF enforcement on all state-changing endpoints.',
-    shared_with: ['emp-human-elise', 'emp-human-rick', 'emp-human-bob'],
-    webdav_path: '/remote.php/dav/files/admin/Facilities & Maintenance SOPs/zero_trust_pki_spec.md',
-    version: '2.1'
-  },
-  {
-    document_id: 'doc-003',
-    title: 'Veterinary Protocols & Emergency Medical Trading Holds',
-    department: 'Veterinary Protocols',
-    category: 'Clinical Protocol',
-    author: 'emp-vet-elena',
-    content: '# Veterinary Clinical Protocols & Emergency Trading Holds\n\n### Protocol 402: Emergency Trading Halt\nWhen a feline executive exhibits elevated resting heart rates (>180 bpm) or signs of distress, an immediate Emergency Medical Hold must be placed via `/api/v1/workforce/care-schedules/{felineId}/medical-hold`.\n\n- All automated trading triggers are suspended instantaneously.\n- Senior veterinary staff conducts an in-person physical assessment.',
-    shared_with: ['emp-human-alice', 'emp-human-bob'],
-    webdav_path: '/remote.php/dav/files/admin/Veterinary Protocols/emergency_medical_holds.md',
-    version: '1.0'
-  },
-  {
-    document_id: 'doc-004',
-    title: 'Habitat Environmental Monitoring & Climate Control SOP',
-    department: 'Facilities & Maintenance SOPs',
-    category: 'SOP',
-    author: 'emp-human-bob',
-    content: '# Habitat Climate Control & IoT Sensor Maintenance\n\n### Maintenance Guidelines\n- Cleanroom temperature must be maintained between 21.0C and 23.5C.\n- Humidity levels must stay between 40% and 55%.\n- Calibrate automated feeder load cells bi-weekly.',
-    shared_with: ['emp-human-rick'],
-    webdav_path: '/remote.php/dav/files/admin/Facilities & Maintenance SOPs/habitat_climate_control_sop.md',
-    version: '1.2'
-  },
-  {
-    document_id: 'doc-005',
-    title: 'Executive Strategy & Q3 Capital Allocation Review',
-    department: 'Executive Reporting & Finance',
-    category: 'Report',
-    author: 'emp-human-alice',
-    content: '# Executive Strategy & Q3 Capital Allocation Review\n\n### Financial Highlights\n- Core Invest trading volume increased 34% QoQ.\n- White-label SMB deployment operational margins reached 68%.\n- Feline executive wellness score across all habitats averaged 98.4%.',
-    shared_with: ['emp-human-frank'],
-    webdav_path: '/remote.php/dav/files/admin/Executive Reporting & Finance/q3_executive_review.md',
-    version: '3.0'
-  }
-];
+const defaultDocuments = [];
 
-const defaultCalendarEvents = [
-  {
-    event_id: 'evt-001',
-    calendar: 'Shift Rotations',
-    title: 'Feline Morning Care & Nutrition Shift',
-    description: 'Morning feeding and hydration check for all feline executives in Habitat Alpha.',
-    department: 'Veterinary Protocols',
-    location: 'Habitat Cleanroom Alpha',
-    start_time: '2026-10-15T08:00:00Z',
-    end_time: '2026-10-15T12:00:00Z',
-    organizer: 'emp-human-elena',
-    status: 'confirmed'
-  },
-  {
-    event_id: 'evt-002',
-    calendar: 'Habitat Maintenance Windows',
-    title: 'HVAC Filter Replacement & Sensor Recalibration',
-    description: 'Scheduled filter swap and telemetry check for Cleanroom B air handlers.',
-    department: 'Facilities & Maintenance SOPs',
-    location: 'Main Habitat B',
-    start_time: '2026-10-15T13:00:00Z',
-    end_time: '2026-10-15T15:30:00Z',
-    organizer: 'emp-human-bob',
-    status: 'scheduled'
-  },
-  {
-    event_id: 'evt-003',
-    calendar: 'Corporate Milestones',
-    title: 'OCI All-Hands & Platform Strategy Review',
-    description: 'Quarterly company meeting covering multi-persona simulation and White-label release.',
-    department: 'Executive Reporting & Finance',
-    location: 'Virtual Hub Room 1',
-    start_time: '2026-10-15T16:00:00Z',
-    end_time: '2026-10-15T17:00:00Z',
-    organizer: 'emp-human-alice',
-    status: 'confirmed'
-  },
-  {
-    event_id: 'evt-004',
-    calendar: 'Veterinary Audits',
-    title: 'Senior Executive Wellness & VHR Physical',
-    description: 'Comprehensive health audit and blood chemistry review for Oliver and Rusty.',
-    department: 'Veterinary Protocols',
-    location: 'Veterinary Clinic Bay 2',
-    start_time: '2026-10-16T10:00:00Z',
-    end_time: '2026-10-16T11:30:00Z',
-    organizer: 'emp-human-elena',
-    status: 'scheduled'
-  }
-];
+const defaultCalendarEvents = [];
 
 const hubFolders = ref([...defaultHubFolders]);
 const documents = ref([...defaultDocuments]);
@@ -4437,7 +4154,7 @@ function formatDateTime(dtStr) {
 
 async function fetchHubFolders() {
   try {
-    const res = await fetch('/api/v1/employee/hub/folders');
+    const res = await apiFetch('/api/v1/employee/hub/folders');
     if (res.ok) {
       const data = await res.json();
       if (data && data.folders && data.folders.length > 0) {
@@ -4451,7 +4168,7 @@ async function fetchHubFolders() {
 
 async function fetchDocuments() {
   try {
-    const res = await fetch('/api/v1/employee/documents');
+    const res = await apiFetch('/api/v1/employee/documents');
     if (res.ok) {
       const data = await res.json();
       if (data && data.documents && data.documents.length > 0) {
@@ -4465,7 +4182,7 @@ async function fetchDocuments() {
 
 async function fetchCalendarEvents() {
   try {
-    const res = await fetch('/api/v1/employee/calendar/events');
+    const res = await apiFetch('/api/v1/employee/calendar/events');
     if (res.ok) {
       const data = await res.json();
       if (data && data.events && data.events.length > 0) {
@@ -4480,12 +4197,10 @@ async function fetchCalendarEvents() {
 async function submitNewDocument() {
   isPublishingDoc.value = true;
   try {
-    const res = await fetch('/api/v1/employee/documents', {
+    const res = await apiFetch('/api/v1/employee/documents', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify(newDocForm.value)
     });
     if (res.ok) {
@@ -4519,12 +4234,10 @@ async function submitNewCalendarEvent() {
       start_time: newEventForm.value.start_time || new Date(now.getTime() + 3600000).toISOString(),
       end_time: newEventForm.value.end_time || new Date(now.getTime() + 7200000).toISOString()
     };
-    const res = await fetch('/api/v1/employee/calendar/events', {
+    const res = await apiFetch('/api/v1/employee/calendar/events', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     if (res.ok) {
@@ -4553,17 +4266,10 @@ async function submitNewCalendarEvent() {
   }
 }
 
-function getCsrfToken() {
-  const match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
-  if (match) return match[1];
-  const hostMatch = document.cookie.match(/(?:^|;\s*)__Host-csrf-token=([^;]+)/);
-  if (hostMatch) return hostMatch[1];
-  return 'oci-employee-csrf-token';
-}
 
 async function fetchHelpdeskTickets() {
   try {
-    const res = await fetch('/api/v1/ops/tickets?limit=100');
+    const res = await apiFetch('/api/v1/ops/tickets?limit=100');
     if (res.ok) {
       const data = await res.json();
       helpdeskTickets.value = data.items || [];
@@ -4573,7 +4279,7 @@ async function fetchHelpdeskTickets() {
 
 async function fetchTicketComments(ticketId) {
   try {
-    const res = await fetch(`/api/v1/ops/tickets/${ticketId}/comments`);
+    const res = await apiFetch(`/api/v1/ops/tickets/${ticketId}/comments`);
     if (res.ok) {
       const data = await res.json();
       helpdeskComments.value = data.items || [];
@@ -4606,12 +4312,10 @@ async function submitNewTicket() {
       author_username: newTicketForm.value.author_username || 'emp-human-elise',
       is_urgent: isUrgent
     };
-    const res = await fetch('/api/v1/ops/tickets', {
+    const res = await apiFetch('/api/v1/ops/tickets', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     if (res.ok) {
@@ -4644,12 +4348,10 @@ async function submitNewTicket() {
 
 async function quickAcknowledgeTicket(ticket) {
   try {
-    const res = await fetch(`/api/v1/ops/tickets/${ticket.ticket_id}`, {
+    const res = await apiFetch(`/api/v1/ops/tickets/${ticket.ticket_id}`, {
       method: 'PUT',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify({ state: 'acknowledged', assignee_username: 'emp-human-frank' })
     });
     if (res.ok) {
@@ -4668,12 +4370,10 @@ async function quickAcknowledgeTicket(ticket) {
 
 async function quickCloseTicket(ticket) {
   try {
-    const res = await fetch(`/api/v1/ops/tickets/${ticket.ticket_id}`, {
+    const res = await apiFetch(`/api/v1/ops/tickets/${ticket.ticket_id}`, {
       method: 'PUT',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify({ state: 'closed', resolution_notes: 'Resolved by engineering & facilities.' })
     });
     if (res.ok) {
@@ -4699,12 +4399,10 @@ async function submitTicketComment() {
       comment: newCommentForm.value.comment,
       is_internal: newCommentForm.value.is_internal
     };
-    const res = await fetch(`/api/v1/ops/tickets/${selectedHelpdeskTicket.value.ticket_id}/comments`, {
+    const res = await apiFetch(`/api/v1/ops/tickets/${selectedHelpdeskTicket.value.ticket_id}/comments`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     if (res.ok) {
@@ -4728,7 +4426,7 @@ async function submitTicketComment() {
 
 async function fetchExecutiveReports() {
   try {
-    const res = await fetch('/api/v1/employee/reports/monthly');
+    const res = await apiFetch('/api/v1/employee/reports/monthly');
     if (res.ok) {
       const data = await res.json();
       const items = Array.isArray(data) ? data : (data.items || []);
@@ -4747,12 +4445,10 @@ async function fetchExecutiveReports() {
 async function triggerGenerateReport() {
   isGeneratingReport.value = true;
   try {
-    const res = await fetch('/api/v1/employee/reports/monthly/generate', {
+    const res = await apiFetch('/api/v1/employee/reports/monthly/generate', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': getCsrfToken()
-      },
+        'Content-Type': 'application/json' },
       body: JSON.stringify(generateReportForm.value)
     });
     if (res.ok) {
@@ -4785,20 +4481,7 @@ function downloadReport(report, format) {
   window.open(`/api/v1/employee/reports/monthly/${report.report_id}/download?format=${format}`, '_blank');
 }
 
-onMounted(() => {
-  fetchEmployees();
-  fetchLeaveRequests();
-  fetchReviewCycles();
-  fetchVHRRecords();
-  fetchIncidents();
-  fetchTimesheets();
-  fetchSalarySlips();
-  fetchHubFolders();
-  fetchDocuments();
-  fetchCalendarEvents();
-  fetchHelpdeskTickets();
-  fetchExecutiveReports();
-  initIncidentSSE();
+onMounted(async () => {
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -4808,6 +4491,11 @@ onMounted(() => {
       }
     }
   });
+  // No auto-login: the portal renders a sign-in gate until a real Forgejo
+  // session cookie is presented (README 7.54).
+  await checkSession();
+  if (!session.value) return;
+  loadAuthenticatedData();
 });
 </script>
 
