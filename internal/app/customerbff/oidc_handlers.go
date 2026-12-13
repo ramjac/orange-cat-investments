@@ -145,7 +145,14 @@ func (b *CustomerBFF) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 	}
 
 	b.setCustomerSessionCookies(w, sess)
-	b.issueCSRFToken(w)
+	if err := b.issueCSRFToken(w); err != nil {
+		// Fail closed: without the double-submit CSRF cookie the session
+		// cannot pass state-changing request validation, so drop it.
+		b.sessions.Delete(sess.SessionID)
+		b.log().Error("failed to issue CSRF token after OIDC login", "error", err)
+		b.redirectWithAuthError(w, r, "csrf_token_failed")
+		return
+	}
 
 	publicBase := strings.TrimRight(cfg.PublicURL, "/")
 	if publicBase == "" {
