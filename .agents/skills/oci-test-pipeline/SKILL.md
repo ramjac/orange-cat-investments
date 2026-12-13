@@ -70,20 +70,22 @@ kubectl cluster-info --request-timeout=3s
 Validate persona interactions and multi-tier platform flows with the simulator driver against the running OCI stack. Run the simulator from the developer workstation (external to the test server host), never on the test server itself.
 
 * **If Kubernetes was deployed and reachable:**
-  Run against the staging (oci-dev) ingress. The simulator has no `-url` flag; each service is targeted individually. `OCI_INGRESS_IP` makes the simulator dial the `*.oci.local` hostnames directly at the gateway NodePort (TLS skip-verify is built in). `-mailpit-url` is REQUIRED (the derived default fails):
+  Run against the staging (oci-dev) ingress. The simulator has no `-url` flag; each service is targeted individually. `OCI_INGRESS_IP` makes the simulator dial the `*.oci.local` hostnames directly at the gateway NodePort (TLS skip-verify is built in). `-mailpit-url` is REQUIRED (the derived default fails). The gateway NodePort is dynamically assigned by the cluster and shifts whenever the edge gateway LoadBalancer service is recreated — never hardcode it; discover the current 443 mapping first:
   ```bash
+  GW_PORT=$(kubectl get svc -n envoy-gateway-system --field-selector spec.type=LoadBalancer \
+    -o jsonpath='{.items[*].spec.ports[?(@.port==443)].nodePort}' | awk '{print $1}')
   OCI_INGRESS_IP=192.168.1.246 go run ./simulation/cmd/simulator \
     -mode live \
-    -bff-url https://dev.api.oci.local:31994 \
-    -cust-bff-url https://dev.api.oci.local:31994 \
-    -forgejo-url https://forgejo.oci.local:31994 \
-    -broker-url https://broker-api-dev.sim.oci.local:31994 \
-    -bank-url https://bank-api-dev.sim.oci.local:31994 \
-    -mailpit-url https://dev.mail.oci.local:31994 \
+    -bff-url "https://dev.api.oci.local:${GW_PORT}" \
+    -cust-bff-url "https://dev.api.oci.local:${GW_PORT}" \
+    -forgejo-url "https://forgejo.oci.local:${GW_PORT}" \
+    -broker-url "https://broker-api-dev.sim.oci.local:${GW_PORT}" \
+    -bank-url "https://bank-api-dev.sim.oci.local:${GW_PORT}" \
+    -mailpit-url "https://dev.mail.oci.local:${GW_PORT}" \
     -tokens-file forgejo-sim-tokens.json \
     -verbose=true
   ```
-  Gateway NodePort mapping is 443 -> 31994. If `forgejo-sim-tokens.json` does not exist yet, provision it first with `./scripts/provision-forgejo-sim-tokens.sh forgejo-sim-tokens.json`. The canonical invocation pattern lives in `scripts/run-chaos-audit.sh` (`run_simulator_once`) and `.forgejo/workflows/ci.yaml`.
+  If `GW_PORT` comes back empty the cluster discovery failed — check `kubectl get svc -n envoy-gateway-system` before retrying. If `forgejo-sim-tokens.json` does not exist yet, provision it first with `./scripts/provision-forgejo-sim-tokens.sh forgejo-sim-tokens.json`. The canonical invocation pattern lives in `scripts/run-chaos-audit.sh` (`run_simulator_once`, which auto-discovers the NodePort) and `.forgejo/workflows/ci.yaml`.
 * **If cluster is unavailable:**
   Note that cluster/stack is unreachable and simulation execution is skipped. In-process mock simulation has been removed so that the simulator acts exclusively as a true integration test against running services.
 

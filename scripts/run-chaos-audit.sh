@@ -31,7 +31,10 @@ fi
 
 INGRESS_IP="${OCI_INGRESS_IP:-192.168.1.246}"
 GATEWAY_SCHEME="${OCI_GATEWAY_SCHEME:-https}"
-GATEWAY_PORT="${OCI_GATEWAY_PORT:-31994}"
+# Empty means auto-discover from the cluster (see detection block after arg
+# parsing); the edge gateway NodePort is dynamically assigned and shifts
+# whenever the LoadBalancer service is recreated.
+GATEWAY_PORT="${OCI_GATEWAY_PORT:-}"
 GROUP="all"
 ONLY_ID=""
 ALLOW_INTERNAL_SCALE=false
@@ -55,7 +58,7 @@ Options:
   --internal-dwell SEC     Override alert dwell seconds for oci-internal (default: 75)
   --ingress-ip IP          Cluster ingress IP (default: 192.168.1.246)
   --gateway-scheme SCHEME  Gateway URL scheme: http | https (default: https)
-  --gateway-port PORT      Gateway listening port / NodePort (default: 31994)
+  --gateway-port PORT      Gateway listening port / NodePort (default: auto-discovered from the edge gateway LoadBalancer service)
   --out-dir DIR            Directory for raw evidence JSON/logs/summary
   --dry-run                Validate target guards and print scenarios without mutating cluster
   -h, --help               Show this help
@@ -78,6 +81,25 @@ while [[ $# -gt 0 ]]; do
         *) echo "ERROR: Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
 done
+
+# Precedence: --gateway-port > OCI_GATEWAY_PORT > cluster discovery > legacy fallback.
+# The gateway NodePort is dynamically assigned by the cluster and changes when
+# the edge gateway LoadBalancer service is recreated, so discover the current
+# 443 (or 80 for http scheme) mapping instead of trusting a hardcoded value.
+if [[ -z "${GATEWAY_PORT}" ]]; then
+    GATEWAY_TARGET_PORT=443
+    if [[ "${GATEWAY_SCHEME}" == "http" ]]; then
+        GATEWAY_TARGET_PORT=80
+    fi
+    GATEWAY_PORT="$(kubectl get svc -n envoy-gateway-system \
+        --field-selector spec.type=LoadBalancer \
+        -o jsonpath="{.items[*].spec.ports[?(@.port==${GATEWAY_TARGET_PORT})].nodePort}" 2>/dev/null \
+        | awk '{print $1}' || true)"
+fi
+if [[ -z "${GATEWAY_PORT}" ]]; then
+    echo "WARN: could not discover gateway NodePort from cluster; falling back to 31994" >&2
+    GATEWAY_PORT="31994"
+fi
 
 case "${GROUP}" in
     all|dev|internal|mocks|security) ;;
