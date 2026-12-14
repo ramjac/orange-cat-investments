@@ -346,16 +346,16 @@ func (s *valkeyOIDCStore) SaveState(ctx context.Context, state string, binding *
 
 func (s *valkeyOIDCStore) ConsumeState(ctx context.Context, state string) (*oidcStateBinding, bool) {
 	key := oidcStateKey(state)
-	val, err := s.client.Get(ctx, key).Result()
+	// GETDEL is atomic: one-time use is enforced server-side so a captured
+	// state cannot be replayed against the callback endpoint, even when two
+	// callbacks race on the same state.
+	val, err := s.client.GetDel(ctx, key).Result()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
 			s.logger.Warn("valkey error consuming OIDC state", "error", err)
 		}
 		return nil, false
 	}
-	// One-time use: remove immediately after read so a captured state cannot
-	// be replayed against the callback endpoint.
-	s.client.Del(ctx, key)
 	var binding oidcStateBinding
 	if err := json.Unmarshal([]byte(val), &binding); err != nil {
 		return nil, false

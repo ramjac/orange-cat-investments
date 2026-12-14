@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +116,15 @@ func (s *oidcMockValkey) handleConn(conn net.Conn) {
 					conn.Write([]byte("$-1\r\n"))
 				}
 			}
+		case "GETDEL":
+			if len(args) >= 2 {
+				if val, ok := s.strings[args[1]]; ok {
+					delete(s.strings, args[1])
+					fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(val), val)
+				} else {
+					conn.Write([]byte("$-1\r\n"))
+				}
+			}
 		case "DEL":
 			count := 0
 			for _, k := range args[1:] {
@@ -178,6 +188,37 @@ func TestValkeyOIDCStoreStateAndTokensWithMockValkey(t *testing.T) {
 	tokens.DeleteTokens(ctx, "sess-1")
 	_, ok = tokens.Tokens(ctx, "sess-1")
 	assert.False(t, ok)
+}
+
+func TestValkeyOIDCStoreConcurrentStateConsumption(t *testing.T) {
+	srv := startOIDCMockValkey(t)
+	states := NewValkeyOIDCStore(srv.addr, "", 0, nil)
+	require.IsType(t, &valkeyOIDCStore{}, states)
+
+	ctx := context.Background()
+	binding := &oidcStateBinding{CodeVerifier: "verifier-race", RedirectURI: "https://customer.oci.local" + oidcCallbackPath}
+	require.NoError(t, states.SaveState(ctx, "state-race", binding, oidcStateTTL))
+
+	// Simultaneous callbacks racing on the same state: exactly one consumer
+	// must win, so a captured state can never be redeemed twice.
+	const racers = 16
+	var wg sync.WaitGroup
+	var winners int32
+	start := make(chan struct{})
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, ok := states.ConsumeState(ctx, "state-race"); ok {
+				atomic.AddInt32(&winners, 1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), atomic.LoadInt32(&winners), "state must be consumable exactly once under concurrency")
 }
 
 func TestNewValkeyOIDCStoreFallsBackToMemory(t *testing.T) {
