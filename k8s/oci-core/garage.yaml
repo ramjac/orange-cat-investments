@@ -316,6 +316,7 @@ spec:
                   if not bid:
                       created = call("POST", "/v1/bucket", {"globalAlias": bucket})
                       bid = created["id"]
+                      existing[bucket] = bid
                   call("POST", "/v1/bucket/allow", {
                       "bucketId": bid,
                       "accessKeyId": acc_key,
@@ -324,16 +325,23 @@ spec:
                   print(f"Configured Garage bucket {bucket} ({bid})")
 
               if backup_key and backup_secret:
+                  # A 409 means the key already exists from an earlier run;
+                  # the bucket allow below must still run, because an earlier
+                  # run may have imported the key before the bucket existed
+                  # (or before this allow step), leaving the key unable to
+                  # authenticate against oci-backups and silently breaking
+                  # every pgbackrest stanza-create/archive-push call.
                   try:
                       call("POST", "/v1/key/import", {"accessKeyId": backup_key, "secretAccessKey": backup_secret, "name": "oci-backup-scoped"})
-                      bid = existing.get("oci-backups")
-                      if bid:
-                          call("POST", "/v1/bucket/allow", {
-                              "bucketId": bid,
-                              "accessKeyId": backup_key,
-                              "permissions": {"read": True, "write": True},
-                          })
-                      print("Configured backup-scoped S3 key for the oci-backups bucket")
                   except urllib.error.HTTPError as e:
                       if e.code != 409:
-                          print(f"Backup key import status: {e.code}")
+                          sys.exit(f"Backup key import failed: {e.code}")
+                  bid = existing.get("oci-backups")
+                  if not bid:
+                      sys.exit("oci-backups bucket id unavailable; cannot allow the backup-scoped key")
+                  call("POST", "/v1/bucket/allow", {
+                      "bucketId": bid,
+                      "accessKeyId": backup_key,
+                      "permissions": {"read": True, "write": True},
+                  })
+                  print("Configured backup-scoped S3 key for the oci-backups bucket")

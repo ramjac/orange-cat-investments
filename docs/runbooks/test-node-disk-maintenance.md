@@ -121,6 +121,9 @@ df -h /
 | Date | Operator | Root FS capacity | Used | Avail | `DiskPressure` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-10 | ramjac (partial `lvextend`) | ~492 GiB (`527,836,135,424` B) | ~408 GiB | ~62.5 GiB | `False` |
+| 2026-12-13 | post-redeploy observation | 501.4 GiB | 49.4 GiB | 430.6 GiB | `False` |
+
+The 2026-12-10 record predates the operator's namespace wipe + from-scratch redeploy (~2026-12-12, baseline ~27 GiB used); the 2026-12-13 row is after the disk-regrowth fixes of §4.4 and a `prune-test-node.sh` run.
 
 The original README acceptance target (`>100 GiB` free) was superseded by the operator decision that the partial expansion is sufficient; re-expansion toward `-l +100%FREE` remains available via the commands above if growth resumes.
 
@@ -170,6 +173,22 @@ Keep the weekly `prune-test-node.sh` crontab (§2.2) as **defense-in-depth**; wi
 
 > [!NOTE]
 > All fixes 1–6 are now in place (fix 1 recorded in §3.2). The weekly `prune-test-node.sh` crontab is defense-in-depth only; if `thinker` returns to `DiskPressure` anyway, treat it as a new signal (regrowth outpacing retention) and re-check the §3.2 headroom record.
+
+### 4.4 December 2026 Post-Redeploy Regrowth (~2–4 GiB/day)
+
+After the operator wiped all namespaces and redeployed from scratch (~2026-12-12, baseline ~27 GiB used), root-FS usage climbed ~2–4 GiB/day again with `DiskPressure` still `False`. The 2026-12-13 investigation (kubelet Summary API, Prometheus `container_fs_usage_bytes`, in-pod inspection) found four concurrent causes, all fixed on branch `fix/test-node-disk-growth`:
+
+| Cause | Evidence | Fix |
+| :--- | :--- | :--- |
+| Loki: no retention, `/loki` on an uncapped `emptyDir`, OOM-looping at 512Mi | 364 restarts in 37h; 1.8 GiB of chunks and growing | `retention_enabled: true` + `limits_config.retention_period: 72h`, memory limit 1Gi, `emptyDir.sizeLimit: 5Gi` |
+| promtail: positions in container `/tmp` | 170 OOM restarts; every restart lost positions and re-ingested all logs into Loki (duplicate-chunk amplifier); 128Mi limit too small | positions on a `/positions` `emptyDir` (survives container restarts), memory limit 512Mi |
+| `registry-retention` CronJob dead since creation | both daily runs hit `activeDeadlineSeconds`: init image `bitnami/kubectl:1.31` was removed from docker.io (`manifest unknown` → `ErrImagePull` → pod stuck in Init; GC never ran) | init image pinned to `bitnamilegacy/kubectl:1.31` (verified pullable on-node, functional against the v1.34 API); a manual verification job completed end-to-end (quiesce → tag retention → GC → restore) in ~1 min, exit 0 |
+| 440 `Failed`/`Succeeded` pod stubs from the redeploy waves + their `/var/log/pods` dirs | heaviest in monitoring, external-sim, cert-manager, external-secrets, envoy | `./scripts/prune-test-node.sh` (reclaimed ~1.1 GiB of DinD cache; stub log dirs reclaimed by kubelet) |
+
+Ruled out during the investigation: oci-dev WAL staging (0 files — the Phase 17 self-heal works), oci-dev DB bloat (`dev-db-retention` healthy), forgejo-runner DinD (near-clean between CI runs), registry blobs (867 MB, all tags current), Prometheus TSDB (capped at 2 GB).
+
+> [!NOTE]
+> Loki 2.9 schema gotcha: the retention *period* lives under `limits_config` (`retention_period`), while the compactor only takes `retention_enabled` — putting `retention_period` under `compactor` makes Loki refuse to start (`field retention_period not found in type compactor.Config`). Contract check #41 item 6 in `scripts/verify-ci-contracts.sh` guards both invariants.
 
 ---
 
