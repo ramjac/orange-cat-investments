@@ -897,75 +897,6 @@
       </div>
     </div>
 
-    <!-- MODAL 1: Customer Self-Registration & Onboarding -->
-    <div v-if="showRegisterModal" class="modal-overlay" @click.self="showRegisterModal = false">
-      <div class="modal-card">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-          <h3 style="margin: 0; color: var(--secondary-color, #ea580c);">✨ Open a New Investment Account</h3>
-          <button class="btn-secondary" style="padding: 0.25rem 0.5rem;" @click="showRegisterModal = false">✕</button>
-        </div>
-        <p class="subtext">
-          Onboard directly to OCI with a zero-balance investment portfolio. After registration you sign in
-          through ZITADEL OIDC — there is no password-only or 1-click bypass.
-        </p>
-
-        <form @submit.prevent="handleRegisterCustomer" style="display: flex; flex-direction: column; gap: 0.85rem;">
-          <div class="form-group" style="margin: 0;">
-            <label>Legal Full Name *</label>
-            <input v-model="registerForm.full_name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
-          </div>
-
-          <div class="form-group" style="margin: 0;">
-            <label>Email Address *</label>
-            <input v-model="registerForm.email" type="email" required class="form-control" placeholder="e.g. arthur@investor.com" />
-          </div>
-
-          <div class="form-group" style="margin: 0;">
-            <label>Password (NIST 800-63B standard) *</label>
-            <input v-model="registerForm.password" type="password" required class="form-control" placeholder="At least 8 chars, mixed case, number, symbol" />
-            <div style="display: flex; gap: 0.5rem; margin-top: 0.35rem; align-items: center; font-size: 0.75rem;">
-              <span style="color: #94a3b8;">Strength:</span>
-              <span :style="{ color: passwordStrengthColor, fontWeight: 'bold' }">{{ passwordStrengthLabel }}</span>
-              <div style="flex: 1; height: 6px; background: #334155; border-radius: 3px; overflow: hidden;">
-                <div :style="{ width: passwordStrengthPct + '%', background: passwordStrengthColor, height: '100%', transition: 'all 0.3s' }"></div>
-              </div>
-            </div>
-            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
-              Must contain 8+ characters, uppercase, lowercase, a digit, and a special character (!@#$%^&*).
-            </div>
-          </div>
-
-          <div class="form-group" style="margin: 0;">
-            <label>Linked Bank Account (Plaid public token)</label>
-            <input v-model="registerForm.bank_public_token" class="form-control" placeholder="public-sandbox-… (Plaid link token)" />
-            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
-              Optional. Exchange a Plaid public token to link ACH funding at onboarding.
-            </div>
-          </div>
-
-          <div class="form-group" style="margin: 0;">
-            <label>Target Fund</label>
-            <input v-model="registerForm.target_fund" class="form-control" placeholder="e.g. OCI Alpha Growth Fund" />
-          </div>
-
-          <div class="form-group" style="margin: 0;">
-            <label>Initial Cash Deposit (USD)</label>
-            <input v-model.number="registerForm.initial_deposit" type="number" step="100" min="0" class="form-control" placeholder="0.00" />
-            <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
-              Optional. Executed as a one-time ACH deposit against your new portfolio.
-            </div>
-          </div>
-
-          <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
-            <button type="button" class="btn-secondary" @click="showRegisterModal = false">Cancel</button>
-            <button type="submit" class="btn-primary" :disabled="isRegistering || !isPasswordValid" style="width: auto; padding: 0.6rem 1.25rem;">
-              {{ isRegistering ? 'Creating Account...' : '🚀 Create Account' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
     <!-- MODAL 2: Account Closure Confirmation -->
     <div v-if="showCloseModal" class="modal-overlay" @click.self="showCloseModal = false">
       <div class="modal-card">
@@ -1050,9 +981,79 @@
       </div>
     </div>
 
-    <div v-if="toastMessage" class="alert-toast">
-      {{ toastMessage }}
+  </div>
+
+  <!-- MODAL 1: Customer Self-Registration & Onboarding -->
+  <div v-if="showRegisterModal" class="modal-overlay" @click.self="showRegisterModal = false">
+    <div class="modal-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+        <h3 style="margin: 0; color: var(--secondary-color, #ea580c);">✨ Open a New Investment Account</h3>
+        <button class="btn-secondary" style="padding: 0.25rem 0.5rem;" @click="showRegisterModal = false">✕</button>
+      </div>
+      <p class="subtext">
+        Onboard directly to OCI with a zero-balance investment portfolio. After registration you sign in
+        through ZITADEL OIDC — there is no password-only or 1-click bypass.
+      </p>
+
+      <form @submit.prevent="handleRegisterCustomer" style="display: flex; flex-direction: column; gap: 0.85rem;">
+        <div class="form-group" style="margin: 0;">
+          <label>Legal Full Name *</label>
+          <input v-model="registerForm.full_name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
+        </div>
+
+        <div class="form-group" style="margin: 0;">
+          <label>Email Address *</label>
+          <input v-model="registerForm.email" type="email" required class="form-control" placeholder="e.g. arthur@investor.com" />
+        </div>
+
+        <div class="form-group" style="margin: 0;">
+          <label>Password (NIST 800-63B standard) *</label>
+          <input v-model="registerForm.password" type="password" required class="form-control" placeholder="At least 8 chars, mixed case, number, symbol" />
+          <div style="display: flex; gap: 0.5rem; margin-top: 0.35rem; align-items: center; font-size: 0.75rem;">
+            <span style="color: #94a3b8;">Strength:</span>
+            <span :style="{ color: passwordStrengthColor, fontWeight: 'bold' }">{{ passwordStrengthLabel }}</span>
+            <div style="flex: 1; height: 6px; background: #334155; border-radius: 3px; overflow: hidden;">
+              <div :style="{ width: passwordStrengthPct + '%', background: passwordStrengthColor, height: '100%', transition: 'all 0.3s' }"></div>
+            </div>
+          </div>
+          <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
+            Must contain 8+ characters, uppercase, lowercase, a digit, and a special character (!@#$%^&*).
+          </div>
+        </div>
+
+        <div class="form-group" style="margin: 0;">
+          <label>Linked Bank Account (Plaid public token)</label>
+          <input v-model="registerForm.bank_public_token" class="form-control" placeholder="public-sandbox-… (Plaid link token)" />
+          <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
+            Optional. Exchange a Plaid public token to link ACH funding at onboarding.
+          </div>
+        </div>
+
+        <div class="form-group" style="margin: 0;">
+          <label>Target Fund</label>
+          <input v-model="registerForm.target_fund" class="form-control" placeholder="e.g. OCI Alpha Growth Fund" />
+        </div>
+
+        <div class="form-group" style="margin: 0;">
+          <label>Initial Cash Deposit (USD)</label>
+          <input v-model.number="registerForm.initial_deposit" type="number" step="100" min="0" class="form-control" placeholder="0.00" />
+          <div style="font-size: 0.7rem; color: #94a3b8; margin-top: 0.25rem;">
+            Optional. Executed as a one-time ACH deposit against your new portfolio.
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
+          <button type="button" class="btn-secondary" @click="showRegisterModal = false">Cancel</button>
+          <button type="submit" class="btn-primary" :disabled="isRegistering || !isPasswordValid" style="width: auto; padding: 0.6rem 1.25rem;">
+            {{ isRegistering ? 'Creating Account...' : '🚀 Create Account' }}
+          </button>
+        </div>
+      </form>
     </div>
+  </div>
+
+  <div v-if="toastMessage" class="alert-toast">
+    {{ toastMessage }}
   </div>
 </template>
 
