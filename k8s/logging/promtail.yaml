@@ -42,7 +42,7 @@ data:
       http_listen_port: 9080
       grpc_listen_port: 0
     positions:
-      filename: /tmp/positions.yaml
+      filename: /positions/positions.yaml
     clients:
       - url: http://loki-service.logging.svc.cluster.local:3100/loki/api/v1/push
     scrape_configs:
@@ -112,6 +112,8 @@ spec:
           volumeMounts:
             - name: config-volume
               mountPath: /etc/promtail
+            - name: positions-volume
+              mountPath: /positions
             - name: log-volume
               mountPath: /var/log
               readOnly: true
@@ -123,15 +125,17 @@ spec:
               readOnly: true
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 200m
+              cpu: 100m
               memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
       volumes:
         - name: config-volume
           configMap:
             name: promtail-config
+        - name: positions-volume
+          emptyDir: {}
         - name: log-volume
           hostPath:
             path: /var/log
