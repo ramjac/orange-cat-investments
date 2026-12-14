@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	blobstoreS3 "github.com/orange-cat-investments/oci/pkg/blobstore/s3"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
+	"github.com/orange-cat-investments/oci/pkg/identity/zitadel"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -518,6 +522,120 @@ func TestRegisterCustomer_Lifecycle(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "cust-registered-01", resCI.Result.CustomerID)
+}
+
+func TestRegisterCustomer_IdentityProvisioned(t *testing.T) {
+	var gotPath, gotUsername, gotEmail, gotPassword, gotOrg string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var body struct {
+			Username string `json:"username"`
+			Email    struct {
+				Email string `json:"email"`
+			} `json:"email"`
+			Password struct {
+				Password string `json:"password"`
+			} `json:"password"`
+			Organization struct {
+				OrgID string `json:"orgId"`
+			} `json:"organization"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotUsername, gotEmail, gotPassword, gotOrg = body.Username, body.Email.Email, body.Password.Password, body.Organization.OrgID
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"userId":"179305834397872194"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	mockCI := &mockCoreInvestClient{
+		registerCustFunc: func(ctx context.Context, in *coreinvestv1.RegisterCustomerRequest) (*coreinvestv1.RegisterCustomerResponse, error) {
+			return &coreinvestv1.RegisterCustomerResponse{
+				CustomerID:  "cust-identity-01",
+				Name:        in.Name,
+				Email:       in.Email,
+				PortfolioID: "port-identity-01",
+				Status:      "active",
+			}, nil
+		},
+	}
+	srvBll := NewServer(Config{})
+	srvBll.SetCoreInvestClient(mockCI)
+	srvBll.SetIdentityClient(zitadel.NewClient(zitadel.Config{
+		BaseURL:        srv.URL,
+		OrganizationID: "org-42",
+		Token:          "sa-pat-test",
+	}))
+	defer srvBll.Close()
+
+	res, err := srvBll.RegisterCustomer(context.Background(), &customerbllv1.RegisterCustomerRequest{
+		FullName: "Tabby Cat",
+		Email:    "tabby@oci.local",
+		Password: "Str0ng-Pass!",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res.Result)
+	assert.Equal(t, "cust-identity-01", res.Result.CustomerID)
+
+	assert.Equal(t, "/v2beta/users/human", gotPath)
+	assert.Equal(t, "cust-identity-01", gotUsername)
+	assert.Equal(t, "tabby@oci.local", gotEmail)
+	assert.Equal(t, "Str0ng-Pass!", gotPassword)
+	assert.Equal(t, "org-42", gotOrg)
+}
+
+func TestRegisterCustomer_IdentityProvisioningFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprint(w, `{"code":6,"message":"Already exists: User"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	mockCI := &mockCoreInvestClient{
+		registerCustFunc: func(ctx context.Context, in *coreinvestv1.RegisterCustomerRequest) (*coreinvestv1.RegisterCustomerResponse, error) {
+			return &coreinvestv1.RegisterCustomerResponse{
+				CustomerID:  "cust-identity-02",
+				Name:        in.Name,
+				Email:       in.Email,
+				PortfolioID: "port-identity-02",
+				Status:      "active",
+			}, nil
+		},
+	}
+	srvBll := NewServer(Config{})
+	srvBll.SetCoreInvestClient(mockCI)
+	srvBll.SetIdentityClient(zitadel.NewClient(zitadel.Config{
+		BaseURL:        srv.URL,
+		OrganizationID: "org-42",
+		Token:          "sa-pat-test",
+	}))
+	defer srvBll.Close()
+
+	_, err := srvBll.RegisterCustomer(context.Background(), &customerbllv1.RegisterCustomerRequest{
+		FullName: "Tabby Cat",
+		Email:    "tabby@oci.local",
+		Password: "Str0ng-Pass!",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.Contains(t, err.Error(), "identity provisioning failed")
+}
+
+func TestRegisterCustomer_IdentityRequiresPasswordWhenConfigured(t *testing.T) {
+	srvBll := NewServer(Config{})
+	srvBll.SetIdentityClient(zitadel.NewClient(zitadel.Config{
+		BaseURL:        "http://127.0.0.1:1",
+		OrganizationID: "org-42",
+		Token:          "sa-pat-test",
+	}))
+	defer srvBll.Close()
+
+	_, err := srvBll.RegisterCustomer(context.Background(), &customerbllv1.RegisterCustomerRequest{
+		FullName: "Tabby Cat",
+		Email:    "tabby@oci.local",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.Contains(t, err.Error(), "password is required")
 }
 
 func TestCloseAccount_Lifecycle(t *testing.T) {

@@ -991,8 +991,9 @@
         <button class="btn-secondary" style="padding: 0.25rem 0.5rem;" @click="showRegisterModal = false">✕</button>
       </div>
       <p class="subtext">
-        Onboard directly to OCI with a zero-balance investment portfolio. After registration you sign in
-        through ZITADEL OIDC — there is no password-only or 1-click bypass.
+        Onboard directly to OCI with a zero-balance investment portfolio. Account creation provisions
+        your ZITADEL investor identity and signs you in immediately — later sign-ins go through
+        ZITADEL OIDC, with no password-only or 1-click bypass.
       </p>
 
       <form @submit.prevent="handleRegisterCustomer" style="display: flex; flex-direction: column; gap: 0.85rem;">

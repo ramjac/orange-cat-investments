@@ -74,6 +74,26 @@ spec:
               value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-dev.svc.cluster.local:5672/"
             - name: DEFAULT_FELINE_ID
               value: ""
+            # Investor identity provisioning (registration creates the ZITADEL
+            # human user so the OIDC sign-in path works for new customers).
+            # Dormant until ops syncs ZITADEL_ORG_ID / ZITADEL_MANAGEMENT_TOKEN
+            # into OpenBao (scripts/bootstrap-zitadel-oidc.sh).
+            - name: ZITADEL_MANAGEMENT_BASE_URL
+              value: "http://zitadel-service.oci-dev.svc.cluster.local:8080"
+            - name: ZITADEL_MANAGEMENT_INSTANCE_DOMAIN
+              value: "dev.auth.oci.local"
+            - name: ZITADEL_ORG_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: ZITADEL_ORG_ID
+                  optional: true
+            - name: ZITADEL_MANAGEMENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: ZITADEL_MANAGEMENT_TOKEN
+                  optional: true
             - name: BLOBSTORE_ENDPOINT
               value: "http://garage-service.oci-dev.svc.cluster.local:3900"
             - name: BLOBSTORE_PUBLIC_ENDPOINT

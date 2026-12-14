@@ -27,11 +27,19 @@ set -euo pipefail
 #   ./scripts/bootstrap-zitadel-oidc.sh                 # show per-env steps + current sync status
 #   ./scripts/bootstrap-zitadel-oidc.sh --env oci-core --client-id ID --client-secret SECRET
 #   ./scripts/bootstrap-zitadel-oidc.sh --client-id ID --client-secret SECRET   # both envs
+#   ./scripts/bootstrap-zitadel-oidc.sh --org-id ORG --management-token PAT     # identity provisioning
 #
 # Credentials may also be supplied via ZITADEL_CLIENT_ID / ZITADEL_CLIENT_SECRET
 # environment variables. When both environments share one set of credentials
 # (identical client registered in each ZITADEL instance) a single --env all run
 # syncs them to both OpenBao paths; otherwise run once per environment.
+#
+# --org-id / --management-token (also ZITADEL_ORG_ID / ZITADEL_MANAGEMENT_TOKEN
+# env vars) sync ZITADEL_ORG_ID and ZITADEL_MANAGEMENT_TOKEN into the same
+# OpenBao paths; External Secrets Operator projects them into the
+# oci-core-secrets / oci-dev-secrets Secrets consumed by the customer BLL,
+# which uses the service-account PAT to provision investor identities during
+# registration (ZITADEL User v2beta API, POST /v2beta/users/human).
 #
 # Requires: kubectl with a KUBECONFIG pointing at the test cluster where ZITADEL
 # runs in oci-core / oci-dev and OpenBao runs in oci-core.
@@ -58,6 +66,8 @@ CHLOE_CUSTOMER_ID="018e0000-0000-7000-8000-000000000098"
 ENV_TARGET="all"
 CLIENT_ID="${ZITADEL_CLIENT_ID:-}"
 CLIENT_SECRET="${ZITADEL_CLIENT_SECRET:-}"
+ORG_ID="${ZITADEL_ORG_ID:-}"
+MANAGEMENT_TOKEN="${ZITADEL_MANAGEMENT_TOKEN:-}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --env)
@@ -72,6 +82,14 @@ while [[ $# -gt 0 ]]; do
             CLIENT_SECRET="${2:-}"
             shift 2
             ;;
+        --org-id)
+            ORG_ID="${2:-}"
+            shift 2
+            ;;
+        --management-token)
+            MANAGEMENT_TOKEN="${2:-}"
+            shift 2
+            ;;
         *)
             echo "ERROR: unknown argument: $1" >&2
             exit 2
@@ -81,6 +99,10 @@ done
 
 if [[ -n "${CLIENT_ID}" && -z "${CLIENT_SECRET}" ]] || [[ -z "${CLIENT_ID}" && -n "${CLIENT_SECRET}" ]]; then
     echo "ERROR: --client-id and --client-secret must be provided together." >&2
+    exit 2
+fi
+if [[ -n "${ORG_ID}" && -z "${MANAGEMENT_TOKEN}" ]] || [[ -z "${ORG_ID}" && -n "${MANAGEMENT_TOKEN}" ]]; then
+    echo "ERROR: --org-id and --management-token must be provided together." >&2
     exit 2
 fi
 case "${ENV_TARGET}" in
@@ -100,6 +122,12 @@ env_console() {
     case "$1" in
         oci-core) echo "https://auth.oci.local/ui/console" ;;
         oci-dev) echo "https://dev.auth.oci.local/ui/console" ;;
+    esac
+}
+env_console_domain() {
+    case "$1" in
+        oci-core) echo "auth.oci.local" ;;
+        oci-dev) echo "dev.auth.oci.local" ;;
     esac
 }
 env_redirect() {
@@ -141,8 +169,17 @@ print_provisioning_steps() {
     echo "       preferred_username: ${CHLOE_CUSTOMER_ID}"
     echo "   Set their passwords in the console; verification/setup mail is"
     echo "   delivered to the oci-internal Mailpit relay."
-    echo "4. Re-run this script with the generated client credentials:"
-    echo "     $0 --env ${ns} --client-id ID --client-secret SECRET"
+    echo "4. Set the instance domain to $(env_console_domain "${ns}"): the instance"
+    echo "   initializes with domain 'localhost' by default; until it is set, every"
+    echo "   OIDC endpoint and in-cluster Management API call 404s with"
+    echo "   'Instance not found'. (Console: instance settings, primary domain.)"
+    echo "5. Create a service account in the organization with user-management"
+    echo "   permissions (e.g. ORG_OWNER), then issue a personal access token."
+    echo "   The customer BLL uses it to provision investor identities during"
+    echo "   registration (ZITADEL User v2beta API, POST /v2beta/users/human)."
+    echo "6. Re-run this script with the generated credentials:"
+    echo "     $0 --env ${ns} --client-id ID --client-secret SECRET \\"
+    echo "       --org-id ORG --management-token PAT"
 }
 
 # --- OpenBao KV-v2 sync (read-merge-write; never clobbers sibling keys) ------
@@ -172,6 +209,20 @@ data = doc.get("data", {})
 if "data" in data and isinstance(data["data"], dict):
     data = data["data"]
 sys.exit(0 if data.get("ZITADEL_CLIENT_ID") and data.get("ZITADEL_CLIENT_SECRET") else 1)
+'
+}
+
+openbao_has_management() {
+    local path="$1"
+    local current
+    current="$(bao_authed bao kv get -format=json "${path}" 2>/dev/null)" || return 1
+    printf '%s' "${current}" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+data = doc.get("data", {})
+if "data" in data and isinstance(data["data"], dict):
+    data = data["data"]
+sys.exit(0 if data.get("ZITADEL_ORG_ID") and data.get("ZITADEL_MANAGEMENT_TOKEN") else 1)
 '
 }
 
@@ -206,6 +257,37 @@ print(json.dumps(data))
     fi
 }
 
+sync_management() {
+    local ns="$1"
+    local path
+    path="$(env_openbao_path "${ns}")"
+    local current merged
+    current="$(bao_authed bao kv get -format=json "${path}" 2>/dev/null)" || {
+        echo "ERROR: cannot read OpenBao KV path '${path}' (sealed, missing, or auth failure); refusing to overwrite." >&2
+        return 1
+    }
+    merged="$(printf '%s' "${current}" | NEW_ORGID="${ORG_ID}" NEW_MTOKEN="${MANAGEMENT_TOKEN}" python3 -c '
+import json, os, sys
+doc = json.load(sys.stdin)
+data = doc.get("data", {})
+if "data" in data and isinstance(data["data"], dict):
+    data = data["data"]
+data["ZITADEL_ORG_ID"] = os.environ["NEW_ORGID"]
+data["ZITADEL_MANAGEMENT_TOKEN"] = os.environ["NEW_MTOKEN"]
+print(json.dumps(data))
+')"
+    printf '%s' "${merged}" | bao_authed bao kv put "${path}" - >/dev/null
+    echo "Synced ZITADEL_ORG_ID/ZITADEL_MANAGEMENT_TOKEN into OpenBao ${path}."
+
+    local eso_ns="$1" eso_secret
+    eso_secret="$(env_eso_secret "${eso_ns}")"
+    if kubectl get externalsecret "${eso_secret}" -n "${eso_ns}" >/dev/null 2>&1; then
+        kubectl annotate externalsecret "${eso_secret}" -n "${eso_ns}" \
+            force-sync="$(date +%s)" --overwrite >/dev/null
+        echo "Triggered ESO refresh for ${eso_ns}/${eso_secret}."
+    fi
+}
+
 # --- Drive the requested environment(s) ---------------------------------------
 
 SELECTED_ENVS=()
@@ -214,7 +296,7 @@ case "${ENV_TARGET}" in
     *) SELECTED_ENVS=("${ENV_TARGET}") ;;
 esac
 
-if [[ -z "${CLIENT_ID}" ]]; then
+if [[ -z "${CLIENT_ID}" && -z "${ORG_ID}" ]]; then
     # No credentials supplied: report sync status and print provisioning steps.
     rc=0
     for ns in "${SELECTED_ENVS[@]}"; do
@@ -225,6 +307,11 @@ if [[ -z "${CLIENT_ID}" ]]; then
             print_provisioning_steps "${ns}"
             rc=1
         fi
+        if openbao_has_management "$(env_openbao_path "${ns}")"; then
+            echo "${ns}: ZITADEL management identity (org + service-account PAT) already synced."
+        else
+            echo "${ns}: ZITADEL management identity NOT yet synced (registration stays session-only)."
+        fi
     done
     exit "${rc}"
 fi
@@ -234,9 +321,16 @@ for ns in "${SELECTED_ENVS[@]}"; do
         echo "ERROR: namespace '${ns}' not found. Is KUBECONFIG pointing at the test cluster?" >&2
         exit 1
     }
-    sync_client "${ns}"
+    if [[ -n "${CLIENT_ID}" ]]; then
+        sync_client "${ns}"
+    fi
+    if [[ -n "${ORG_ID}" ]]; then
+        sync_management "${ns}"
+    fi
 done
 
-echo "Done. Restart the customer BFF deployments to pick up the new credentials:"
+echo "Done. Restart the customer BFF and customer BLL deployments to pick up the new credentials:"
 echo "  kubectl rollout restart deployment/oci-customer-bff -n oci-core"
 echo "  kubectl rollout restart deployment/oci-customer-bff-dev -n oci-dev"
+echo "  kubectl rollout restart deployment/oci-customer-bll -n oci-core"
+echo "  kubectl rollout restart deployment/oci-customer-bll -n oci-dev"
