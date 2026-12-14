@@ -2,6 +2,7 @@ package customerbff
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,6 +48,11 @@ func (b *CustomerBFF) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	authorizeURL := cfg.authorizeURL(redirectURI, state, pkceS256Challenge(verifier))
+	// Bind the one-time state to this browser with a short-lived cookie so
+	// the callback is only accepted in the browser that initiated the flow
+	// (login CSRF protection; the server-side state record alone cannot
+	// prove which browser started the flow).
+	setOIDCStateBindingCookie(w, state)
 	http.Redirect(w, r, authorizeURL, http.StatusFound)
 }
 
@@ -83,6 +89,21 @@ func (b *CustomerBFF) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 	state := q.Get("state")
 	if code == "" || state == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid OIDC callback: missing code or state")
+		return
+	}
+
+	// Login CSRF protection: the callback must land in the same browser that
+	// initiated the login. The state parameter has to match the short-lived
+	// binding cookie set at the authorize redirect, otherwise an attacker
+	// could plant their own callback URL in a victim's browser and log the
+	// victim into the attacker's session. PKCE does not prevent this because
+	// the verifier is supplied server-side.
+	cookieState := oidcStateBindingFromRequest(r)
+	bound := cookieState != "" && subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) == 1
+	clearOIDCStateBindingCookies(w)
+	if !bound {
+		b.log().Warn("OIDC callback state does not match browser binding cookie", "state_fp", tokenFingerprintSafe(state))
+		b.redirectWithAuthError(w, r, "invalid_state")
 		return
 	}
 
@@ -299,6 +320,67 @@ func (b *CustomerBFF) redirectWithAuthError(w http.ResponseWriter, r *http.Reque
 func drainAndClose(body io.ReadCloser) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, 32*1024))
 	_ = body.Close()
+}
+
+// setOIDCStateBindingCookie binds the one-time OIDC flow state to the
+// initiating browser via short-lived HttpOnly cookies. SameSite=Lax is
+// required so the cookie rides the top-level callback navigation coming
+// back from the IdP. The __Host-prefixed variant is always Secure
+// (RFC 6265bis); the non-prefixed mirror keeps local HTTP development
+// working, matching the customer session cookie convention.
+func setOIDCStateBindingCookie(w http.ResponseWriter, state string) {
+	maxAge := int(oidcStateTTL.Seconds())
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   false,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "__Host-" + oidcStateCookieName,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+}
+
+// clearOIDCStateBindingCookies expires the state binding cookies; the
+// binding is single-use, so the callback consumes it regardless of whether
+// the state itself validates.
+func clearOIDCStateBindingCookies(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oidcStateCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "__Host-" + oidcStateCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		MaxAge:   -1,
+	})
+}
+
+// oidcStateBindingFromRequest returns the browser-bound state value, if any
+// (preferring the Secure __Host- variant, mirroring sessionFromRequest).
+func oidcStateBindingFromRequest(r *http.Request) string {
+	if c, err := r.Cookie("__Host-" + oidcStateCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	if c, err := r.Cookie(oidcStateCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
 }
 
 // tokenFingerprintSafe returns a short non-reversible fingerprint for logs

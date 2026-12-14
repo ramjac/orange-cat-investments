@@ -164,7 +164,8 @@ func TestOIDCLoginNotConfiguredFailsClosed(t *testing.T) {
 }
 
 // runLoginHandshake performs the authorize step and returns the state plus
-// the code challenge the fake IdP will later validate.
+// the code challenge the fake IdP will later validate. It also verifies the
+// login response binds the state to the short-lived browser cookie.
 func runLoginHandshake(t *testing.T, mux *http.ServeMux) (state, codeChallenge, redirectURI string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, oidcLoginPath, nil)
@@ -174,7 +175,27 @@ func runLoginHandshake(t *testing.T, mux *http.ServeMux) (state, codeChallenge, 
 	parsed, err := url.Parse(rec.Header().Get("Location"))
 	require.NoError(t, err)
 	q := parsed.Query()
-	return q.Get("state"), q.Get("code_challenge"), q.Get("redirect_uri")
+	state = q.Get("state")
+
+	var binding *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookieName {
+			binding = c
+		}
+	}
+	require.NotNil(t, binding, "login must bind the OIDC state to a browser cookie")
+	assert.Equal(t, state, binding.Value)
+	assert.True(t, binding.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, binding.SameSite)
+	assert.Greater(t, binding.MaxAge, 0, "binding cookie must be short-lived")
+
+	return state, q.Get("code_challenge"), q.Get("redirect_uri")
+}
+
+// oidcBindingCookie builds the browser state-binding cookie for a state
+// issued by runLoginHandshake (the cookie value equals the state).
+func oidcBindingCookie(state string) *http.Cookie {
+	return &http.Cookie{Name: oidcStateCookieName, Value: state}
 }
 
 func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
@@ -190,6 +211,7 @@ func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
 		"code":  {"fake-auth-code"},
 		"state": {state},
 	}.Encode(), nil)
+	req.AddCookie(oidcBindingCookie(state))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -234,6 +256,16 @@ func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
 	}
 	assert.Empty(t, rec.Header().Get("X-ZITADEL-Access-Token"))
 
+	// The one-shot state binding cookie is cleared by the callback.
+	var bindingCleared bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcStateCookieName {
+			assert.Equal(t, -1, c.MaxAge)
+			bindingCleared = true
+		}
+	}
+	assert.True(t, bindingCleared, "callback must clear the state binding cookie")
+
 	// Tokens are stored exclusively server-side, keyed by the session id.
 	bundle, ok := tokenStore.Tokens(context.Background(), hostCookie.Value)
 	require.True(t, ok, "token bundle must be persisted server-side")
@@ -254,6 +286,7 @@ func TestOIDCCallbackFallsBackToSubjectWithoutUsername(t *testing.T) {
 
 	state, _, _ := runLoginHandshake(t, mux)
 	req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil)
+	req.AddCookie(oidcBindingCookie(state))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusFound, rec.Code, "body: %s", rec.Body.String())
@@ -286,9 +319,53 @@ func TestOIDCCallbackRejectsUnknownState(t *testing.T) {
 	loc, err := url.Parse(rec.Header().Get("Location"))
 	require.NoError(t, err)
 	assert.Equal(t, "invalid_state", loc.Query().Get("auth_error"))
-	assert.Empty(t, rec.Result().Cookies(), "no session may be created for an invalid state")
+	for _, c := range rec.Result().Cookies() {
+		assert.NotContains(t, []string{"customer_session", "__Host-customer-session", "csrf_token"}, c.Name,
+			"no session may be created for an invalid state")
+	}
 
 	// The forged code was never exchanged.
+	assert.Nil(t, f.tokenForm)
+	assert.Equal(t, 0, f.userinfoCalls)
+}
+
+// TestOIDCCallbackRejectsCrossBrowserState covers the login CSRF attack: an
+// attacker starts and authorizes their own OIDC flow, then plants the
+// resulting callback URL in a victim's browser. The state is valid
+// server-side, but without the browser-bound state cookie the callback must
+// be rejected so the victim never lands in the attacker's session.
+func TestOIDCCallbackRejectsCrossBrowserState(t *testing.T) {
+	f := newFakeZitadel(t)
+	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
+
+	// The attacker's browser initiates the flow: the state goes live in the
+	// server-side store, bound to the attacker's cookie only.
+	state, _, _ := runLoginHandshake(t, mux)
+	query := url.Values{"code": {"attacker-auth-code"}, "state": {state}}.Encode()
+
+	// The victim's browser visits the planted callback URL carrying its own,
+	// unrelated binding cookie: rejected before any code exchange.
+	victimReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil)
+	victimReq.AddCookie(&http.Cookie{Name: oidcStateCookieName, Value: "unrelated-victim-cookie"})
+	victimRec := httptest.NewRecorder()
+	mux.ServeHTTP(victimRec, victimReq)
+	require.Equal(t, http.StatusFound, victimRec.Code)
+	loc, err := url.Parse(victimRec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_state", loc.Query().Get("auth_error"))
+	for _, c := range victimRec.Result().Cookies() {
+		assert.NotEqual(t, "__Host-customer-session", c.Name, "victim must not receive a session")
+	}
+
+	// The same callback URL with no binding cookie at all is rejected too.
+	noCookieRec := httptest.NewRecorder()
+	mux.ServeHTTP(noCookieRec, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil))
+	require.Equal(t, http.StatusFound, noCookieRec.Code)
+	loc2, err := url.Parse(noCookieRec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_state", loc2.Query().Get("auth_error"))
+
+	// The attacker's code was never exchanged and no userinfo was fetched.
 	assert.Nil(t, f.tokenForm)
 	assert.Equal(t, 0, f.userinfoCalls)
 }
@@ -301,12 +378,17 @@ func TestOIDCCallbackStateIsSingleUse(t *testing.T) {
 	query := url.Values{"code": {"fake-auth-code"}, "state": {state}}.Encode()
 
 	rec1 := httptest.NewRecorder()
-	mux.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil))
+	req1 := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil)
+	req1.AddCookie(oidcBindingCookie(state))
+	mux.ServeHTTP(rec1, req1)
 	require.Equal(t, http.StatusFound, rec1.Code)
 
-	// Replay with the same state must be rejected.
+	// Replay with the same state (and the cookie the server already cleared
+	// server-side) must be rejected.
 	rec2 := httptest.NewRecorder()
-	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil))
+	req2 := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+query, nil)
+	req2.AddCookie(oidcBindingCookie(state))
+	mux.ServeHTTP(rec2, req2)
 	require.Equal(t, http.StatusFound, rec2.Code)
 	loc, err := url.Parse(rec2.Header().Get("Location"))
 	require.NoError(t, err)
@@ -403,8 +485,10 @@ func TestOIDCLogoutIsRPInitiatedAndClearsTokens(t *testing.T) {
 
 	// Establish a full session via the callback flow.
 	state, _, _ := runLoginHandshake(t, mux)
+	cbReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(oidcBindingCookie(state))
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil))
+	mux.ServeHTTP(rec, cbReq)
 	require.Equal(t, http.StatusFound, rec.Code)
 	var sessionCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
@@ -451,8 +535,10 @@ func TestLogoutResponseIncludesRPInitiatedLogoutURL(t *testing.T) {
 	_, mux, _, _ := setupOIDCTestBFF(t, f.server.URL)
 
 	state, _, _ := runLoginHandshake(t, mux)
+	cbReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(oidcBindingCookie(state))
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=fake-auth-code&state="+url.QueryEscape(state), nil))
+	mux.ServeHTTP(rec, cbReq)
 	require.Equal(t, http.StatusFound, rec.Code)
 
 	var sessionCookie *http.Cookie

@@ -247,6 +247,7 @@ func TestOIDCCallbackWithValkeyStoresExposesNoTokens(t *testing.T) {
 		"code":  {"fake-auth-code"},
 		"state": {state},
 	}.Encode(), nil)
+	req.AddCookie(oidcBindingCookie(state))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusFound, rec.Code, "body: %s", rec.Body.String())

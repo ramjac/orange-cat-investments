@@ -156,12 +156,13 @@ func (c OIDCConfig) redirectURIFor(r *http.Request) string {
 }
 
 const (
-	oidcLoginPath     = "/api/v1/customer/auth/oidc/login"
-	oidcCallbackPath  = "/api/v1/customer/auth/oidc/callback"
-	oidcLogoutPath    = "/api/v1/customer/auth/oidc/logout"
-	oidcStateTTL      = 5 * time.Minute
-	oidcTokenTTL      = 24 * time.Hour
-	oidcVerifierBytes = 32
+	oidcLoginPath       = "/api/v1/customer/auth/oidc/login"
+	oidcCallbackPath    = "/api/v1/customer/auth/oidc/callback"
+	oidcLogoutPath      = "/api/v1/customer/auth/oidc/logout"
+	oidcStateTTL        = 5 * time.Minute
+	oidcTokenTTL        = 24 * time.Hour
+	oidcVerifierBytes   = 32
+	oidcStateCookieName = "oidc_login_state"
 )
 
 // oidcTokenBundle stores the ZITADEL-issued tokens for an authenticated
