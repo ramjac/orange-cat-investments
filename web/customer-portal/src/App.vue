@@ -1037,6 +1037,19 @@
       </div>
     </div>
 
+    <div v-if="pendingInitialDeposit" class="deposit-retry-banner">
+      <span>
+        Initial deposit of ${{ pendingInitialDeposit.amountUsd }} failed{{ pendingInitialDeposit.error ? ': ' + pendingInitialDeposit.error : '' }}.
+        Your account was created; retry to fund the portfolio.
+      </span>
+      <div class="banner-actions">
+        <button class="banner-retry" :disabled="isRetryingDeposit" @click="retryInitialDeposit">
+          {{ isRetryingDeposit ? '⌛ Retrying...' : 'Retry Initial Deposit' }}
+        </button>
+        <button class="banner-dismiss" @click="pendingInitialDeposit = null">Dismiss</button>
+      </div>
+    </div>
+
     <div v-if="toastMessage" class="alert-toast">
       {{ toastMessage }}
     </div>
@@ -1190,6 +1203,8 @@ const esgData = ref({
 
 const orderForm = ref({ symbol: 'AAPL', side: 'buy', quantity: 10, order_type: 'market' });
 const depositForm = ref({ amount_usd: 500, frequency: 'monthly', bank_account: 'Chase Checking (****4821)' });
+const pendingInitialDeposit = ref(null);
+const isRetryingDeposit = ref(false);
 const apiKeyForm = ref({ name: '' });
 const webhookForm = ref({ target_url: '' });
 
@@ -1782,6 +1797,43 @@ async function submitDeposit() {
   }
 }
 
+// retryInitialDeposit re-attempts the registration initial deposit that
+// failed at signup, preserving the portfolio and amount for the retry.
+async function retryInitialDeposit() {
+  if (!pendingInitialDeposit.value || isRetryingDeposit.value) {
+    return;
+  }
+  isRetryingDeposit.value = true;
+  try {
+    const res = await fetch('/api/v1/customer/deposits', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken.value,
+        'Idempotency-Key': generateIdempotencyKey()
+      },
+      body: JSON.stringify({
+        portfolio_id: pendingInitialDeposit.value.portfolioId,
+        amount_usd: pendingInitialDeposit.value.amountUsd,
+        frequency: 'one_time'
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+    pendingInitialDeposit.value = null;
+    showToast('Initial deposit retried successfully.');
+    loadAuthenticatedData();
+  } catch (err) {
+    pendingInitialDeposit.value = { ...pendingInitialDeposit.value, error: err.message };
+    showToast(`Initial deposit retry failed: ${err.message}`);
+  } finally {
+    isRetryingDeposit.value = false;
+  }
+}
+
 async function createAPIKey() {
   try {
     const res = await fetch('/api/v1/customer/api-keys', {
@@ -2058,7 +2110,7 @@ async function handleRegisterCustomer() {
       const portfolioId = data.result?.portfolio_id;
       if (initialDeposit > 0 && portfolioId) {
         try {
-          await fetch('/api/v1/customer/deposits', {
+          const depRes = await fetch('/api/v1/customer/deposits', {
             method: 'POST',
             credentials: 'same-origin',
             headers: {
@@ -2072,7 +2124,16 @@ async function handleRegisterCustomer() {
               frequency: 'one_time'
             })
           });
-        } catch (e) {}
+          if (!depRes.ok) {
+            const depErr = await depRes.json().catch(() => ({}));
+            throw new Error(depErr.error || `HTTP ${depRes.status}`);
+          }
+        } catch (depErr) {
+          // Surface the funding failure separately from account creation and
+          // keep portfolio and amount so the customer can retry explicitly.
+          pendingInitialDeposit.value = { portfolioId, amountUsd: initialDeposit, error: depErr.message };
+          showToast(`Account created, but the initial deposit of $${initialDeposit} failed: ${depErr.message}. Retry it from the banner.`);
+        }
       }
       loadAuthenticatedData();
     } else {
@@ -2283,6 +2344,11 @@ header { display: flex; justify-content: space-between; align-items: center; bor
 .key-text { font-size: 0.9rem; color: #60a5fa; word-break: break-all; }
 .code-font { font-family: monospace; }
 .alert-toast { position: fixed; bottom: 2rem; right: 2rem; background: var(--secondary-color, #ea580c); color: white; padding: 1rem 1.5rem; border-radius: 0.5rem; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.5); font-weight: bold; }
+.deposit-retry-banner { position: fixed; bottom: 2rem; left: 2rem; background: #7c2d12; color: white; padding: 1rem 1.5rem; border-radius: 0.5rem; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.5); font-weight: bold; max-width: 26rem; display: flex; flex-direction: column; gap: 0.75rem; }
+.deposit-retry-banner .banner-actions { display: flex; gap: 0.5rem; }
+.deposit-retry-banner button { border: none; padding: 0.5rem 1rem; border-radius: 0.375rem; font-size: 0.8rem; font-weight: bold; cursor: pointer; }
+.deposit-retry-banner .banner-retry { background: var(--secondary-color, #ea580c); color: white; }
+.deposit-retry-banner .banner-dismiss { background: #334155; color: white; }
 .welfare-badge { background: #16a34a; color: white; padding: 0.2rem 0.6rem; border-radius: 0.25rem; font-size: 0.8rem; font-weight: bold; }
 .feline-esg-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-top: 1rem; }
 .feline-esg-card { background: var(--background-color, #0f172a); padding: 1rem; border-radius: 0.5rem; border: 1px solid #334155; }
