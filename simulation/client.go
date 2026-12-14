@@ -752,27 +752,30 @@ type timesheetRef struct {
 
 // findTimesheetByShiftDate queries the workforce timesheet list for a timesheet
 // matching the given employee and shift date. It returns the timesheet and true
-// when one exists, allowing daily actions to stay idempotent across re-runs.
-func (c *Client) findTimesheetByShiftDate(ctx context.Context, employeeID, shiftDate string) (*timesheetRef, bool, error) {
+// when one exists, allowing daily actions to stay idempotent across re-runs. The
+// HTTP status of the list request is always returned (0 on transport error) so
+// callers can distinguish a transient 401 from a genuine "not found" and surface
+// it for the driver's mid-iteration re-auth + retry.
+func (c *Client) findTimesheetByShiftDate(ctx context.Context, employeeID, shiftDate string) (*timesheetRef, bool, int, error) {
 	resp, bytes, err := c.Do(ctx, "GET", "/api/v1/workforce/timesheets?employee_id="+employeeID, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("timesheet list request failed: status %d", resp.StatusCode)
+		return nil, false, resp.StatusCode, fmt.Errorf("timesheet list request failed: status %d", resp.StatusCode)
 	}
 	var listResp struct {
 		Items []timesheetRef `json:"items"`
 	}
 	if err := json.Unmarshal(bytes, &listResp); err != nil {
-		return nil, false, err
+		return nil, false, resp.StatusCode, err
 	}
 	for i := range listResp.Items {
 		if listResp.Items[i].ShiftDate == shiftDate {
-			return &listResp.Items[i], true, nil
+			return &listResp.Items[i], true, resp.StatusCode, nil
 		}
 	}
-	return nil, false, nil
+	return nil, false, resp.StatusCode, nil
 }
 
 // MailpitMessage represents a summary message returned by Mailpit's
