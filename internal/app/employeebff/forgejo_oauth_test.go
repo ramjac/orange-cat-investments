@@ -236,7 +236,7 @@ func forgejoBindingCookie(state string) *http.Cookie {
 func TestHandleForgejoOAuthCallbackHappyPath(t *testing.T) {
 	forgejo := newMockForgejo(t,
 		`{"access_token":"forgejo-at-123","token_type":"bearer"}`, http.StatusOK,
-		`{"id":7,"username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
+		`{"id":7,"login":"elise","username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
 		true)
 
 	store := NewSessionStore()
@@ -298,10 +298,53 @@ func TestHandleForgejoOAuthCallbackHappyPath(t *testing.T) {
 	}
 }
 
+// TestHandleForgejoOAuthCallbackLoginOnlyIdentity covers the canonical
+// Forgejo API shape: the user object marshals the account name as `login`
+// (`username` is only a backward-compat mirror field). The callback must
+// resolve the identity from `login` even when the compat field is absent.
+func TestHandleForgejoOAuthCallbackLoginOnlyIdentity(t *testing.T) {
+	forgejo := newMockForgejo(t,
+		`{"access_token":"forgejo-at-login","token_type":"bearer"}`, http.StatusOK,
+		`{"id":9,"login":"marcus","email":"marcus.dev@oci.local","full_name":"Marcus Dev","is_admin":false}`, http.StatusOK,
+		true)
+
+	store := NewSessionStore()
+	handler := NewAuthHandler(store, forgejo.URL, true)
+	handler.SetForgejoOAuth(ForgejoOAuthConfig{
+		ClientID:     "oci-employee-portal",
+		ClientSecret: "s3cret",
+		PublicURL:    "https://employee.oci.local",
+	}, cachevalkey.NewMemoryCache())
+
+	state, _ := startOAuthFlow(t, handler)
+
+	req := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=auth-code-login-only&state="+url.QueryEscape(state), nil)
+	req.AddCookie(forgejoBindingCookie(state))
+	rec := httptest.NewRecorder()
+	handler.HandleForgejoOAuthCallback(rec, req)
+
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://employee.oci.local/?auth=forgejo_success" {
+		t.Fatalf("expected success redirect, got %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "employee_session" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("missing employee_session cookie")
+	}
+	sess, ok := store.Get(sessionCookie.Value)
+	if !ok || sess.EmployeeID != "emp-marcus" {
+		t.Fatalf("identity should resolve from the login field, got %+v", sess)
+	}
+}
+
 func TestHandleForgejoOAuthCallbackFormEncodedToken(t *testing.T) {
 	forgejo := newMockForgejo(t,
 		`access_token=forgejo-at-form&token_type=bearer`, http.StatusOK,
-		`{"id":8,"username":"frank","email":"frank.ops@oci.local","full_name":"Frank Operations","is_admin":true}`, http.StatusOK,
+		`{"id":8,"login":"frank","username":"frank","email":"frank.ops@oci.local","full_name":"Frank Operations","is_admin":true}`, http.StatusOK,
 		true)
 
 	store := NewSessionStore()
@@ -363,7 +406,7 @@ func TestHandleForgejoOAuthCallbackInvalidState(t *testing.T) {
 func TestHandleForgejoOAuthCallbackStateReplay(t *testing.T) {
 	forgejo := newMockForgejo(t,
 		`{"access_token":"forgejo-at-123"}`, http.StatusOK,
-		`{"id":7,"username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
+		`{"id":7,"login":"elise","username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
 		true)
 
 	handler := NewAuthHandler(NewSessionStore(), forgejo.URL, true)
@@ -400,7 +443,7 @@ func TestHandleForgejoOAuthCallbackStateReplay(t *testing.T) {
 func TestHandleForgejoOAuthCallbackRejectsCrossBrowserState(t *testing.T) {
 	forgejo := newMockForgejo(t,
 		`{"access_token":"forgejo-at-123"}`, http.StatusOK,
-		`{"id":7,"username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
+		`{"id":7,"login":"elise","username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
 		true)
 
 	store := NewSessionStore()

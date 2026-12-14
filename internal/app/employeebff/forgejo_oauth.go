@@ -138,8 +138,12 @@ type forgejoStateStore interface {
 }
 
 // forgejoUserProfile is the decoded Forgejo /api/v1/user identity payload.
+// The Forgejo/Gitea API marshals the account name canonically as `login`;
+// older clients may also see the backward-compat `username` mirror field,
+// so both are accepted (login wins).
 type forgejoUserProfile struct {
 	ID       int64  `json:"id"`
+	Login    string `json:"login"`
 	UserName string `json:"username"`
 	Email    string `json:"email"`
 	FullName string `json:"full_name"`
@@ -323,6 +327,11 @@ func (h *AuthHandler) fetchForgejoUser(r *http.Request, accessToken string) (*fo
 	var profile forgejoUserProfile
 	if err := json.NewDecoder(io.LimitReader(resp.Body, forgejoMaxResponseBytes)).Decode(&profile); err != nil {
 		return nil, fmt.Errorf("failed to parse Forgejo identity response: %w", err)
+	}
+	if profile.UserName == "" {
+		// The canonical API field is `login`; `username` is only a backward-
+		// compat mirror, so prefer whatever the provider actually returned.
+		profile.UserName = profile.Login
 	}
 	if profile.UserName == "" {
 		return nil, fmt.Errorf("Forgejo identity response missing username")
