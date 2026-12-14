@@ -464,9 +464,9 @@
           <div class="form-group">
             <label>Trading Strategy</label>
             <select class="form-control" v-model="backtestForm.strategy_id" required>
-              <option value="strat-feline-zoomies-v1">Zoomies Momentum Alpha (strat-feline-zoomies-v1)</option>
-              <option value="strat-nap-divestment-v2">Nap-time Hedging Strategy (strat-nap-divestment-v2)</option>
-              <option value="strat-tail-flick-alpha">Tail Flick Volatility Scalper (strat-tail-flick-alpha)</option>
+              <option value="Garfield Zoomies Multiplier">Garfield Zoomies Multiplier</option>
+              <option value="Nap-time Hedging Strategy">Nap-time Hedging Strategy</option>
+              <option value="Tail Flick Volatility Scalper">Tail Flick Volatility Scalper</option>
             </select>
           </div>
 
@@ -3346,7 +3346,7 @@ function initIncidentSSE() {
 }
 
 const backtestForm = ref({
-  strategy_id: 'strat-feline-zoomies-v1',
+  strategy_id: 'Garfield Zoomies Multiplier',
   start_date: '2024-01-01',
   end_date: '2024-06-30',
   parameters: '{\n  "confidence_threshold": 0.85,\n  "holding_period_hours": 4\n}'

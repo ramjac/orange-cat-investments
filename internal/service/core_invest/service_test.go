@@ -128,10 +128,10 @@ func TestCoreInvestService(t *testing.T) {
 		t.Run("Success with custom parameters and publisher", func(t *testing.T) {
 			p := &dummyPublisher{}
 			s := service.NewServiceWithPublisher(repository, p)
-			run, err := s.StartBacktestRun(ctx, "strat-001", start, end, `{"lookback":30}`)
+			run, err := s.StartBacktestRun(ctx, "Garfield Zoomies Multiplier", start, end, `{"lookback":30}`)
 			require.NoError(t, err)
 			assert.Equal(t, "pending", run.Status)
-			assert.Equal(t, "strat-001", run.StrategyID)
+			assert.Equal(t, "018f3a9a-4444-7000-8000-000000000004", run.StrategyID)
 			assert.Equal(t, `{"lookback":30}`, run.Parameters)
 			assert.Equal(t, "events.investment.backtest_requested.v1", p.publishedTopic)
 			env, ok := p.publishedPayload.(envelope.EventEnvelope[map[string]any])
@@ -140,7 +140,7 @@ func TestCoreInvestService(t *testing.T) {
 			assert.False(t, env.OccurredAt.IsZero())
 			assert.Equal(t, "events.investment.backtest_requested.v1", env.EventType)
 			assert.Equal(t, run.BacktestID, env.Payload["backtest_id"])
-			assert.Equal(t, "strat-001", env.Payload["strategy_id"])
+			assert.Equal(t, "018f3a9a-4444-7000-8000-000000000004", env.Payload["strategy_id"])
 		})
 
 		t.Run("Extracts active OTel trace ID into CorrelationID", func(t *testing.T) {
@@ -155,7 +155,7 @@ func TestCoreInvestService(t *testing.T) {
 				SpanID:  spanID,
 			}))
 
-			run, err := s.StartBacktestRun(tracedCtx, "strat-otel", start, end, "{}")
+			run, err := s.StartBacktestRun(tracedCtx, "Garfield Zoomies Multiplier", start, end, "{}")
 			require.NoError(t, err)
 			env, ok := p.publishedPayload.(envelope.EventEnvelope[map[string]any])
 			require.True(t, ok)
@@ -165,7 +165,7 @@ func TestCoreInvestService(t *testing.T) {
 
 		t.Run("Success with empty parameters defaulting to json object", func(t *testing.T) {
 			s := service.NewService(repository)
-			run, err := s.StartBacktestRun(ctx, "strat-002", start, end, "")
+			run, err := s.StartBacktestRun(ctx, "018f3a9a-4444-7000-8000-000000000004", start, end, "")
 			require.NoError(t, err)
 			assert.Equal(t, "{}", run.Parameters)
 		})
@@ -177,14 +177,20 @@ func TestCoreInvestService(t *testing.T) {
 		})
 
 		t.Run("end_date before start_date error", func(t *testing.T) {
-			_, err := svc.StartBacktestRun(ctx, "strat-001", end, start, "{}")
+			_, err := svc.StartBacktestRun(ctx, "Garfield Zoomies Multiplier", end, start, "{}")
 			require.Error(t, err)
 			assert.Equal(t, "end_date must be after start_date", err.Error())
 		})
 
+		t.Run("Unknown strategy reference error", func(t *testing.T) {
+			_, err := svc.StartBacktestRun(ctx, "strat-feline-zoomies-v1", start, end, "{}")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no allocation strategy with id or name")
+		})
+
 		t.Run("Repository create error", func(t *testing.T) {
 			failingSvc := service.NewService(&errRepo{Repository: repository})
-			_, err := failingSvc.StartBacktestRun(ctx, "strat-001", start, end, "{}")
+			_, err := failingSvc.StartBacktestRun(ctx, "Garfield Zoomies Multiplier", start, end, "{}")
 			require.Error(t, err)
 			assert.Equal(t, "db create error", err.Error())
 		})

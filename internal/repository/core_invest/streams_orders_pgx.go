@@ -244,6 +244,26 @@ func (r *pgxRepository) CreateBacktestRun(ctx context.Context, run *BacktestRun)
 	return &b, nil
 }
 
+// GetAllocationStrategyIDByRef resolves a strategy reference to its allocation
+// strategy UUID. Callers may pass either the UUID primary key or the exact
+// strategy name; backtest_runs.strategy_id is a UUID foreign key, so slugs or
+// unknown references must never reach the insert.
+func (r *pgxRepository) GetAllocationStrategyIDByRef(ctx context.Context, ref string) (string, error) {
+	if r.db == nil {
+		return "", fmt.Errorf("database connection is nil")
+	}
+	query := `SELECT strategy_id::text FROM core_invest.allocation_strategies
+              WHERE strategy_id::text = $1 OR name = $1`
+	var id string
+	if err := r.db.QueryRow(ctx, query, ref).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", fmt.Errorf("no allocation strategy with id or name %q", ref)
+		}
+		return "", fmt.Errorf("resolve allocation strategy %q: %w", ref, err)
+	}
+	return id, nil
+}
+
 func (r *pgxRepository) UpdateBacktestRunResults(ctx context.Context, id string, status string, results string) (*BacktestRun, error) {
 	if r.db == nil {
 		return nil, fmt.Errorf("database connection is nil")
