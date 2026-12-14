@@ -2,6 +2,7 @@ package employeebff
 
 import (
 	crand "crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -223,6 +224,11 @@ func (h *AuthHandler) HandleForgejoOAuthLogin(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// Bind the one-time state to this browser with a short-lived cookie so
+	// the callback is only accepted in the browser that initiated the flow
+	// (login CSRF protection; the server-side state record alone cannot
+	// prove which browser started the flow).
+	setForgejoStateBindingCookie(w, state)
 	http.Redirect(w, r, h.oauthCfg.authorizeURL(h.forgejoURL, redirectURI, state), http.StatusFound)
 }
 
@@ -256,6 +262,20 @@ func (h *AuthHandler) HandleForgejoOAuthCallback(w http.ResponseWriter, r *http.
 	code := query.Get("code")
 	if state == "" || code == "" {
 		fail("missing_state_or_code")
+		return
+	}
+
+	// Login CSRF protection: the callback must land in the same browser that
+	// initiated the login. The state parameter has to match the short-lived
+	// binding cookie set at the authorize redirect, otherwise an attacker
+	// could authorize their own login and forward the unused callback URL to
+	// a victim, logging the victim into the attacker's employee account.
+	cookieState := forgejoStateBindingFromRequest(r)
+	bound := cookieState != "" && subtle.ConstantTimeCompare([]byte(cookieState), []byte(state)) == 1
+	clearForgejoStateBindingCookies(w)
+	if !bound {
+		slog.Warn("Forgejo OAuth callback state does not match browser binding cookie")
+		fail("state_validation_failed")
 		return
 	}
 

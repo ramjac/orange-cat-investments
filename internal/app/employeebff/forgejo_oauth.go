@@ -116,11 +116,12 @@ func (c ForgejoOAuthConfig) redirectURIFor(r *http.Request) string {
 }
 
 const (
-	forgejoOAuthLoginPath    = "/api/v1/employee/auth/forgejo/oidc/login"
-	forgejoOAuthCallbackPath = "/api/v1/employee/auth/forgejo/oidc/callback"
-	forgejoOAuthStateTTL     = 5 * time.Minute
-	forgejoOAuthStateBytes   = 24
-	forgejoMaxResponseBytes  = 1 << 20
+	forgejoOAuthLoginPath       = "/api/v1/employee/auth/forgejo/oidc/login"
+	forgejoOAuthCallbackPath    = "/api/v1/employee/auth/forgejo/oidc/callback"
+	forgejoOAuthStateTTL        = 5 * time.Minute
+	forgejoOAuthStateBytes      = 24
+	forgejoMaxResponseBytes     = 1 << 20
+	forgejoOAuthStateCookieName = "forgejo_login_state"
 )
 
 // forgejoOAuthStateBinding is the server-side record bound to a one-time flow
@@ -189,6 +190,67 @@ func (s *cacheOAuthStateStore) ConsumeState(ctx context.Context, state string) (
 		return nil, false
 	}
 	return &binding, true
+}
+
+// setForgejoStateBindingCookie binds the one-time OAuth2 flow state to the
+// initiating browser via short-lived HttpOnly cookies (mirrors the customer
+// BFF OIDC binding). SameSite=Lax rides the top-level callback navigation
+// coming back from Forgejo. The __Host-prefixed variant is always Secure
+// (RFC 6265bis); the non-prefixed mirror keeps local HTTP development
+// working, matching the employee session cookie convention.
+func setForgejoStateBindingCookie(w http.ResponseWriter, state string) {
+	maxAge := int(forgejoOAuthStateTTL.Seconds())
+	http.SetCookie(w, &http.Cookie{
+		Name:     forgejoOAuthStateCookieName,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   false,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "__Host-" + forgejoOAuthStateCookieName,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+}
+
+// clearForgejoStateBindingCookies expires the state binding cookies; the
+// binding is single-use, so the callback consumes it regardless of whether
+// the state itself validates.
+func clearForgejoStateBindingCookies(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     forgejoOAuthStateCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		MaxAge:   -1,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     "__Host-" + forgejoOAuthStateCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		MaxAge:   -1,
+	})
+}
+
+// forgejoStateBindingFromRequest returns the browser-bound state value, if
+// any (preferring the Secure __Host- variant).
+func forgejoStateBindingFromRequest(r *http.Request) string {
+	if c, err := r.Cookie("__Host-" + forgejoOAuthStateCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	if c, err := r.Cookie(forgejoOAuthStateCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
 }
 
 // exchangeForgejoCode swaps an authorization code for an access token at the

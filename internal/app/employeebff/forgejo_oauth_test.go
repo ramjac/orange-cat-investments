@@ -212,7 +212,25 @@ func startOAuthFlow(t *testing.T, handler *AuthHandler) (state string, redirectU
 	if state == "" || redirectURI == "" {
 		t.Fatal("login redirect missing state or redirect_uri")
 	}
+	var binding *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == forgejoOAuthStateCookieName {
+			binding = c
+		}
+	}
+	if binding == nil || binding.Value != state {
+		t.Fatal("login must bind the OAuth state to a browser cookie")
+	}
+	if !binding.HttpOnly || binding.SameSite != http.SameSiteLaxMode || binding.MaxAge <= 0 {
+		t.Fatalf("binding cookie must be HttpOnly, SameSite=Lax and short-lived: %+v", binding)
+	}
 	return state, redirectURI
+}
+
+// forgejoBindingCookie builds the browser state-binding cookie for a state
+// issued by startOAuthFlow (the cookie value equals the state).
+func forgejoBindingCookie(state string) *http.Cookie {
+	return &http.Cookie{Name: forgejoOAuthStateCookieName, Value: state}
 }
 
 func TestHandleForgejoOAuthCallbackHappyPath(t *testing.T) {
@@ -232,6 +250,7 @@ func TestHandleForgejoOAuthCallbackHappyPath(t *testing.T) {
 	state, _ := startOAuthFlow(t, handler)
 
 	req := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=auth-code-1&state="+url.QueryEscape(state), nil)
+	req.AddCookie(forgejoBindingCookie(state))
 	rec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(rec, req)
 
@@ -296,6 +315,7 @@ func TestHandleForgejoOAuthCallbackFormEncodedToken(t *testing.T) {
 	state, _ := startOAuthFlow(t, handler)
 
 	req := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=auth-code-2&state="+url.QueryEscape(state), nil)
+	req.AddCookie(forgejoBindingCookie(state))
 	rec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(rec, req)
 
@@ -356,6 +376,7 @@ func TestHandleForgejoOAuthCallbackStateReplay(t *testing.T) {
 	state, _ := startOAuthFlow(t, handler)
 
 	first := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=code-a&state="+url.QueryEscape(state), nil)
+	first.AddCookie(forgejoBindingCookie(state))
 	firstRec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(firstRec, first)
 	if firstRec.Code != http.StatusFound || !strings.Contains(firstRec.Header().Get("Location"), "auth=forgejo_success") {
@@ -363,10 +384,58 @@ func TestHandleForgejoOAuthCallbackStateReplay(t *testing.T) {
 	}
 
 	replay := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=code-b&state="+url.QueryEscape(state), nil)
+	replay.AddCookie(forgejoBindingCookie(state))
 	replayRec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(replayRec, replay)
 	if loc := replayRec.Header().Get("Location"); !strings.Contains(loc, "auth_error=state_validation_failed") {
 		t.Fatalf("replayed state must be rejected, got %d %s", replayRec.Code, loc)
+	}
+}
+
+// TestHandleForgejoOAuthCallbackRejectsCrossBrowserState covers the login
+// CSRF attack: an attacker authorizes their own Forgejo login and forwards
+// the unused callback URL to a victim. The state is valid server-side, but
+// without the browser-bound state cookie the callback must be rejected so
+// the victim never lands in the attacker's employee session.
+func TestHandleForgejoOAuthCallbackRejectsCrossBrowserState(t *testing.T) {
+	forgejo := newMockForgejo(t,
+		`{"access_token":"forgejo-at-123"}`, http.StatusOK,
+		`{"id":7,"username":"elise","email":"elise.dev@oci.local","full_name":"Elise Dev","is_admin":false}`, http.StatusOK,
+		true)
+
+	store := NewSessionStore()
+	handler := NewAuthHandler(store, forgejo.URL, true)
+	handler.SetForgejoOAuth(ForgejoOAuthConfig{
+		ClientID:     "oci-employee-portal",
+		ClientSecret: "s3cret",
+		PublicURL:    "https://employee.oci.local",
+	}, cachevalkey.NewMemoryCache())
+
+	// The attacker's browser initiates the flow: the state goes live in the
+	// server-side store, bound to the attacker's cookie only.
+	state, _ := startOAuthFlow(t, handler)
+	query := "code=attacker-auth-code&state=" + url.QueryEscape(state)
+
+	// The victim's browser visits the planted callback URL carrying its own,
+	// unrelated binding cookie: rejected before any code exchange.
+	victimReq := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?"+query, nil)
+	victimReq.AddCookie(&http.Cookie{Name: forgejoOAuthStateCookieName, Value: "unrelated-victim-cookie"})
+	victimRec := httptest.NewRecorder()
+	handler.HandleForgejoOAuthCallback(victimRec, victimReq)
+	if loc := victimRec.Header().Get("Location"); !strings.Contains(loc, "auth_error=state_validation_failed") {
+		t.Fatalf("cross-browser callback must be rejected, got %d %s", victimRec.Code, loc)
+	}
+	for _, c := range victimRec.Result().Cookies() {
+		if c.Name == "employee_session" && c.Value != "" {
+			t.Fatal("victim must not receive an employee session")
+		}
+	}
+
+	// The same callback URL with no binding cookie at all is rejected too.
+	noCookieRec := httptest.NewRecorder()
+	handler.HandleForgejoOAuthCallback(noCookieRec, httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?"+query, nil))
+	if loc := noCookieRec.Header().Get("Location"); !strings.Contains(loc, "auth_error=state_validation_failed") {
+		t.Fatalf("callback without binding cookie must be rejected, got %d %s", noCookieRec.Code, loc)
 	}
 }
 
@@ -417,6 +486,7 @@ func TestHandleForgejoOAuthCallbackTokenExchangeFailure(t *testing.T) {
 	state, _ := startOAuthFlow(t, handler)
 
 	req := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=bad-code&state="+url.QueryEscape(state), nil)
+	req.AddCookie(forgejoBindingCookie(state))
 	rec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(rec, req)
 
@@ -440,6 +510,7 @@ func TestHandleForgejoOAuthCallbackIdentityFetchFailure(t *testing.T) {
 	state, _ := startOAuthFlow(t, handler)
 
 	req := httptest.NewRequest("GET", forgejoOAuthCallbackPath+"?code=auth-code-4&state="+url.QueryEscape(state), nil)
+	req.AddCookie(forgejoBindingCookie(state))
 	rec := httptest.NewRecorder()
 	handler.HandleForgejoOAuthCallback(rec, req)
 
