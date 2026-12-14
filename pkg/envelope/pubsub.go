@@ -3,6 +3,7 @@ package envelope
 import (
 	"errors"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -19,6 +20,21 @@ const amqpReconnectInterval = 10 * time.Second
 // ErrPublisherClosed is returned by the reconnecting fallback publisher after
 // Close has been called.
 var ErrPublisherClosed = errors.New("envelope: publisher closed")
+
+// redactAMQPURL strips userinfo credentials from an AMQP URL so it is safe
+// to log: configured broker URLs embed the RabbitMQ username and password
+// (CWE-532). Only the scheme and host:port are retained; an unparseable URL
+// is reported as fully redacted.
+func redactAMQPURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "[redacted]"
+	}
+	if parsed.User != nil {
+		parsed.User = nil
+	}
+	return parsed.String()
+}
 
 // PubSub combines Watermill Publisher and Subscriber interfaces.
 type PubSub interface {
@@ -43,7 +59,7 @@ func NewPublisherWithFallback(amqpURL string, logger *slog.Logger) message.Publi
 		amqpConfig := amqp.NewDurableQueueConfig(amqpURL)
 		pub, err := amqp.NewPublisher(amqpConfig, wmLogger)
 		if err == nil {
-			logger.Info("connected to RabbitMQ event bus", "url", amqpURL)
+			logger.Info("connected to RabbitMQ event bus", "url", redactAMQPURL(amqpURL))
 			return NewPublisherWithTracing(pub)
 		}
 		logger.Warn("failed to connect to RabbitMQ, falling back to GoChannel; retrying in background",
@@ -112,7 +128,7 @@ func (p *reconnectingPublisher) reconnectLoop() {
 			p.current = pub
 			p.mu.Unlock()
 			p.logger.Info("RabbitMQ event bus reachable; fallback publisher switched to durable AMQP",
-				"url", p.amqpURL)
+				"url", redactAMQPURL(p.amqpURL))
 			return
 		}
 	}
@@ -155,7 +171,7 @@ func NewPubSubWithFallback(amqpURL string, logger *slog.Logger) (message.Publish
 		pub, pubErr := amqp.NewPublisher(amqpConfig, wmLogger)
 		sub, subErr := amqp.NewSubscriber(amqpConfig, wmLogger)
 		if pubErr == nil && subErr == nil {
-			logger.Info("connected worker to RabbitMQ event bus", "url", amqpURL)
+			logger.Info("connected worker to RabbitMQ event bus", "url", redactAMQPURL(amqpURL))
 			return NewPublisherWithTracing(pub), sub
 		}
 		logger.Warn("failed to connect to RabbitMQ, falling back to GoChannel", "pub_err", pubErr, "sub_err", subErr)

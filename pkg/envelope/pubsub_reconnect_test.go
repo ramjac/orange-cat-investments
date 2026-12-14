@@ -1,6 +1,7 @@
 package envelope
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -135,4 +136,95 @@ func TestReconnectingPublisherCloseIsIdempotentAndFinal(t *testing.T) {
 
 	err := p.Publish("events.test.after-close", message.NewMessage("m", []byte("x")))
 	assert.ErrorIs(t, err, ErrPublisherClosed)
+}
+
+// safeBuffer is a concurrency-safe bytes.Buffer for capturing slog output
+// written from the reconnect loop goroutine.
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *safeBuffer) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(b)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func (s *safeBuffer) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Len()
+}
+
+func TestRedactAMQPURL(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "userinfo credentials are stripped, host and port retained",
+			input:    "amqp://oci-rmq:sup3rs3cret@rabbitmq-service.oci-core.svc.cluster.local:5672/",
+			expected: "amqp://rabbitmq-service.oci-core.svc.cluster.local:5672/",
+		},
+		{
+			name:     "password-only userinfo is stripped",
+			input:    "amqp://:sup3rs3cret@rabbitmq.local:5672/",
+			expected: "amqp://rabbitmq.local:5672/",
+		},
+		{
+			name:     "URL without credentials is unchanged",
+			input:    "amqp://rabbitmq-service.oci-core.svc.cluster.local:5672/",
+			expected: "amqp://rabbitmq-service.oci-core.svc.cluster.local:5672/",
+		},
+		{
+			name:     "unparseable URL is fully redacted",
+			input:    "amqp://\x7finvalid host/",
+			expected: "[redacted]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactAMQPURL(tc.input)
+			assert.Equal(t, tc.expected, got)
+			if tc.input != tc.expected {
+				assert.NotContains(t, got, "sup3rs3cret")
+			}
+		})
+	}
+}
+
+// TestReconnectingPublisherRecoveryLogRedactsCredentials verifies the
+// broker-recovery log never exposes the RabbitMQ credentials embedded in the
+// configured AMQP URL (CWE-532).
+func TestReconnectingPublisherRecoveryLogRedactsCredentials(t *testing.T) {
+	var logs safeBuffer
+	p := &reconnectingPublisher{
+		amqpURL:           "amqp://oci-rmq:sup3rs3cret@rabbitmq-service.oci-core.svc.cluster.local:5672/",
+		logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+		current:           gochannel.NewGoChannel(gochannel.Config{}, watermill.NewStdLogger(false, false)),
+		dialFn:            func(string, *slog.Logger) (message.Publisher, error) { return &fakeAMQPPublisher{}, nil },
+		reconnectInterval: 5 * time.Millisecond,
+		done:              make(chan struct{}),
+	}
+	go p.reconnectLoop()
+	defer func() { _ = p.Close() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for logs.Len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	captured := logs.String()
+	require.NotEmpty(t, captured, "recovery log must be emitted")
+	assert.NotContains(t, captured, "sup3rs3cret")
+	assert.NotContains(t, captured, "oci-rmq")
+	assert.Contains(t, captured, "rabbitmq-service.oci-core.svc.cluster.local:5672")
 }
