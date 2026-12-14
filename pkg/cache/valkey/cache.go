@@ -83,6 +83,12 @@ func KeyActiveIncidents() string {
 type Cache interface {
 	Get(ctx context.Context, key string, dest any) (bool, error)
 	GetRaw(ctx context.Context, key string) ([]byte, bool, error)
+	// ConsumeRaw atomically fetches and deletes the key (get-and-delete in a
+	// single server-side operation). It is the correct primitive for one-time
+	// values such as OAuth flow states: concurrent consumers can never both
+	// observe the value, and the deletion cannot be lost between read and
+	// delete. Returns (nil, false, nil) when the key does not exist.
+	ConsumeRaw(ctx context.Context, key string) ([]byte, bool, error)
 	Set(ctx context.Context, key string, val any, ttl time.Duration) error
 	SetRaw(ctx context.Context, key string, data []byte, ttl time.Duration) error
 	Delete(ctx context.Context, keys ...string) error
@@ -148,6 +154,21 @@ func (m *memoryCache) GetRaw(ctx context.Context, key string) ([]byte, bool, err
 		return nil, false, nil
 	}
 
+	return entry.data, true, nil
+}
+
+// ConsumeRaw performs the get-and-delete under a single write lock so the
+// in-memory implementation has the same atomic one-time semantics as the
+// Valkey-backed GETDEL.
+func (m *memoryCache) ConsumeRaw(_ context.Context, key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.entries[key]
+	delete(m.entries, key)
+	if !ok || time.Now().After(entry.expiresAt) {
+		return nil, false, nil
+	}
 	return entry.data, true, nil
 }
 
@@ -221,6 +242,20 @@ func (v *valkeyCache) GetRaw(ctx context.Context, key string) ([]byte, bool, err
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("valkey get error for key %s: %w", key, err)
+	}
+	return data, true, nil
+}
+
+// ConsumeRaw uses GETDEL so the value is read and removed in one atomic
+// server-side command; a concurrent consumer can never observe the same
+// one-time value twice.
+func (v *valkeyCache) ConsumeRaw(ctx context.Context, key string) ([]byte, bool, error) {
+	data, err := v.client.GetDel(ctx, key).Bytes()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("valkey getdel error for key %s: %w", key, err)
 	}
 	return data, true, nil
 }

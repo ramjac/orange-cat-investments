@@ -182,13 +182,13 @@ func (s *cacheOAuthStateStore) SaveState(ctx context.Context, state string, bind
 
 func (s *cacheOAuthStateStore) ConsumeState(ctx context.Context, state string) (*forgejoOAuthStateBinding, bool) {
 	key := forgejoOAuthStateKeyPrefix + state
-	data, found, err := s.cache.GetRaw(ctx, key)
+	// ConsumeRaw is an atomic get-and-delete: one-time use is enforced even
+	// when replicas receive concurrent callbacks for the same state, and the
+	// deletion can never be lost between a separate read and delete.
+	data, found, err := s.cache.ConsumeRaw(ctx, key)
 	if err != nil || !found {
 		return nil, false
 	}
-	// One-time use: remove immediately after read so a captured state cannot
-	// be replayed against the callback endpoint.
-	_ = s.cache.Delete(ctx, key)
 	var binding forgejoOAuthStateBinding
 	if err := json.Unmarshal(data, &binding); err != nil {
 		return nil, false
