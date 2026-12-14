@@ -274,7 +274,7 @@ Before marking any task as complete or submitting code changes, agents must veri
 6. **General Rule:** Always inspect modified files after editing to verify formatting, content accuracy, and absence of syntax errors.
 7. **Protocol Buffers** Only use the .proto files. Ignore the generated *.pb.go and *.pb.gw.go files.
 8. **Pull Requests** If a pull request is merged, then delete the branch. If it is closed, leave the branch.
-9. **Git branch protection** Never commit changes on main. Changes should only happen on main by merging Pull Requests. If you have changes and main is checked out, then make a new feature branch.
+9. **Git branch protection** Never commit changes on main. Changes should only happen on main by merging Pull Requests. If you have changes and main is checked out, then make a new feature branch. Other than this, do not switch branches or checkout a new branch. Your changes should be commited on the curent branch unless it is main.
 
 ---
 
