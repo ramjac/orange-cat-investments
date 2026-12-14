@@ -2063,7 +2063,8 @@ async function handleRegisterCustomer() {
             credentials: 'same-origin',
             headers: {
               'Content-Type': 'application/json',
-              'X-CSRF-Token': csrfToken.value
+              'X-CSRF-Token': csrfToken.value,
+              'Idempotency-Key': generateIdempotencyKey()
             },
             body: JSON.stringify({
               portfolio_id: portfolioId,
