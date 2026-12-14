@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 
 	core_invest_repo "github.com/orange-cat-investments/oci/internal/repository/core_invest"
@@ -102,7 +104,7 @@ func toProtoBacktestRun(run *core_invest_repo.BacktestRun) *coreinvestv1.Backtes
 	if !run.CreatedAt.IsZero() {
 		created = run.CreatedAt.Format(time.RFC3339)
 	}
-	return &coreinvestv1.BacktestRun{
+	proto := &coreinvestv1.BacktestRun{
 		RunID:        run.BacktestID,
 		StrategyName: run.StrategyID,
 		StartDate:    run.StartDate.Format("2006-01-02"),
@@ -110,6 +112,36 @@ func toProtoBacktestRun(run *core_invest_repo.BacktestRun) *coreinvestv1.Backtes
 		Status:       run.Status,
 		CreatedAt:    created,
 	}
+	// The worker persists completed-run metrics as a JSON document in
+	// Results; surface them so callers see actual results, not zeros.
+	// Pending runs carry an empty (or non-JSON) document and keep zero
+	// metrics.
+	if results := parseBacktestResults(run.Results); results != nil {
+		proto.InitialCapital = results.InitialCapital
+		proto.FinalCapital = results.FinalCapital
+		proto.SharpeRatio = results.SharpeRatio
+		proto.MaxDrawdown = results.MaxDrawdown
+	}
+	return proto
+}
+
+type backtestResults struct {
+	InitialCapital float64 `json:"initial_capital"`
+	FinalCapital   float64 `json:"final_capital"`
+	SharpeRatio    float64 `json:"sharpe_ratio"`
+	MaxDrawdown    float64 `json:"max_drawdown"`
+}
+
+func parseBacktestResults(results string) *backtestResults {
+	results = strings.TrimSpace(results)
+	if results == "" {
+		return nil
+	}
+	var parsed backtestResults
+	if err := json.Unmarshal([]byte(results), &parsed); err != nil {
+		return nil
+	}
+	return &parsed
 }
 
 func (s *CoreInvestGRPCServer) GetPortfolio(ctx context.Context, in *coreinvestv1.GetPortfolioRequest) (*coreinvestv1.GetPortfolioResponse, error) {
