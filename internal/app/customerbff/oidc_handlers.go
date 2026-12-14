@@ -392,16 +392,19 @@ func tokenFingerprintSafe(token string) string {
 	return token[:8] + "..."
 }
 
-// setCustomerSessionCookies writes the opaque session cookies. The
-// __Host-prefixed cookie is always Secure (RFC 6265bis requirement); the
-// legacy non-prefixed cookie mirrors the employee BFF convention.
+// setCustomerSessionCookies writes the opaque session cookies. Both are
+// Secure: the __Host-prefixed cookie per RFC 6265bis, and the legacy
+// non-prefixed mirror (employee BFF convention) because the edge gateway
+// also listens on plaintext HTTP :80 and the middleware accepts the legacy
+// cookie as an auth fallback -- an unflagged bearer credential there could
+// leak over plaintext HTTP and defeat the __Host- protection.
 func (b *CustomerBFF) setCustomerSessionCookies(w http.ResponseWriter, sess *CustomerSession) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "customer_session",
 		Value:    sess.SessionID,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   false,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  sess.ExpiresAt,
 	})
@@ -422,6 +425,7 @@ func (b *CustomerBFF) clearCustomerSessionCookies(w http.ResponseWriter) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   true,
 		MaxAge:   -1,
 	})
 	http.SetCookie(w, &http.Cookie{

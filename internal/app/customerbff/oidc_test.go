@@ -232,11 +232,14 @@ func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
 
 	// Session cookie: opaque id only, Secure + HttpOnly + SameSite=Lax.
 	var hostCookie *http.Cookie
+	var legacyCookie *http.Cookie
 	var csrfCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		switch c.Name {
 		case "__Host-customer-session":
 			hostCookie = c
+		case "customer_session":
+			legacyCookie = c
 		case "csrf_token":
 			csrfCookie = c
 		}
@@ -245,6 +248,11 @@ func TestOIDCCallbackFullPKCEFlow(t *testing.T) {
 	assert.True(t, hostCookie.Secure, "__Host-customer-session must be Secure (RFC 6265bis)")
 	assert.True(t, hostCookie.HttpOnly)
 	assert.Equal(t, http.SameSiteLaxMode, hostCookie.SameSite)
+	require.NotNil(t, legacyCookie, "legacy customer_session cookie must be set")
+	assert.True(t, legacyCookie.Secure, "legacy cookie carries the same bearer id and must be Secure")
+	assert.True(t, legacyCookie.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, legacyCookie.SameSite)
+	assert.Equal(t, hostCookie.Value, legacyCookie.Value)
 	assert.NotContains(t, hostCookie.Value, ".", "session cookie must be an opaque id, never a JWT")
 	require.NotNil(t, csrfCookie)
 	assert.True(t, csrfCookie.Secure, "CSRF cookie must be Secure")
