@@ -182,32 +182,6 @@ func (b *CustomerBFF) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, publicBase+"/?auth=success", http.StatusFound)
 }
 
-// handleOIDCLogout performs an RP-initiated logout: the local session and
-// stored ZITADEL tokens are deleted, then the browser is redirected to the
-// ZITADEL end session endpoint so the IdP session is terminated as well.
-func (b *CustomerBFF) handleOIDCLogout(w http.ResponseWriter, r *http.Request) {
-	cfg := b.oidcConfig
-	sess := b.sessionFromRequest(r)
-
-	var idTokenHint string
-	if sess != nil {
-		b.sessions.Delete(sess.SessionID)
-		b.clearCustomerSessionCookies(w)
-		if bundle, ok := b.oidcTokens.Tokens(r.Context(), sess.SessionID); ok && bundle != nil {
-			idTokenHint = bundle.IDToken
-			b.oidcTokens.DeleteTokens(r.Context(), sess.SessionID)
-		}
-	}
-
-	if !cfg.Enabled() {
-		http.Redirect(w, r, "/", http.StatusFound)
-		return
-	}
-
-	postLogout := strings.TrimRight(cfg.PublicURL, "/") + "/"
-	http.Redirect(w, r, cfg.endSessionURL(idTokenHint, postLogout), http.StatusFound)
-}
-
 // exchangeOIDCCode performs the authorization code grant at the ZITADEL
 // token endpoint using confidential-client secret basic auth plus the PKCE
 // verifier and redirect URI bound to the original authorize request.

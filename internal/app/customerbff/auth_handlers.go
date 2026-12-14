@@ -108,7 +108,11 @@ func (b *CustomerBFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (b *CustomerBFF) handleLogout(w http.ResponseWriter, r *http.Request) {
 	sess := b.sessionFromRequest(r)
+	var idTokenHint string
 	if sess != nil {
+		if bundle, ok := b.oidcTokens.Tokens(r.Context(), sess.SessionID); ok && bundle != nil {
+			idTokenHint = bundle.IDToken
+		}
 		b.sessions.Delete(sess.SessionID)
 		b.oidcTokens.DeleteTokens(r.Context(), sess.SessionID)
 	}
@@ -118,7 +122,7 @@ func (b *CustomerBFF) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if b.oidcConfig.Enabled() {
 		// RP-initiated logout endpoint: the frontend can navigate here to also
 		// terminate the ZITADEL IdP session.
-		resp["logout_url"] = b.oidcConfig.endSessionURL("", strings.TrimRight(b.oidcConfig.PublicURL, "/")+"/")
+		resp["logout_url"] = b.oidcConfig.endSessionURL(idTokenHint, strings.TrimRight(b.oidcConfig.PublicURL, "/")+"/")
 	}
 	httputil.WriteJSON(w, http.StatusOK, resp)
 }

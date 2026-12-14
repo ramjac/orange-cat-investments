@@ -63,8 +63,10 @@ func (b *CustomerBFF) Routes() http.Handler {
 	r.With(loginLimiter).Post("/api/v1/customer/auth/login", b.handleLogin)
 	r.Get(oidcLoginPath, b.handleOIDCLogin)
 	r.Get(oidcCallbackPath, b.handleOIDCCallback)
-	r.Get(oidcLogoutPath, b.handleOIDCLogout)
-	r.Post("/api/v1/customer/auth/logout", b.handleLogout)
+	// Logout changes state, so it stays behind the double-submit CSRF check:
+	// a GET logout route would let any cross-site top-level navigation carry
+	// the SameSite=Lax session cookie and force customers logged out.
+	r.With(csrfMiddleware).Post("/api/v1/customer/auth/logout", b.handleLogout)
 	r.Post("/api/v1/customer/auth/register", b.handleRegister)
 	r.Get("/api/v1/customer/privacy/gdpr-certificate/{id}", b.handleGetGDPRCertificate)
 	r.Get("/api/v1/customer/privacy/gdpr-certificate/{id}/download", b.handleDownloadGDPRCertificate)

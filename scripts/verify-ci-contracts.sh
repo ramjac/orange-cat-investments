@@ -1658,12 +1658,11 @@ for pat_file in \
   "internal/app/customerbff/oidc.go:code_challenge_method" \
   "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/login" \
   "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/callback" \
-  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/logout" \
   "internal/app/customerbff/oidc_handlers.go:__Host-customer-session" \
   "internal/app/customerbff/auth_handlers.go:self-asserted login is disabled in production" \
   "internal/app/customerbff/router.go:oidcLoginPath" \
   "internal/app/customerbff/router.go:oidcCallbackPath" \
-  "internal/app/customerbff/router.go:oidcLogoutPath" \
+  "internal/app/customerbff/router.go:With(csrfMiddleware).Post(" \
   "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_ISSUER" \
   "k8s/oci-core/oci-customer-bff.yaml:https://auth.oci.local" \
   "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_CLIENT_ID" \
@@ -1743,7 +1742,7 @@ for fn in ("TestOIDCLoginRedirectsToZitadelWithStateAndPKCE",
            "TestOIDCCallbackStateIsSingleUse",
            "TestSelfAssertedLoginRejectedInProduction",
            "TestRegisterSetsSecureHostCookie",
-           "TestOIDCLogoutIsRPInitiatedAndClearsTokens"):
+           "TestOIDCLogoutRequiresCSRFAndClearsTokens"):
     if f"func {fn}(" not in ot:
         errors.append(f"oidc_test.go missing {fn} (7.53 verification gate)")
 vt = read("internal/app/customerbff/oidc_valkey_store_test.go")

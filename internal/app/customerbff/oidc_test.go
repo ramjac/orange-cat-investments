@@ -487,7 +487,7 @@ func TestRegisterSetsSecureHostCookie(t *testing.T) {
 	assert.True(t, csrfCookie.Secure)
 }
 
-func TestOIDCLogoutIsRPInitiatedAndClearsTokens(t *testing.T) {
+func TestOIDCLogoutRequiresCSRFAndClearsTokens(t *testing.T) {
 	f := newFakeZitadel(t)
 	bff, mux, _, tokenStore := setupOIDCTestBFF(t, f.server.URL)
 
@@ -509,13 +509,39 @@ func TestOIDCLogoutIsRPInitiatedAndClearsTokens(t *testing.T) {
 	_, ok := tokenStore.Tokens(context.Background(), sessionCookie.Value)
 	require.True(t, ok)
 
-	req := httptest.NewRequest(http.MethodGet, oidcLogoutPath, nil)
-	req.AddCookie(sessionCookie)
-	logoutRec := httptest.NewRecorder()
-	mux.ServeHTTP(logoutRec, req)
+	// The old state-changing GET logout route must be gone and must not
+	// touch the session when navigated to.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/customer/auth/oidc/logout", nil)
+	getReq.AddCookie(sessionCookie)
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, getReq)
+	assert.Equal(t, http.StatusNotFound, getRec.Code)
+	_, sessOK := bff.sessions.Get(sessionCookie.Value)
+	assert.True(t, sessOK, "GET logout navigation must not delete the session")
 
-	require.Equal(t, http.StatusFound, logoutRec.Code)
-	loc, err := url.Parse(logoutRec.Header().Get("Location"))
+	// Logout without the double-submit CSRF token is rejected; the session
+	// survives so a cross-site request cannot force a logout.
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/logout", nil)
+	noCSRFReq.AddCookie(sessionCookie)
+	noCSRFRec := httptest.NewRecorder()
+	mux.ServeHTTP(noCSRFRec, noCSRFReq)
+	require.Equal(t, http.StatusForbidden, noCSRFRec.Code)
+	_, sessOK = bff.sessions.Get(sessionCookie.Value)
+	assert.True(t, sessOK, "CSRF-less logout must not delete the session")
+
+	// The CSRF-protected POST performs the RP-initiated logout.
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/logout", nil)
+	logoutReq.AddCookie(sessionCookie)
+	logoutReq.AddCookie(&http.Cookie{Name: "csrf_token", Value: "test-csrf-token"})
+	logoutReq.Header.Set("X-CSRF-Token", "test-csrf-token")
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, logoutReq)
+	require.Equal(t, http.StatusOK, logoutRec.Code)
+
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(logoutRec.Body.Bytes(), &payload))
+	assert.Equal(t, "logged_out", payload["status"])
+	loc, err := url.Parse(payload["logout_url"])
 	require.NoError(t, err)
 	assert.Equal(t, f.server.URL+"/oidc/v1/end_session", loc.Scheme+"://"+loc.Host+loc.Path)
 	assert.Equal(t, "https://customer.oci.local/", loc.Query().Get("post_logout_redirect_uri"))
@@ -524,7 +550,7 @@ func TestOIDCLogoutIsRPInitiatedAndClearsTokens(t *testing.T) {
 	// Local session and stored tokens are gone.
 	_, ok = tokenStore.Tokens(context.Background(), sessionCookie.Value)
 	assert.False(t, ok)
-	_, sessOK := bff.sessions.Get(sessionCookie.Value)
+	_, sessOK = bff.sessions.Get(sessionCookie.Value)
 	assert.False(t, sessOK)
 
 	// Expired cookies are emitted.
@@ -559,6 +585,8 @@ func TestLogoutResponseIncludesRPInitiatedLogoutURL(t *testing.T) {
 
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/customer/auth/logout", nil)
 	logoutReq.AddCookie(sessionCookie)
+	logoutReq.AddCookie(&http.Cookie{Name: "csrf_token", Value: "test-csrf-token"})
+	logoutReq.Header.Set("X-CSRF-Token", "test-csrf-token")
 	logoutRec := httptest.NewRecorder()
 	mux.ServeHTTP(logoutRec, logoutReq)
 	require.Equal(t, http.StatusOK, logoutRec.Code)
