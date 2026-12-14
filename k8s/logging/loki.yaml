@@ -30,10 +30,14 @@ data:
             period: 24h
     compactor:
       working_directory: /loki/compactor
+      retention_enabled: true
     limits_config:
       enforce_metric_name: false
       reject_old_samples: true
       reject_old_samples_max_age: 168h
+      # Loki 2.9 keeps the retention period under limits_config; the
+      # compactor config rejects a retention_period field outright.
+      retention_period: 72h
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -68,17 +72,18 @@ spec:
               mountPath: /loki
           resources:
             requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
-              cpu: 500m
+              cpu: 200m
               memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
       volumes:
         - name: config-volume
           configMap:
             name: loki-config
         - name: storage-volume
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 5Gi
 ---
 apiVersion: v1
 kind: Service

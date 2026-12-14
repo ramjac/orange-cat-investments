@@ -37,6 +37,14 @@
 # tags per repository), so a successful daily run bounds registry growth on
 # its own; scripts/prune-test-node.sh keeps a manual equivalent for ad-hoc
 # use.
+#
+# Image note (2026-12-13): the init containers originally pinned
+# bitnami/kubectl:1.31, a tag docker.io removed from the bitnami/ catalog
+# ("manifest unknown" -> ErrImagePull -> both daily runs sat in Init until
+# activeDeadlineSeconds without GC ever running). Pinned to the official
+# Bitnami legacy archive tag instead; verified pullable on the node and
+# functional against the v1.34 API server for the get/scale/annotate/
+# rollout operations used here.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -137,7 +145,7 @@ spec:
           shareProcessNamespace: true
           initContainers:
             - name: quiesce-ci-writer
-              image: bitnami/kubectl:1.31
+              image: bitnamilegacy/kubectl:1.31
               command:
                 - /bin/sh
                 - -ec
@@ -205,7 +213,7 @@ spec:
             # Init sidecar: guaranteed to run before the GC container and to
             # keep running after it exits, so the CI writer is always restored.
             - name: restore-ci-writer
-              image: bitnami/kubectl:1.31
+              image: bitnamilegacy/kubectl:1.31
               restartPolicy: Always
               command:
                 - /bin/sh

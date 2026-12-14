@@ -1606,6 +1606,38 @@ if "lvextend -l +100%FREE" not in rb:
 if "not** yet implemented" in rb:
     errors.append("runbook still claims the remediation items are not implemented")
 
+# 6. Loki retention + promtail positions persistence (2026-12-13 disk-regrowth fix).
+loki_body = read("k8s/logging/loki.yaml")
+if "retention_enabled: true" not in loki_body:
+    errors.append("loki.yaml compactor must enable retention (retention_enabled: true)")
+if "retention_period:" not in loki_body:
+    errors.append("loki.yaml must configure retention_period (under limits_config for Loki 2.9; the compactor rejects it there)")
+pt_body = read("k8s/logging/promtail.yaml")
+if "filename: /tmp/positions.yaml" in pt_body:
+    errors.append("promtail positions must not live in container /tmp — every OOM restart loses them and re-ingests all logs")
+if "positions-volume" not in pt_body:
+    errors.append("promtail.yaml must persist positions on a mounted volume")
+
+# 7. PgBackRest sidecar repair-path correctness + Garage bootstrap idempotency
+#    (2026-12-13 postgres-internal-0 crashloop fix: the backup-scoped Garage
+#    key had no oci-backups permission, stanza-create errors were swallowed,
+#    the repair S3 client never sent its Authorization header, and the repair
+#    trigger fired on healthy transient info statuses).
+for pg in ("k8s/oci-core/postgres-core.yaml", "k8s/oci-dev/postgres-dev.yaml", "k8s/oci-internal/postgres-internal.yaml"):
+    body = read(pg)
+    if '$send{"authorization"} = $auth;' not in body:
+        errors.append(f"{pg} stanza-repair S3 client must send the computed SigV4 authorization header (anonymous requests get 403)")
+    if "stanza_repo_corrupt" not in body:
+        errors.append(f"{pg} repair triggers must gate on stanza_repo_corrupt (explicit repo errors only), not any non-zero info status")
+    if "stanza-create error detail" not in body:
+        errors.append(f"{pg} stanza-create retry loop must surface the underlying error output (a 403 was hidden for 44h by silent retries)")
+for gr in ("k8s/oci-core/garage.yaml", "k8s/oci-dev/garage.yaml"):
+    gbody = read(gr)
+    if "existing[bucket] = bid" not in gbody:
+        errors.append(f"{gr} bootstrap must track newly created bucket ids (a stale map skips the backup-key allow)")
+    if 'sys.exit(f"Backup key import failed' not in gbody:
+        errors.append(f"{gr} bootstrap must fail loudly on backup-key import errors other than 409 and still grant the bucket allow on 409")
+
 if errors:
     for e in errors:
         print("ERROR:", e)
