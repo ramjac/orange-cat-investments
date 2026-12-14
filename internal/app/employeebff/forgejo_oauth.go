@@ -24,6 +24,12 @@ type ForgejoOAuthConfig struct {
 	// PublicURL is the Employee Portal origin used to derive the OAuth2
 	// callback URI and the post-login redirect, e.g. https://employee.oci.local.
 	PublicURL string
+	// BrowserBaseURL is the Forgejo origin the employee's browser can reach
+	// (e.g. https://forgejo.oci.local), used exclusively for the authorize
+	// redirect. Server-side token exchange and user API calls keep using the
+	// internal forgejoURL. When empty the internal forgejoURL is used, which
+	// only works when the browser can resolve it (local development).
+	BrowserBaseURL string
 	// Scopes requested at the Forgejo authorize endpoint (default "read:user").
 	Scopes string
 
@@ -73,15 +79,21 @@ func (c ForgejoOAuthConfig) forgejoBase(forgejoURL string) string {
 }
 
 // authorizeURL builds the Forgejo authorization endpoint URL for the
-// Authorization Code flow.
+// Authorization Code flow. The browser-facing BrowserBaseURL wins over the
+// server-side forgejoURL because the redirect is followed by the employee's
+// browser, which cannot resolve cluster-internal service addresses.
 func (c ForgejoOAuthConfig) authorizeURL(forgejoURL, redirectURI, state string) string {
+	base := c.forgejoBase(forgejoURL)
+	if pub := strings.TrimSpace(c.BrowserBaseURL); pub != "" {
+		base = strings.TrimRight(pub, "/")
+	}
 	q := url.Values{}
 	q.Set("client_id", strings.TrimSpace(c.ClientID))
 	q.Set("redirect_uri", redirectURI)
 	q.Set("response_type", "code")
 	q.Set("scope", c.scopes())
 	q.Set("state", state)
-	return c.forgejoBase(forgejoURL) + c.authorizePath() + "?" + q.Encode()
+	return base + c.authorizePath() + "?" + q.Encode()
 }
 
 // tokenEndpoint returns the Forgejo OAuth2 token endpoint URL.

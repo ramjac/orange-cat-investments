@@ -62,6 +62,12 @@ spec:
             # until they are provisioned.
             - name: FORGEJO_URL
               value: "http://forgejo-service.oci-internal.svc.cluster.local:3000"
+            # Browser-facing Forgejo origin for the OAuth authorize redirect:
+            # employee browsers cannot resolve the cluster-internal FORGEJO_URL
+            # above, so sign-in redirects target the public HTTPS route while
+            # token exchange and user API calls stay on the internal origin.
+            - name: FORGEJO_PUBLIC_URL
+              value: "https://forgejo.oci.local"
             - name: EMPLOYEE_PORTAL_URL
               value: "https://employee.oci.local"
             - name: FORGEJO_OAUTH_CLIENT_ID

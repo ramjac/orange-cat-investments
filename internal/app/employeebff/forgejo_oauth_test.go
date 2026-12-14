@@ -56,6 +56,72 @@ func TestForgejoOAuthConfigAuthorizeURL(t *testing.T) {
 	}
 }
 
+// The authorize redirect is followed by the employee's browser, which cannot
+// resolve the cluster-internal Forgejo service address, so the configured
+// browser-facing origin must win over the internal URL for the redirect while
+// token exchange and user API calls stay on the internal origin.
+func TestForgejoOAuthConfigAuthorizeURLBrowserBase(t *testing.T) {
+	internal := "http://forgejo-service.oci-internal.svc.cluster.local:3000"
+	cfg := ForgejoOAuthConfig{
+		ClientID:       "oci-employee-portal",
+		ClientSecret:   "sec",
+		BrowserBaseURL: "https://forgejo.oci.local/",
+	}
+
+	got := cfg.authorizeURL(internal, "https://employee.oci.local/api/v1/employee/auth/forgejo/oidc/callback", "abc123")
+	parsed, err := url.Parse(got)
+	if err != nil {
+		t.Fatalf("authorize URL unparseable: %v", err)
+	}
+	if parsed.Scheme+"://"+parsed.Host != "https://forgejo.oci.local" {
+		t.Fatalf("authorize redirect must target the browser-facing origin, got %s", parsed.Scheme+"://"+parsed.Host)
+	}
+	if parsed.Path != "/login/oauth/authorize" {
+		t.Fatalf("unexpected authorize path: %s", parsed.Path)
+	}
+
+	// Server-side endpoints keep using the internal origin.
+	if tok := cfg.tokenEndpoint(internal); tok != internal+"/login/oauth/access_token" {
+		t.Fatalf("token endpoint must stay internal, got %s", tok)
+	}
+	if usr := cfg.userEndpoint(internal); usr != internal+"/api/v1/user" {
+		t.Fatalf("user endpoint must stay internal, got %s", usr)
+	}
+
+	// Without a browser-facing origin the internal URL is the fallback.
+	fallback := ForgejoOAuthConfig{ClientID: "oci-employee-portal", ClientSecret: "sec"}
+	got = fallback.authorizeURL(internal, "https://employee.oci.local/cb", "abc123")
+	if !strings.HasPrefix(got, internal+"/login/oauth/authorize?") {
+		t.Fatalf("expected fallback to internal origin, got %s", got)
+	}
+}
+
+func TestHandleForgejoOAuthLoginRedirectsToBrowserBase(t *testing.T) {
+	handler := NewAuthHandler(NewSessionStore(), "http://forgejo-service.oci-internal.svc.cluster.local:3000", true)
+	handler.SetForgejoOAuth(ForgejoOAuthConfig{
+		ClientID:         "oci-employee-portal",
+		ClientSecret:     "s3cret",
+		PublicURL:        "https://employee.oci.local",
+		BrowserBaseURL:   "https://forgejo.oci.local",
+	}, cachevalkey.NewMemoryCache())
+
+	req := httptest.NewRequest("GET", forgejoOAuthLoginPath, nil)
+	rec := httptest.NewRecorder()
+	handler.HandleForgejoOAuthLogin(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("login redirect = %d, want 302", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	parsed, err := url.Parse(loc)
+	if err != nil {
+		t.Fatalf("Location unparseable: %v", err)
+	}
+	if parsed.Scheme+"://"+parsed.Host != "https://forgejo.oci.local" {
+		t.Fatalf("login must redirect the browser to the public Forgejo origin, got %s", loc)
+	}
+}
+
 func TestForgejoOAuthConfigRedirectURIFor(t *testing.T) {
 	cfg := ForgejoOAuthConfig{PublicURL: "https://employee.oci.local/"}
 	req := httptest.NewRequest("GET", forgejoOAuthLoginPath, nil)
