@@ -481,11 +481,6 @@
             </div>
           </div>
 
-          <div class="form-group">
-            <label>Strategy Parameters (JSON)</label>
-            <textarea class="form-control code-font" v-model="backtestForm.parameters" rows="4"></textarea>
-          </div>
-
           <div class="form-actions">
             <button type="submit" class="btn-primary" :disabled="isSubmitting">
               {{ isSubmitting ? '⌛ Running Simulation...' : '🚀 Execute Backtest Run' }}
@@ -3348,8 +3343,7 @@ function initIncidentSSE() {
 const backtestForm = ref({
   strategy_id: 'Garfield Zoomies Multiplier',
   start_date: '2024-01-01',
-  end_date: '2024-06-30',
-  parameters: '{\n  "confidence_threshold": 0.85,\n  "holding_period_hours": 4\n}'
+  end_date: '2024-06-30'
 });
 
 const backtestRuns = ref([]);
