@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -158,7 +159,8 @@ func NewSnipeITHardwareAdapter(client *snipeit.Client) HardwareClient {
 	return &SnipeITHardwareAdapter{client: client}
 }
 
-func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, employeeID, roleTitle, department string) ([]AssetAllocation, error) {
+func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, assignment HardwareAssignment) ([]AssetAllocation, error) {
+	employeeID := assignment.EmployeeID
 	allocations := []AssetAllocation{
 		{
 			AssetTag:    fmt.Sprintf("BADGE-%s", employeeID),
@@ -180,7 +182,7 @@ func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, empl
 		},
 	}
 
-	if strings.Contains(strings.ToLower(department), "facilities") || strings.Contains(strings.ToLower(roleTitle), "engineer") {
+	if strings.Contains(strings.ToLower(assignment.Department), "facilities") || strings.Contains(strings.ToLower(assignment.RoleTitle), "engineer") {
 		allocations = append(allocations, AssetAllocation{
 			AssetTag:    fmt.Sprintf("WATCH-%s", employeeID),
 			Name:        "Pebble Time Steel On-Call Wearable",
@@ -190,37 +192,105 @@ func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, empl
 	}
 
 	if a.client != nil {
-		// Check out primary laptop asset in Snipe-IT
-		_, _ = a.client.CheckoutAsset(ctx, snipeit.CheckoutRequest{
-			AssetID:      101,
-			AssignedUser: employeeID,
-			Note:         fmt.Sprintf("Initial hardware deployment for %s (%s)", roleTitle, department),
+		poolAssetID := a.client.DefaultAssetID()
+		if poolAssetID == 0 {
+			return nil, errors.New("snipe-it hardware client configured without a deploy-pool asset ID (SNIPEIT_DEPLOY_ASSET_ID)")
+		}
+		// Map the workforce employee to a Snipe-IT user (the workforce
+		// employee ID is stored in Snipe-IT's employee_num field), then
+		// provision a fresh laptop from the deploy pool and check it out
+		// in the same request. A live Snipe-IT outage must fail the
+		// onboarding step instead of silently stubbing it.
+		user, err := a.client.EnsureUser(ctx, snipeit.UserSpec{
+			EmployeeNum: employeeID,
+			Username:    snipeUsername(assignment),
+			FirstName:   orDefault(assignment.FirstName, "Workforce"),
+			LastName:    orDefault(assignment.LastName, shortEmployeeID(employeeID)),
+			Email:       orDefault(assignment.Email, employeeID+"@oci.local"),
+			JobTitle:    assignment.RoleTitle,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("snipe-it user provisioning failed: %w", err)
+		}
+		existing, err := a.client.ListAssignedAssetsByUser(ctx, user.ID)
+		if err != nil {
+			return nil, fmt.Errorf("snipe-it assigned asset lookup failed: %w", err)
+		}
+		if len(existing) == 0 {
+			pool, err := a.client.GetAsset(ctx, poolAssetID)
+			if err != nil {
+				return nil, fmt.Errorf("snipe-it deploy-pool asset lookup failed: %w", err)
+			}
+			if pool.Model == nil || pool.Model.ID == 0 {
+				return nil, fmt.Errorf("snipe-it deploy-pool asset %d has no model", poolAssetID)
+			}
+			assetName := pool.Name
+			if assetName == "" {
+				assetName = pool.Model.Name
+			}
+			if _, err := a.client.CreateAsset(ctx, snipeit.NewAssetRequest{
+				Name:           assetName,
+				AssetTag:       fmt.Sprintf("MBP-%s", shortEmployeeID(employeeID)),
+				ModelID:        pool.Model.ID,
+				AssignedUser:   user.ID,
+				CheckoutToUser: true,
+				Note:           fmt.Sprintf("Initial hardware deployment for %s (%s)", assignment.RoleTitle, assignment.Department),
+			}); err != nil {
+				return nil, fmt.Errorf("snipe-it hardware provisioning failed: %w", err)
+			}
+		}
 	}
 
 	return allocations, nil
 }
 
+func snipeUsername(assignment HardwareAssignment) string {
+	if assignment.FirstName != "" {
+		username := strings.ToLower(assignment.FirstName)
+		if assignment.LastName != "" {
+			username += "." + strings.ToLower(assignment.LastName)
+		}
+		return username
+	}
+	return "emp-" + shortEmployeeID(assignment.EmployeeID)
+}
+
+func shortEmployeeID(id string) string {
+	hex := strings.NewReplacer("-", "", ":", "").Replace(id)
+	if len(hex) > 12 {
+		return hex[:12]
+	}
+	return hex
+}
+
+func orDefault(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
 func (a *SnipeITHardwareAdapter) CreateAssetRecoveryTickets(ctx context.Context, employeeID, reason string) (*AssetRecoverySummary, error) {
 	if a.client != nil {
 		ticket, err := a.client.CreateAssetRecoveryTicket(ctx, employeeID, reason)
-		if err == nil && ticket != nil {
-			var allocations []AssetAllocation
-			for _, asset := range ticket.Assets {
-				allocations = append(allocations, AssetAllocation{
-					AssetTag:    asset.AssetTag,
-					Name:        asset.Name,
-					Category:    asset.Model,
-					StatusLabel: "Pending Recovery",
-				})
-			}
-			return &AssetRecoverySummary{
-				TicketID:   ticket.TicketID,
-				TotalItems: len(allocations),
-				Status:     "Pending Recovery",
-				Assets:     allocations,
-			}, nil
+		if err != nil {
+			return nil, fmt.Errorf("snipe-it recovery ticket creation failed: %w", err)
 		}
+		var allocations []AssetAllocation
+		for _, asset := range ticket.Assets {
+			allocations = append(allocations, AssetAllocation{
+				AssetTag:    asset.AssetTag,
+				Name:        asset.Name,
+				Category:    asset.Model.Name,
+				StatusLabel: "Pending Recovery",
+			})
+		}
+		return &AssetRecoverySummary{
+			TicketID:   ticket.TicketID,
+			TotalItems: len(allocations),
+			Status:     "Pending Recovery",
+			Assets:     allocations,
+		}, nil
 	}
 
 	// Default fallback recovery ticket

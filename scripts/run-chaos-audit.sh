@@ -150,10 +150,10 @@ guard_target() {
 
 reset_dev_mock_faults() {
     local bank_cid bank_sec broker_key broker_sec
-    bank_cid="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'client_oci_sim_01')"
-    bank_sec="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'sec_oci_sim_test_8829')"
-    broker_key="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'CK_OCI_TEST_KEY_01')"
-    broker_sec="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'SK_OCI_TEST_SECRET_01')"
+    bank_cid="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-client')"
+    bank_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-secret')"
+    broker_key="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_KEY_01')"
+    broker_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_SECRET_01')"
 
     curl -skf --max-time 10 -X DELETE \
         --resolve "bank-api-dev.sim.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" \
@@ -471,12 +471,12 @@ for entry in "${SCENARIOS[@]}"; do
         fault_host="bank-api-dev.sim.oci.local"
         if [[ "${sfault_target}" == "broker" ]]; then
             fault_host="broker-api-dev.sim.oci.local"
-            broker_key="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'CK_OCI_TEST_KEY_01')"
-            broker_sec="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'SK_OCI_TEST_SECRET_01')"
+            broker_key="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_KEY_01')"
+            broker_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_SECRET_01')"
             local_auth_headers=(-H "APCA-API-KEY-ID: ${broker_key}" -H "APCA-API-SECRET-KEY: ${broker_sec}")
         else
-            bank_cid="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'client_oci_sim_01')"
-            bank_sec="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'sec_oci_sim_test_8829')"
+            bank_cid="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-client')"
+            bank_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-secret')"
             local_auth_headers=(-H "PLAID-CLIENT-ID: ${bank_cid}" -H "PLAID-SECRET: ${bank_sec}")
         fi
         echo "[${sid}] Injecting fault on ${GATEWAY_SCHEME}://${fault_host}:${GATEWAY_PORT}/sim/faults: ${sfault_payload}"

@@ -68,7 +68,10 @@ spec:
             - name: GF_SECURITY_ADMIN_USER
               value: admin
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: oci_admin_pass
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-secrets
+                  key: GF_SECURITY_ADMIN_PASSWORD
           volumeMounts:
             - name: datasource-volume
               mountPath: /etc/grafana/provisioning/datasources

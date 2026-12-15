@@ -187,6 +187,10 @@ jobs:
           docker build -t localhost:32000/mock-bank:dev-latest -t localhost:32000/mock-bank:sha-${COMMIT_SHA} -f cmd/mock-bank/Dockerfile .
           docker build -t localhost:32000/mock-broker:dev-latest -t localhost:32000/mock-broker:sha-${COMMIT_SHA} -f cmd/mock-broker/Dockerfile .
 
+          # COTS infra image: Snipe-IT with the PostgreSQL driver (7.55).
+          # Fixed tag (not per-commit): rebuilt whenever upstream refreshes.
+          docker build -t localhost:32000/snipe-it:pgsql -f images/snipe-it/Dockerfile images/
+
           echo "Running Trivy vulnerability gate (7.33) & generating CycloneDX SBOMs (7.34)..."
           mkdir -p /tmp/sboms
           for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
@@ -195,6 +199,7 @@ jobs:
           done
 
           echo "Pushing images directly to Harbor container registry (localhost:32000)..."
+          docker push localhost:32000/snipe-it:pgsql
           for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
             docker push localhost:32000/${app}:dev-latest
             docker push localhost:32000/${app}:sha-${COMMIT_SHA}

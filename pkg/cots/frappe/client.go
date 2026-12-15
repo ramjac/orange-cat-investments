@@ -15,6 +15,7 @@ import (
 // Client handles REST communication with Frappe HR / ERPNext.
 type Client struct {
 	baseURL    string
+	siteName   string
 	apiKey     string
 	apiSecret  string
 	httpClient *http.Client
@@ -23,6 +24,10 @@ type Client struct {
 // Config holds configuration parameters for the Frappe HR client.
 type Config struct {
 	BaseURL    string
+	// SiteName is the Frappe site (e.g. erpnext.oci.local) targeted on
+	// multi-site hosts. It is sent as the X-Frappe-Site-Name header so
+	// in-cluster service-URL requests resolve to the correct site.
+	SiteName   string
 	APIKey     string
 	APISecret  string
 	HTTPClient *http.Client
@@ -261,6 +266,7 @@ func NewClient(cfg Config) *Client {
 
 	return &Client{
 		baseURL:    baseURL,
+		siteName:   cfg.SiteName,
 		apiKey:     cfg.APIKey,
 		apiSecret:  cfg.APISecret,
 		httpClient: httpClient,
@@ -285,6 +291,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if c.siteName != "" {
+		req.Header.Set("X-Frappe-Site-Name", c.siteName)
+	}
 	if c.apiKey != "" && c.apiSecret != "" {
 		req.Header.Set("Authorization", fmt.Sprintf("token %s:%s", c.apiKey, c.apiSecret))
 	}

@@ -78,6 +78,36 @@ read_bao_kv_field() {
     return "${rc}"
 }
 
+# kv_merge_put <path> <KEY=VAL>...: read-merge-write for KV-v2 paths.
+# `bao kv put` with named keys REPLACES the entire entry, so a plain put
+# here would wipe sibling keys written by other provisioning scripts
+# (e.g. the COTS tokens from scripts/bootstrap-cots-tokens.sh) on every
+# deploy. Merging preserves them.
+kv_merge_put() {
+    local path="$1"; shift
+    local current
+    current="$(bao_authed bao kv get -format=json "${path}" 2>/dev/null)" || current='{}'
+    printf '%s\n' "$@" | CURRENT="${current}" python3 -c '
+import json, os, sys
+try:
+    doc = json.loads(os.environ["CURRENT"])
+except Exception:
+    doc = {}
+data = doc.get("data", {})
+if isinstance(data.get("data"), dict):
+    data = data["data"]
+else:
+    data = {}
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    key, _, val = line.partition("=")
+    data[key] = val
+print(json.dumps(data))
+' | bao_authed bao kv put "${path}" - >/dev/null
+}
+
 echo "Waiting for OpenBao pod (oci-core/openbao-0) to start..."
 kubectl rollout status statefulset/openbao -n oci-core --timeout=120s 2>/dev/null || \
     kubectl wait --for=jsonpath='{.status.phase}'=Running pod/openbao-0 -n oci-core --timeout=120s
@@ -178,6 +208,32 @@ path "secret/metadata/oci-internal/*" {
 }
 HCL
 
+    bao_authed bao policy write eso-monitoring-reader - <<'HCL' >/dev/null
+path "secret/data/monitoring/*" {
+  capabilities = ["read"]
+}
+path "secret/metadata/monitoring/*" {
+  capabilities = ["read", "list"]
+}
+HCL
+
+    # external-sim mock broker/bank consume the simulated broker/bank
+    # credentials that live in the per-env application config (7.55).
+    bao_authed bao policy write eso-sim-reader - <<'HCL' >/dev/null
+path "secret/data/oci-core/*" {
+  capabilities = ["read"]
+}
+path "secret/data/oci-dev/*" {
+  capabilities = ["read"]
+}
+path "secret/metadata/oci-core/*" {
+  capabilities = ["read", "list"]
+}
+path "secret/metadata/oci-dev/*" {
+  capabilities = ["read", "list"]
+}
+HCL
+
     bao_authed bao write auth/kubernetes/role/eso-core-reader \
         bound_service_account_names="eso-store-sa,workforce-api,facilities-api,core-invest-api,ops-api" \
         bound_service_account_namespaces="oci-core" \
@@ -194,6 +250,18 @@ HCL
         bound_service_account_names="eso-store-sa" \
         bound_service_account_namespaces="oci-internal" \
         policies="eso-internal-reader" \
+        ttl=1h >/dev/null
+
+    bao_authed bao write auth/kubernetes/role/eso-monitoring-reader \
+        bound_service_account_names="eso-store-sa" \
+        bound_service_account_namespaces="monitoring" \
+        policies="eso-monitoring-reader" \
+        ttl=1h >/dev/null
+
+    bao_authed bao write auth/kubernetes/role/eso-sim-reader \
+        bound_service_account_names="eso-store-sa" \
+        bound_service_account_namespaces="external-sim" \
+        policies="eso-sim-reader" \
         ttl=1h >/dev/null
 
     echo "Enabling and seeding OpenBao KV-v2 engine (secret/)..."
@@ -258,7 +326,7 @@ HCL
         echo "WARNING: no existing PgBackRest cipher pass for oci-internal; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         INT_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    bao_authed bao kv put secret/oci-core/config \
+    kv_merge_put secret/oci-core/config \
         DATABASE_URL="postgres://${CORE_PG_USER}:${CORE_PG_PASS}@postgres-core-service.oci-core.svc.cluster.local:5432/${CORE_PG_DB}?sslmode=disable" \
         POSTGRES_USER="${CORE_PG_USER}" \
         POSTGRES_PASSWORD="${CORE_PG_PASS}" \
@@ -282,7 +350,7 @@ HCL
         BACKUP_S3_ACCESS_KEY="${INT_BACKUP_S3_KEY}" \
         BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
-        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" >/dev/null
+        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
 
     DEV_PG_USER=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_USER" "oci_admin")
     DEV_PG_PASS=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
@@ -320,7 +388,7 @@ HCL
         DEV_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
 
-    bao_authed bao kv put secret/oci-dev/config \
+    kv_merge_put secret/oci-dev/config \
         DATABASE_URL="postgres://${DEV_PG_USER}:${DEV_PG_PASS}@postgres-dev-service.oci-dev.svc.cluster.local:5432/${DEV_PG_DB}?sslmode=disable" \
         POSTGRES_USER="${DEV_PG_USER}" \
         POSTGRES_PASSWORD="${DEV_PG_PASS}" \
@@ -342,7 +410,7 @@ HCL
         GARAGE_RPC_SECRET="${DEV_GARAGE_RPC}" \
         PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
-        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" >/dev/null
+        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
 
     INT_PG_USER=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_USER" "oci_admin")
     INT_PG_PASS=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
@@ -352,7 +420,7 @@ HCL
     INT_HARBOR_PASS=$(read_secret_key "oci-internal" "app-secrets" "HARBOR_ADMIN_PASSWORD" "OciHarborAdmin123!")
     INT_HARBOR_CORE_SECRET=$(read_secret_key "oci-internal" "app-secrets" "HARBOR_CORE_SECRET" "oci_harbor_core_secret_32bytes!!")
 
-    bao_authed bao kv put secret/oci-internal/config \
+    kv_merge_put secret/oci-internal/config \
         POSTGRES_USER="${INT_PG_USER}" \
         POSTGRES_PASSWORD="${INT_PG_PASS}" \
         POSTGRES_DB="${INT_PG_DB}" \
@@ -364,7 +432,45 @@ HCL
         HARBOR_CORE_SECRET="${INT_HARBOR_CORE_SECRET}" \
         BACKUP_S3_ACCESS_KEY="${INT_BACKUP_S3_KEY}" \
         BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
-        PGBACKREST_REPO1_CIPHER_PASS="${INT_PGBR_CIPHER}" >/dev/null
+        PGBACKREST_REPO1_CIPHER_PASS="${INT_PGBR_CIPHER}"
+
+    # Seed monitoring-plane secrets (7.55): Grafana admin password and the
+    # Meilisearch metrics exporter key, read-merge-written so sibling keys
+    # (e.g. COTS tokens from scripts/bootstrap-cots-tokens.sh) survive.
+    MON_GRAFANA_PW="$(read_bao_kv_field "secret/monitoring/config" "GF_SECURITY_ADMIN_PASSWORD")"
+    if [[ -z "${MON_GRAFANA_PW}" ]]; then
+        MON_GRAFANA_PW="$(kubectl get deployment grafana -n monitoring -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="GF_SECURITY_ADMIN_PASSWORD")].value}' 2>/dev/null || true)"
+    fi
+    if [[ -z "${MON_GRAFANA_PW}" ]]; then
+        MON_GRAFANA_PW="$(read_secret_key "monitoring" "grafana-secrets" "GF_SECURITY_ADMIN_PASSWORD" "")"
+    fi
+    if [[ -z "${MON_GRAFANA_PW}" ]]; then
+        MON_GRAFANA_PW="$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    MON_MEILI_KEY="$(read_bao_kv_field "secret/monitoring/config" "MEILI_METRICS_KEY")"
+    if [[ -z "${MON_MEILI_KEY}" ]]; then
+        MON_MEILI_KEY="$(read_secret_key "monitoring" "meili-metrics-secret" "MEILI_METRICS_KEY" "")"
+    fi
+    if [[ -z "${MON_MEILI_KEY}" ]]; then
+        MON_MEILI_KEY="${CORE_MEILI_KEY}"
+    fi
+    MON_MERGED="$(bao_authed bao kv get -format=json secret/monitoring/config 2>/dev/null | \
+        MON_GRAFANA_PW="${MON_GRAFANA_PW}" MON_MEILI_KEY="${MON_MEILI_KEY}" python3 -c '
+import json, os, sys
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    doc = {}
+data = doc.get("data", {})
+if isinstance(data.get("data"), dict):
+    data = data["data"]
+else:
+    data = {}
+data["GF_SECURITY_ADMIN_PASSWORD"] = os.environ["MON_GRAFANA_PW"]
+data["MEILI_METRICS_KEY"] = os.environ["MON_MEILI_KEY"]
+print(json.dumps(data))
+')"
+    printf '%s' "${MON_MERGED}" | bao_authed bao kv put secret/monitoring/config - >/dev/null
 
     # Seed Cosign signing keypair in OpenBao (preserving existing key if present) and sync ConfigMap/oci-cosign-pub
     EXISTING_COSIGN_PUB=$(bao_authed bao kv get -field=COSIGN_PUB secret/oci-core/cosign 2>/dev/null || true)

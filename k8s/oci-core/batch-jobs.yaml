@@ -46,7 +46,10 @@ spec:
                 - name: BATCH_MODE
                   value: "ach-recurring"
                 - name: RABBITMQ_URL
-                  value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+                  valueFrom:
+                    secretKeyRef:
+                      name: oci-core-secrets
+                      key: RABBITMQ_URL
                 - name: TLS_CERT_FILE
                   value: "/etc/tls/certs/tls.crt"
                 - name: TLS_KEY_FILE
@@ -126,7 +129,10 @@ spec:
                 - name: BATCH_MODE
                   value: "eom-statements"
                 - name: RABBITMQ_URL
-                  value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+                  valueFrom:
+                    secretKeyRef:
+                      name: oci-core-secrets
+                      key: RABBITMQ_URL
                 - name: TLS_CERT_FILE
                   value: "/etc/tls/certs/tls.crt"
                 - name: TLS_KEY_FILE
@@ -206,7 +212,10 @@ spec:
                 - name: BATCH_MODE
                   value: "nav-snapshot"
                 - name: RABBITMQ_URL
-                  value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+                  valueFrom:
+                    secretKeyRef:
+                      name: oci-core-secrets
+                      key: RABBITMQ_URL
                 - name: TLS_CERT_FILE
                   value: "/etc/tls/certs/tls.crt"
                 - name: TLS_KEY_FILE

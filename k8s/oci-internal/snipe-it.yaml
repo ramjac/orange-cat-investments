@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: snipe-it
-          image: snipe/snipe-it:latest
+          image: localhost:32000/snipe-it:pgsql
           ports:
             - containerPort: 80
               name: http

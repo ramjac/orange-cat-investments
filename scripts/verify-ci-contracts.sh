@@ -1889,6 +1889,99 @@ then
   failed=1
 fi
 
+# 47. Verify Phase 13 (7.55) live COTS API provisioning & zero static secrets
+echo "Verifying Phase 13 (7.55) COTS provisioning and zero-static-secret contracts..."
+if [ ! -x scripts/bootstrap-cots-tokens.sh ]; then
+  echo "ERROR: scripts/bootstrap-cots-tokens.sh must exist and be executable (7.55)"
+  failed=1
+fi
+if ! grep -q "saga.NewSnipeITHardwareAdapter(snipeit.NewClient(" cmd/internal-bll/main.go; then
+  echo "ERROR: cmd/internal-bll/main.go must wire a live SnipeITHardwareAdapter (no nil HardwareClient) (7.55)"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import glob, os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+# Live COTS credentials must be projected as optional secretKeyRefs so the
+# internal BLL fails safe (clients stay nil) until the bootstrap mints them.
+COTS_KEYS = ("FRAPPE_API_KEY", "FRAPPE_API_SECRET", "FORGEJO_API_TOKEN",
+             "SNIPEIT_API_TOKEN", "SNIPEIT_DEPLOY_ASSET_ID")
+for ns in ("oci-core", "oci-dev"):
+    bll = read(f"k8s/{ns}/bll-services.yaml")
+    for key in COTS_KEYS:
+        idx = bll.find(f"- name: {key}\n")
+        if idx == -1:
+            errors.append(f"k8s/{ns}/bll-services.yaml missing env {key} (7.55)")
+            continue
+        om = re.search(r"optional:\s*(\w+)", bll[idx:idx + 300])
+        if not om:
+            errors.append(f"k8s/{ns}/bll-services.yaml missing optional secretKeyRef for {key} (7.55)")
+        elif om.group(1) != "true":
+            errors.append(f"k8s/{ns}/bll-services.yaml {key} secretKeyRef must be optional: true (fail-safe, 7.55)")
+
+# Zero static secrets: no inline plaintext credential values may remain in
+# k8s/oci-core, k8s/oci-dev, k8s/monitoring, or k8s/external-sim. Everything
+# flows from OpenBao KV-v2 through External Secrets Operator.
+SECRET_ENV = re.compile(r"(PASSWORD|SECRET|TOKEN|API_KEY|API_SECRET|ACCESS_KEY|MASTER_KEY|MASTERKEY)$")
+AMQP_CRED = re.compile(r'value:\s*"amqp://[^"\s]+:[^"\s]+@')
+LITERALS = ("CK_OCI_TEST_KEY_01", "SK_OCI_TEST_SECRET_01", "client_oci_sim_01",
+            "sec_oci_sim_test_8829", "oci_admin_pass", "oci_rabbit_pass",
+            "oci_meilisearch_master_key_32bytes")
+dirs = ("k8s/oci-core", "k8s/oci-dev", "k8s/monitoring", "k8s/external-sim")
+for d in dirs:
+    for path in sorted(glob.glob(f"{d}/*.yaml")):
+        with open(path) as f:
+            lines = f.readlines()
+        for i, line in enumerate(lines):
+            m = re.match(r'^\s*- name: ([A-Za-z_][A-Za-z0-9_]*)\s*$', line)
+            if m and SECRET_ENV.search(m.group(1)):
+                # the value must come from a secretKeyRef, never inline
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                if re.match(r"^\s*value:", nxt):
+                    errors.append(f"{path}:{i + 1} inline plaintext value for {m.group(1)}; use secretKeyRef (7.55)")
+            for lit in LITERALS:
+                if lit in line:
+                    errors.append(f"{path}:{i + 1} contains known plaintext secret literal (7.55)")
+            if AMQP_CRED.search(line):
+                errors.append(f"{path}:{i + 1} inline amqp credentials; source RABBITMQ_URL from OpenBao (7.55)")
+        text = "".join(lines)
+        if re.search(r"^kind: Secret$", text, re.M):
+            errors.append(f"{path} still defines a static kind: Secret (7.55 zero-static-secrets)")
+
+# The monitoring and external-sim planes need their own namespace-scoped
+# SecretStores plus ExternalSecrets so no plaintext Secret manifests remain.
+stores = read("k8s/oci-core/external-secrets-stores.yaml")
+for ns in ("monitoring", "external-sim"):
+    if f"namespace: {ns}" not in stores:
+        errors.append(f"external-secrets-stores.yaml missing SecretStore/SA for namespace {ns} (7.55)")
+mon_es = read("k8s/monitoring/monitoring-secrets.yaml")
+for name in ("meili-metrics-secret", "grafana-secrets"):
+    if f"name: {name}" not in mon_es or "kind: ExternalSecret" not in mon_es:
+        errors.append(f"k8s/monitoring/monitoring-secrets.yaml missing ExternalSecret {name} (7.55)")
+sim_es = read("k8s/external-sim/external-secrets.yaml")
+for name in ("external-sim-core-config", "external-sim-dev-config"):
+    if f"name: {name}" not in sim_es:
+        errors.append(f"k8s/external-sim/external-secrets.yaml missing ExternalSecret {name} (7.55)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.55) COTS provisioning and zero-static-secret contracts verified.")
+PY
+then
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

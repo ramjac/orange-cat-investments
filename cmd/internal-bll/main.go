@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 
 	"os/signal"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/orange-cat-investments/oci/pkg/cots/forgejo"
 	"github.com/orange-cat-investments/oci/pkg/cots/frappe"
 	"github.com/orange-cat-investments/oci/pkg/cots/nextcloud"
+	"github.com/orange-cat-investments/oci/pkg/cots/snipeit"
 	"github.com/orange-cat-investments/oci/pkg/envelope"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	facilitiesv1 "github.com/orange-cat-investments/oci/pkg/gen/go/facilities/v1"
@@ -157,18 +159,35 @@ func main() {
 	if frappeURL := os.Getenv("FRAPPE_URL"); frappeURL != "" && os.Getenv("FRAPPE_API_KEY") != "" {
 		cfg.HRClient = wfService.HRClient(frappe.NewClient(frappe.Config{
 			BaseURL:   frappeURL,
+			SiteName:  os.Getenv("FRAPPE_SITE_NAME"),
 			APIKey:    os.Getenv("FRAPPE_API_KEY"),
 			APISecret: os.Getenv("FRAPPE_API_SECRET"),
 		}))
+		logger.Info("initialized Frappe HR COTS client", "url", frappeURL, "site", os.Getenv("FRAPPE_SITE_NAME"))
 	}
 	if wsClient := initWorkspaceClient(logger); wsClient != nil {
 		cfg.WorkspaceClient = wsClient
 	}
-	if fgURL := os.Getenv("FORGEJO_URL"); fgURL != "" {
+	if fgURL := os.Getenv("FORGEJO_URL"); fgURL != "" && os.Getenv("FORGEJO_API_TOKEN") != "" {
 		cfg.VCSClient = saga.NewForgejoVCSAdapter(forgejo.NewClient(forgejo.Config{
 			BaseURL: fgURL,
 			Token:   os.Getenv("FORGEJO_API_TOKEN"),
 		}))
+		logger.Info("initialized Forgejo COTS VCS client", "url", fgURL)
+	}
+	if snipeURL := os.Getenv("SNIPEIT_URL"); snipeURL != "" && os.Getenv("SNIPEIT_API_TOKEN") != "" {
+		var deployAssetID int64
+		if raw := os.Getenv("SNIPEIT_DEPLOY_ASSET_ID"); raw != "" {
+			if parsed, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil {
+				deployAssetID = parsed
+			}
+		}
+		cfg.HardwareClient = saga.NewSnipeITHardwareAdapter(snipeit.NewClient(snipeit.Config{
+			BaseURL:        snipeURL,
+			APIKey:         os.Getenv("SNIPEIT_API_TOKEN"),
+			DefaultAssetID: deployAssetID,
+		}))
+		logger.Info("initialized Snipe-IT COTS hardware client", "url", snipeURL, "deploy_asset_id", deployAssetID)
 	}
 
 	amqpURI := os.Getenv("RABBITMQ_URL")

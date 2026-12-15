@@ -244,7 +244,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		adapter := NewSnipeITHardwareAdapter(nil)
 
 		// Regular role/dept -> 3 base assets
-		assets1, err := adapter.AssignInitialHardware(ctx, "emp-101", "Analyst", "Finance")
+		assets1, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-101", RoleTitle: "Analyst", Department: "Finance"})
 		require.NoError(t, err)
 		assert.Len(t, assets1, 3)
 		assert.Equal(t, "BADGE-emp-101", assets1[0].AssetTag)
@@ -252,39 +252,149 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		assert.Equal(t, "DESK-emp-101", assets1[2].AssetTag)
 
 		// Role contains "engineer" -> 4 assets including watch
-		assets2, err := adapter.AssignInitialHardware(ctx, "emp-102", "Senior Engineer", "Product")
+		assets2, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-102", RoleTitle: "Senior Engineer", Department: "Product"})
 		require.NoError(t, err)
 		assert.Len(t, assets2, 4)
 		assert.Equal(t, "WATCH-emp-102", assets2[3].AssetTag)
 		assert.Equal(t, "Pebble Time Steel On-Call Wearable", assets2[3].Name)
 
 		// Department contains "facilities" -> 4 assets including watch
-		assets3, err := adapter.AssignInitialHardware(ctx, "emp-103", "Manager", "Facilities Ops")
+		assets3, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-103", RoleTitle: "Manager", Department: "Facilities Ops"})
 		require.NoError(t, err)
 		assert.Len(t, assets3, 4)
 		assert.Equal(t, "WATCH-emp-103", assets3[3].AssetTag)
 	})
 
-	t.Run("AssignInitialHardware with client checkout", func(t *testing.T) {
-		checkedOutAsset := false
+	t.Run("AssignInitialHardware provisions and checks out a deploy-pool asset", func(t *testing.T) {
+		var createdPayload map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/hardware/101/checkout" {
-				checkedOutAsset = true
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(snipeit.Asset{ID: 101, StatusLabel: "Deployed"})
-				return
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{}})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusCreated)
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": snipeit.User{ID: 7, Username: "marcus.elise", EmployeeNum: "emp-104"}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware/101":
+				w.WriteHeader(http.StatusOK)
+				// Live Snipe-IT single-asset reads serialize the asset at the
+				// top level (no "payload" wrapper).
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":        101,
+					"asset_tag": "POOL-101",
+					"name":      "MacBook Pro 16",
+					"model":     map[string]any{"id": 5, "name": "MacBook Pro 16 (M3 Max)"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/hardware":
+				if err := json.NewDecoder(r.Body).Decode(&createdPayload); err != nil {
+					t.Errorf("decode created asset payload: %v", err)
+				}
+				w.WriteHeader(http.StatusCreated)
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": map[string]any{"id": 202, "asset_tag": "MBP-emp-104", "name": "MacBook Pro 16"}})
+			default:
+				http.NotFound(w, r)
 			}
-			http.NotFound(w, r)
 		}))
 		defer server.Close()
 
-		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key"})
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
 		adapter := NewSnipeITHardwareAdapter(client)
 
-		assets, err := adapter.AssignInitialHardware(ctx, "emp-104", "Developer", "IT")
+		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{
+			EmployeeID: "emp-104",
+			FirstName:  "Marcus",
+			LastName:   "Elise",
+			Email:      "marcus@oci.local",
+			RoleTitle:  "Developer",
+			Department: "IT",
+		})
 		require.NoError(t, err)
 		assert.Len(t, assets, 3)
-		assert.True(t, checkedOutAsset)
+		require.NotNil(t, createdPayload)
+		assert.Equal(t, float64(7), createdPayload["assigned_user"])
+		assert.Equal(t, "user", createdPayload["checkout_to_type"])
+		assert.Equal(t, float64(5), createdPayload["model_id"])
+	})
+
+	t.Run("AssignInitialHardware skips provisioning when assets already assigned", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{{ID: 7, Username: "marcus.elise", EmployeeNum: "emp-111"}}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{{ID: 90, AssetTag: "MBP-emp-111"}}})
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-111", RoleTitle: "Developer", Department: "IT"})
+		require.NoError(t, err)
+		assert.Len(t, assets, 3)
+	})
+
+	t.Run("AssignInitialHardware fails closed when Snipe-IT is down", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-107", RoleTitle: "Developer", Department: "IT"})
+		require.Error(t, err)
+		assert.Nil(t, assets)
+		assert.Contains(t, err.Error(), "snipe-it user provisioning failed")
+	})
+
+	t.Run("AssignInitialHardware fails closed without deploy-pool asset id", func(t *testing.T) {
+		client := snipeit.NewClient(snipeit.Config{BaseURL: "http://127.0.0.1:1", APIKey: "test-key"})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		_, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-108", RoleTitle: "Developer", Department: "IT"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "deploy-pool asset ID")
+	})
+
+	t.Run("AssignInitialHardware fails closed when deploy-pool asset has no model", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{}})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusCreated)
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": snipeit.User{ID: 8, EmployeeNum: "emp-112"}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware/101":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"id": 101, "asset_tag": "POOL-101", "name": "Unmodeled Box"})
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		_, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "emp-112", RoleTitle: "Developer", Department: "IT"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "has no model")
 	})
 
 	t.Run("CreateAssetRecoveryTickets with nil client fallback", func(t *testing.T) {
@@ -299,18 +409,29 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 	})
 
 	t.Run("CreateAssetRecoveryTickets with client returning assets", func(t *testing.T) {
+		checkinCount := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware" {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{
+					"rows": []snipeit.User{{ID: 6, Username: "quinn.bailey", EmployeeNum: "emp-106"}},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
 				w.WriteHeader(http.StatusOK)
 				json.NewEncoder(w).Encode(map[string]any{
 					"rows": []snipeit.Asset{
-						{AssetTag: "MBP-emp-106", Name: "MacBook Pro", Model: "Laptop"},
-						{AssetTag: "BADGE-emp-106", Name: "Security Badge", Model: "Access Badge"},
+						{ID: 301, AssetTag: "MBP-emp-106", Name: "MacBook Pro", Model: snipeit.AssetModel{Name: "Laptop"}},
+						{ID: 302, AssetTag: "BADGE-emp-106", Name: "Security Badge", Model: snipeit.AssetModel{Name: "Access Badge"}},
 					},
 				})
-				return
+			case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/hardware/301/checkin" || r.URL.Path == "/api/v1/hardware/302/checkin"):
+				checkinCount++
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(snipeit.Asset{StatusLabel: "Ready to Deploy"})
+			default:
+				http.NotFound(w, r)
 			}
-			http.NotFound(w, r)
 		}))
 		defer server.Close()
 
@@ -319,11 +440,27 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 
 		summary, err := adapter.CreateAssetRecoveryTickets(ctx, "emp-106", "Separation")
 		require.NoError(t, err)
+		assert.Equal(t, 2, checkinCount)
 		assert.Contains(t, summary.TicketID, "RECOVER-emp-106-")
 		assert.Equal(t, 2, summary.TotalItems)
 		assert.Equal(t, "Pending Recovery", summary.Status)
 		assert.Len(t, summary.Assets, 2)
 		assert.Equal(t, "MBP-emp-106", summary.Assets[0].AssetTag)
+	})
+
+	t.Run("CreateAssetRecoveryTickets fails closed when Snipe-IT is down", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key"})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		summary, err := adapter.CreateAssetRecoveryTickets(ctx, "emp-109", "Resignation")
+		require.Error(t, err)
+		assert.Nil(t, summary)
+		assert.Contains(t, err.Error(), "snipe-it recovery ticket creation failed")
 	})
 }
 

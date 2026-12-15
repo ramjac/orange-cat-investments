@@ -26,6 +26,10 @@ type Client struct {
 	custBFFURL      string
 	brokerURL       string
 	bankURL         string
+	brokerKeyID     string
+	brokerSecretKey string
+	bankClientID    string
+	bankSecret      string
 	forgejoURL      string
 	mailpitURL      string
 	mode            string
@@ -75,6 +79,13 @@ func NewClient(cfg *Config) (*Client, error) {
 		mode:        cfg.Mode,
 		tokensFile:  cfg.TokensFile,
 		transport:   transport,
+		// Mock API credentials mirror the dev-plane values seeded into OpenBao
+		// by scripts/init-openbao.sh; override via env when targeting another
+		// plane. The simulation is restricted to oci-dev by ValidateTarget.
+		brokerKeyID:     ResolveMockCredential("APCA_API_KEY_ID", "DEV_KEY_01"),
+		brokerSecretKey: ResolveMockCredential("APCA_API_SECRET_KEY", "DEV_SECRET_01"),
+		bankClientID:    ResolveMockCredential("PLAID_CLIENT_ID", "mock-dev-client"),
+		bankSecret:      ResolveMockCredential("PLAID_SECRET", "mock-dev-secret"),
 		personaJars:   make(map[string]http.CookieJar),
 		personaCSRF:   make(map[string]string),
 		personaTokens: make(map[string]string),
@@ -587,8 +598,8 @@ func (c *Client) DoCustomerEphemeral(ctx context.Context, method, path string, b
 func (c *Client) DoBroker(ctx context.Context, method, path string, body any) (*http.Response, []byte, error) {
 	baseURL := c.brokerURL
 	headers := map[string]string{
-		"APCA-API-KEY-ID":     "CK_OCI_TEST_KEY_01",
-		"APCA-API-SECRET-KEY": "SK_OCI_TEST_SECRET_01",
+		"APCA-API-KEY-ID":     c.brokerKeyID,
+		"APCA-API-SECRET-KEY": c.brokerSecretKey,
 	}
 	return c.doRequest(ctx, baseURL+path, method, body, headers)
 }
@@ -597,8 +608,8 @@ func (c *Client) DoBroker(ctx context.Context, method, path string, body any) (*
 func (c *Client) DoBank(ctx context.Context, method, path string, body any) (*http.Response, []byte, error) {
 	baseURL := c.bankURL
 	headers := map[string]string{
-		"PLAID-CLIENT-ID": "client_oci_sim_01",
-		"PLAID-SECRET":    "sec_oci_sim_test_8829",
+		"PLAID-CLIENT-ID": c.bankClientID,
+		"PLAID-SECRET":    c.bankSecret,
 	}
 	return c.doRequest(ctx, baseURL+path, method, body, headers)
 }

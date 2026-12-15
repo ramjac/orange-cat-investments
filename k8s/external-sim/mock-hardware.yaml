@@ -41,7 +41,10 @@ spec:
                 - ALL
           env:
             - name: RABBITMQ_URL
-              value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+              valueFrom:
+                secretKeyRef:
+                  name: external-sim-core-config
+                  key: RABBITMQ_URL
             - name: INTERNAL_BLL_ADDR
               value: "internal-bll-service.oci-core.svc.cluster.local:8086"
             - name: MOCK_CAMERA_SERIAL
