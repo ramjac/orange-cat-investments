@@ -78,6 +78,7 @@ func NewCustomerBFF(bllClient customerbllv1.CustomerBLLServiceClient, logger *sl
 
 	oidcCfg := OIDCConfig{
 		Issuer:         strings.TrimSpace(os.Getenv("ZITADEL_ISSUER")),
+		APIBase:        strings.TrimSpace(os.Getenv("ZITADEL_API_BASE")),
 		ClientID:       strings.TrimSpace(os.Getenv("ZITADEL_CLIENT_ID")),
 		ClientSecret:   os.Getenv("ZITADEL_CLIENT_SECRET"),
 		PublicURL:      strings.TrimSpace(os.Getenv("CUSTOMER_PUBLIC_URL")),

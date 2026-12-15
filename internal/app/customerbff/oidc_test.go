@@ -150,6 +150,30 @@ func TestOIDCLoginRedirectsToZitadelWithStateAndPKCE(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// TestOIDCBackchannelSplitsBrowserAndServerURLs pins the issuer split that
+// the BFF NetworkPolicy requires: the browser-facing endpoints (authorize,
+// end_session) keep the public issuer, while the server-side token and
+// userinfo calls use the in-cluster APIBase when configured, and fall back
+// to the issuer when it is not.
+func TestOIDCBackchannelSplitsBrowserAndServerURLs(t *testing.T) {
+	cfg := OIDCConfig{
+		Issuer:  "https://auth.oci.local",
+		APIBase: "http://zitadel-service.oci-core.svc.cluster.local:8080",
+	}
+
+	authorize := cfg.authorizeURL("https://customer.oci.local/oauth/v2/callback", "st", "ch")
+	parsedAuthorize, err := url.Parse(authorize)
+	require.NoError(t, err)
+	assert.Equal(t, "https://auth.oci.local/oauth/v2/authorize", parsedAuthorize.Scheme+"://"+parsedAuthorize.Host+parsedAuthorize.Path)
+	assert.Equal(t, "http://zitadel-service.oci-core.svc.cluster.local:8080/oauth/v2/token", cfg.tokenURL())
+	assert.Equal(t, "http://zitadel-service.oci-core.svc.cluster.local:8080/oidc/v1/userinfo", cfg.userinfoURL())
+	assert.Equal(t, "https://auth.oci.local/oidc/v1/end_session", cfg.endSessionURL("", ""))
+
+	fallback := OIDCConfig{Issuer: "https://auth.oci.local/"}
+	assert.Equal(t, "https://auth.oci.local/oauth/v2/token", fallback.tokenURL())
+	assert.Equal(t, "https://auth.oci.local/oidc/v1/userinfo", fallback.userinfoURL())
+}
+
 func TestOIDCLoginNotConfiguredFailsClosed(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	bff := NewCustomerBFF(newMockCustomerBLLClient(), logger)

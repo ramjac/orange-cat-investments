@@ -26,6 +26,14 @@ import (
 type OIDCConfig struct {
 	// Issuer is the public ZITADEL issuer URL, e.g. https://auth.oci.local.
 	Issuer string
+	// APIBase is the in-cluster backchannel base URL used for the
+	// server-side token and userinfo calls, e.g.
+	// http://zitadel-service.oci-core.svc.cluster.local:8080. The browser
+	// always faces the public Issuer (authorize and end_session redirects),
+	// while the BFF's NetworkPolicy only permits egress to the ZITADEL pod
+	// on port 8080, not to the edge gateway on 443. When empty, server-side
+	// calls fall back to the public Issuer.
+	APIBase string
 	// ClientID and ClientSecret identify the confidential ZITADEL web app.
 	ClientID     string
 	ClientSecret string
@@ -84,6 +92,16 @@ func (c OIDCConfig) issuerBase() string {
 	return strings.TrimRight(strings.TrimSpace(c.Issuer), "/")
 }
 
+// apiBase returns the base URL for server-side OIDC backchannel calls
+// (token, userinfo). It prefers the in-cluster APIBase when configured and
+// falls back to the public issuer otherwise.
+func (c OIDCConfig) apiBase() string {
+	if base := strings.TrimRight(strings.TrimSpace(c.APIBase), "/"); base != "" {
+		return base
+	}
+	return c.issuerBase()
+}
+
 // authorizeURL builds the ZITADEL authorization endpoint URL for the
 // Authorization Code + PKCE flow.
 func (c OIDCConfig) authorizeURL(redirectURI, state, codeChallenge string) string {
@@ -99,14 +117,16 @@ func (c OIDCConfig) authorizeURL(redirectURI, state, codeChallenge string) strin
 	return c.issuerBase() + c.authPath() + "?" + q.Encode()
 }
 
-// tokenURL returns the ZITADEL token endpoint URL.
+// tokenURL returns the ZITADEL token endpoint URL for the server-side
+// backchannel (in-cluster APIBase when configured, else the public issuer).
 func (c OIDCConfig) tokenURL() string {
-	return c.issuerBase() + c.tokenPath()
+	return c.apiBase() + c.tokenPath()
 }
 
-// userinfoURL returns the ZITADEL userinfo endpoint URL.
+// userinfoURL returns the ZITADEL userinfo endpoint URL for the server-side
+// backchannel (in-cluster APIBase when configured, else the public issuer).
 func (c OIDCConfig) userinfoURL() string {
-	return c.issuerBase() + c.userinfoPath()
+	return c.apiBase() + c.userinfoPath()
 }
 
 // endSessionURL builds the RP-initiated logout URL. ZITADEL requires the
