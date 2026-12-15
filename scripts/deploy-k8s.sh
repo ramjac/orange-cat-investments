@@ -350,6 +350,12 @@ if [[ "${PROFILE}" == "dev" || "${PROFILE}" == "staging" ]]; then
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/network-policies.yaml"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/http-routes.yaml"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/cosign-pub-configmap.yaml"
+    # The mock-dev deployments reference external-sim-dev-config, created by
+    # this ExternalSecret from OpenBao (secret/oci-dev/config). A staging-only
+    # deploy must apply and wait for it, or the mocks stay stuck in
+    # CreateContainerConfigError until a full-platform deploy runs.
+    kubectl apply -f "${REPO_ROOT}/k8s/external-sim/external-secrets.yaml"
+    wait_rollout kubectl wait --for=condition=Ready externalsecret/external-sim-dev-config -n external-sim --timeout=120s
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/mock-bank-dev.yaml"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/mock-broker-dev.yaml"
     kubectl apply -f "${REPO_ROOT}/k8s/external-sim/mock-hardware-dev.yaml"
