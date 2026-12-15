@@ -649,6 +649,9 @@ spec:
               tier: bff
         - podSelector:
             matchLabels:
+              tier: bll
+        - podSelector:
+            matchLabels:
               app: cloudflare-tunnel
       ports:
         - protocol: TCP
