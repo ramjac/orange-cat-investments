@@ -288,6 +288,11 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 					"name":      "MacBook Pro 16",
 					"model":     map[string]any{"id": 5, "name": "MacBook Pro 16 (M3 Max)"},
 				})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/statuslabels":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []map[string]any{
+					{"id": 2, "name": "Ready to Deploy", "archived": false},
+				}})
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/hardware":
 				if err := json.NewDecoder(r.Body).Decode(&createdPayload); err != nil {
 					t.Errorf("decode created asset payload: %v", err)
@@ -317,6 +322,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		assert.Equal(t, float64(7), createdPayload["assigned_user"])
 		assert.Equal(t, "user", createdPayload["checkout_to_type"])
 		assert.Equal(t, float64(5), createdPayload["model_id"])
+		assert.Equal(t, float64(2), createdPayload["status_id"])
 	})
 
 	t.Run("AssignInitialHardware skips provisioning when assets already assigned", func(t *testing.T) {
@@ -327,7 +333,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{{ID: 7, Username: "marcus.elise", EmployeeNum: "emp-111"}}})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{{ID: 90, AssetTag: "MBP-emp-111"}}})
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{{ID: 90, AssetTag: "MBP-emp-111", AssignedTo: snipeit.AssetAssignment{ID: 7, Type: "user"}}}})
 			default:
 				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
@@ -421,14 +427,14 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 				json.NewEncoder(w).Encode(map[string]any{
 					"rows": []snipeit.Asset{
-						{ID: 301, AssetTag: "MBP-emp-106", Name: "MacBook Pro", Model: snipeit.AssetModel{Name: "Laptop"}},
-						{ID: 302, AssetTag: "BADGE-emp-106", Name: "Security Badge", Model: snipeit.AssetModel{Name: "Access Badge"}},
+						{ID: 301, AssetTag: "MBP-emp-106", Name: "MacBook Pro", Model: snipeit.AssetModel{Name: "Laptop"}, AssignedTo: snipeit.AssetAssignment{ID: 6, Type: "user"}},
+						{ID: 302, AssetTag: "BADGE-emp-106", Name: "Security Badge", Model: snipeit.AssetModel{Name: "Access Badge"}, AssignedTo: snipeit.AssetAssignment{ID: 6, Type: "user"}},
 					},
 				})
 			case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/hardware/301/checkin" || r.URL.Path == "/api/v1/hardware/302/checkin"):
 				checkinCount++
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(snipeit.Asset{StatusLabel: "Ready to Deploy"})
+				json.NewEncoder(w).Encode(snipeit.Asset{StatusLabel: snipeit.StatusLabelRef{Name: "Ready to Deploy"}})
 			default:
 				http.NotFound(w, r)
 			}

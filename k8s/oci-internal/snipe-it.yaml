@@ -1,3 +1,18 @@
+# Persists /var/lib/snipeit (Passport OAuth keys, uploads, dumps). Without a
+# volume the keypair is regenerated on every pod restart, which invalidates
+# all previously minted API tokens (they are cryptographically bound to it).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: snipe-it-data-pvc
+  namespace: oci-internal
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,6 +72,13 @@ spec:
             limits:
               cpu: 500m
               memory: 1Gi
+          volumeMounts:
+            - name: snipe-it-data
+              mountPath: /var/lib/snipeit
+      volumes:
+        - name: snipe-it-data
+          persistentVolumeClaim:
+            claimName: snipe-it-data-pvc
 ---
 apiVersion: v1
 kind: Service

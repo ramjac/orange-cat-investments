@@ -41,8 +41,8 @@ func (c *Client) CreateAssetRecoveryTicket(ctx context.Context, employeeID, reas
 	// Fallback simulated ticket for testing and simulation
 	ticketID := fmt.Sprintf("RECOVER-%s-%d", employeeID, time.Now().Unix())
 	defaultAssets := []Asset{
-		{AssetTag: fmt.Sprintf("BADGE-%s", employeeID), Name: "Encrypted RFID Security Badge", Model: snipeit.AssetModel{Name: "Access Badge"}, StatusLabel: "Pending Recovery"},
-		{AssetTag: fmt.Sprintf("MBP-%s", employeeID), Name: "Apple MacBook Pro 16\" (M3 Max)", Model: snipeit.AssetModel{Name: "Laptop"}, StatusLabel: "Pending Recovery"},
+		{AssetTag: fmt.Sprintf("BADGE-%s", employeeID), Name: "Encrypted RFID Security Badge", Model: snipeit.AssetModel{Name: "Access Badge"}, StatusLabel: snipeit.StatusLabelRef{Name: "Pending Recovery"}},
+		{AssetTag: fmt.Sprintf("MBP-%s", employeeID), Name: "Apple MacBook Pro 16\" (M3 Max)", Model: snipeit.AssetModel{Name: "Laptop"}, StatusLabel: snipeit.StatusLabelRef{Name: "Pending Recovery"}},
 	}
 
 	return &AssetRecoveryTicket{

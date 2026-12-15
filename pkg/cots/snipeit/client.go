@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +22,9 @@ type Client struct {
 	apiKey         string
 	defaultAssetID int64
 	httpClient     *http.Client
+
+	statusMu         sync.Mutex
+	resolvedStatusID int64
 }
 
 // Config provides configuration for the Snipe-IT client.
@@ -76,18 +81,129 @@ func checkEnvelope(bodyBytes []byte, failureStatuses ...string) error {
 	return nil
 }
 
+// Timestamp decodes both the plain RFC 3339 string and the
+// {"datetime","formatted"} object embedded in asset list rows by the
+// in-cluster Snipe-IT build.
+type Timestamp struct {
+	Time time.Time
+}
+
+func (t *Timestamp) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		return json.Unmarshal([]byte(trimmed), &t.Time)
+	}
+	var obj struct {
+		Datetime string `json:"datetime"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return err
+	}
+	if obj.Datetime == "" {
+		return nil
+	}
+	parsed, err := time.Parse("2006-01-02 15:04:05", obj.Datetime)
+	if err != nil {
+		return err
+	}
+	t.Time = parsed
+	return nil
+}
+
+// AssetAssignment identifies the current owner of an asset. Live Snipe-IT
+// serializes assigned_to as a nested user object (or null); legacy and
+// fixture responses may embed a plain owner-ID string, so decoding accepts
+// both shapes.
+type AssetAssignment struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username,omitempty"`
+	Name     string `json:"name,omitempty"`
+	// Type is "user" in most responses; the in-cluster Snipe-IT build
+	// persists the FQCN "App\Models\User" in the owner-type column.
+	Type string `json:"type,omitempty"`
+	// LegacyID is set when the response embeds a plain string instead of
+	// an object (the owner ID).
+	LegacyID string `json:"-"`
+}
+
+func (a *AssetAssignment) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		return json.Unmarshal([]byte(trimmed), &a.LegacyID)
+	}
+	var obj struct {
+		ID       int64  `json:"id"`
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return err
+	}
+	a.ID, a.Username, a.Name, a.Type = obj.ID, obj.Username, obj.Name, obj.Type
+	return nil
+}
+
+// OwnerID returns the numeric owner ID from either response shape.
+func (a AssetAssignment) OwnerID() int64 {
+	if a.ID != 0 {
+		return a.ID
+	}
+	if id, err := strconv.ParseInt(a.LegacyID, 10, 64); err == nil {
+		return id
+	}
+	return 0
+}
+
+// StatusLabelRef is the status label embedded in asset responses. List rows
+// and the single-asset view serialize it as a nested object while some
+// responses use a plain name string, so decoding accepts both shapes.
+type StatusLabelRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (s *StatusLabelRef) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var name string
+		if err := json.Unmarshal([]byte(trimmed), &name); err != nil {
+			return err
+		}
+		s.Name = name
+		return nil
+	}
+	var tmp struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &tmp); err != nil {
+		return err
+	}
+	s.ID, s.Name = tmp.ID, tmp.Name
+	return nil
+}
+
 // Asset represents a physical hardware asset tracked in Snipe-IT.
 type Asset struct {
-	ID           int64     `json:"id"`
-	AssetTag     string    `json:"asset_tag"`
-	Name         string    `json:"name"`
-	Model        AssetModel `json:"model"`
-	Serial       string    `json:"serial,omitempty"`
-	StatusLabel  string    `json:"status_label,omitempty"`
-	AssignedTo   string    `json:"assigned_to,omitempty"`
-	AssignedType string    `json:"assigned_type,omitempty"` // "user"
-	Notes        string    `json:"notes,omitempty"`
-	CreatedAt    time.Time `json:"created_at,omitempty"`
+	ID          int64           `json:"id"`
+	AssetTag    string          `json:"asset_tag"`
+	Name        string          `json:"name"`
+	Model       AssetModel      `json:"model"`
+	Serial      string          `json:"serial,omitempty"`
+	StatusLabel StatusLabelRef  `json:"status_label,omitempty"`
+	AssignedTo  AssetAssignment `json:"assigned_to,omitempty"`
+	Notes       string          `json:"notes,omitempty"`
+	CreatedAt   Timestamp       `json:"created_at,omitempty"`
 }
 
 // AssetModel is the hardware model embedded in Snipe-IT asset responses.
@@ -163,12 +279,16 @@ type AssetDetail struct {
 
 // NewAssetRequest specifies a hardware asset to register in Snipe-IT.
 type NewAssetRequest struct {
-	Name          string
-	AssetTag      string
-	ModelID       int64
-	AssignedUser  int64 // 0 = no checkout; otherwise the Snipe-IT user ID
+	Name     string
+	AssetTag string
+	ModelID  int64
+	// StatusID is the Snipe-IT status label for the new asset. When zero,
+	// the client resolves the OCI deploy-pool default ("Ready to Deploy")
+	// from the live status-label list.
+	StatusID       int64
+	AssignedUser   int64 // 0 = no checkout; otherwise the Snipe-IT user ID
 	CheckoutToUser bool
-	Note          string
+	Note           string
 }
 
 // CheckinRequest specifies parameters for checking in / returning hardware.
@@ -265,11 +385,10 @@ func (c *Client) CheckoutAsset(ctx context.Context, req CheckoutRequest) (*Asset
 	}
 
 	return &Asset{
-		ID:           req.AssetID,
-		AssignedTo:   fmt.Sprintf("%d", req.AssignedUserID),
-		AssignedType: "user",
-		StatusLabel:  "Deployed",
-		Notes:        req.Note,
+		ID:          req.AssetID,
+		AssignedTo:  AssetAssignment{ID: req.AssignedUserID, Type: "user"},
+		StatusLabel: StatusLabelRef{Name: "Deployed"},
+		Notes:       req.Note,
 	}, nil
 }
 
@@ -307,7 +426,7 @@ func (c *Client) CheckinAsset(ctx context.Context, assetID int64, req CheckinReq
 
 	return &Asset{
 		ID:          assetID,
-		StatusLabel: "Ready to Deploy",
+		StatusLabel: StatusLabelRef{Name: "Ready to Deploy"},
 		Notes:       req.Note,
 	}, nil
 }
@@ -451,10 +570,20 @@ func (c *Client) CreateAsset(ctx context.Context, req NewAssetRequest) (*Asset, 
 		return nil, errors.New("name and model_id are required to create a Snipe-IT asset")
 	}
 
+	statusID := req.StatusID
+	if statusID == 0 {
+		resolved, resolveErr := c.resolveDefaultStatusID(ctx)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("snipe-it status label resolution failed: %w", resolveErr)
+		}
+		statusID = resolved
+	}
+
 	payload := map[string]any{
-		"name":     req.Name,
+		"name":      req.Name,
 		"asset_tag": req.AssetTag,
-		"model_id": req.ModelID,
+		"model_id":  req.ModelID,
+		"status_id": statusID,
 	}
 	if req.CheckoutToUser && req.AssignedUser != 0 {
 		payload["assigned_user"] = req.AssignedUser
@@ -500,14 +629,79 @@ func (c *Client) CreateAsset(ctx context.Context, req NewAssetRequest) (*Asset, 
 	return &Asset{ID: res.Payload.ID, AssetTag: res.Payload.AssetTag, Name: res.Payload.Name}, nil
 }
 
+// resolveDefaultStatusID returns the status label id used for newly
+// provisioned deploy-pool hardware. Snipe-IT requires status_id on asset
+// creation; the OCI deploy flow standardizes on the "Ready to Deploy"
+// label and falls back to the first unarchived label when that name is
+// absent. The resolution is cached per client.
+func (c *Client) resolveDefaultStatusID(ctx context.Context) (int64, error) {
+	c.statusMu.Lock()
+	cached := c.resolvedStatusID
+	c.statusMu.Unlock()
+	if cached != 0 {
+		return cached, nil
+	}
+
+	httpReq, err := c.newRequest(ctx, http.MethodGet, "/api/v1/statuslabels?limit=100", nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return 0, fmt.Errorf("failed to execute Snipe-IT status label request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("snipe-it status label lookup returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+	if err := checkEnvelope(bodyBytes, "error"); err != nil {
+		return 0, fmt.Errorf("snipe-it status label lookup rejected: %w", err)
+	}
+
+	var res struct {
+		Rows []struct {
+			ID       int64  `json:"id"`
+			Name     string `json:"name"`
+			Archived bool   `json:"archived"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return 0, fmt.Errorf("failed to decode Snipe-IT status label response: %w", err)
+	}
+
+	var resolved int64
+	for _, row := range res.Rows {
+		if strings.EqualFold(strings.TrimSpace(row.Name), "Ready to Deploy") {
+			resolved = row.ID
+			break
+		}
+		if resolved == 0 && !row.Archived {
+			resolved = row.ID
+		}
+	}
+	if resolved == 0 {
+		return 0, errors.New("snipe-it exposes no usable status label for asset creation")
+	}
+
+	c.statusMu.Lock()
+	c.resolvedStatusID = resolved
+	c.statusMu.Unlock()
+	return resolved, nil
+}
+
 // ListAssignedAssetsByUser returns all hardware assets currently checked out
-// to a Snipe-IT user.
+// to a Snipe-IT user. The query passes the FQCN owner type the in-cluster
+// Snipe-IT build persists ("App\Models\User"), and rows are additionally
+// filtered client-side because some builds ignore list filters entirely.
 func (c *Client) ListAssignedAssetsByUser(ctx context.Context, userID int64) ([]Asset, error) {
 	if userID == 0 {
 		return nil, errors.New("user id cannot be empty")
 	}
 
-	path := fmt.Sprintf("/api/v1/hardware?assigned_to=%d&assigned_type=user", userID)
+	path := fmt.Sprintf("/api/v1/hardware?assigned_to=%d&assigned_type=%s&limit=%d",
+		userID, url.QueryEscape("App\\Models\\User"), 100)
 	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -530,7 +724,15 @@ func (c *Client) ListAssignedAssetsByUser(ctx context.Context, userID int64) ([]
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return nil, fmt.Errorf("failed to decode assets list response: %w", err)
 	}
-	return res.Rows, nil
+
+	assigned := make([]Asset, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		if row.AssignedTo.OwnerID() == userID &&
+			(row.AssignedTo.Type == "" || strings.Contains(strings.ToLower(row.AssignedTo.Type), "user")) {
+			assigned = append(assigned, row)
+		}
+	}
+	return assigned, nil
 }
 
 // CreateAssetRecoveryTicket resolves the Snipe-IT user mapped to the
@@ -555,7 +757,7 @@ func (c *Client) CreateAssetRecoveryTicket(ctx context.Context, employeeID, reas
 			if _, err := c.CheckinAsset(ctx, assets[i].ID, CheckinRequest{Note: fmt.Sprintf("Offboarding recovery: %s", reason)}); err != nil {
 				return nil, fmt.Errorf("failed to check in asset %s during recovery: %w", assets[i].AssetTag, err)
 			}
-			assets[i].StatusLabel = "Ready to Deploy"
+			assets[i].StatusLabel = StatusLabelRef{Name: "Ready to Deploy"}
 		}
 	}
 	ticketID := fmt.Sprintf("RECOVER-%s-%d", employeeID, time.Now().Unix())

@@ -5,7 +5,7 @@
 # postgres-internal (DB_CONNECTION=pgsql). Without pdo_pgsql every request
 # fails with "could not find driver", the installer never completes, and the
 # app is effectively down. This derived image installs the missing
-# php8.5-pgsql extension and patches one upstream validator bug (below).
+# php8.5-pgsql extension and patches two upstream gaps (below).
 #
 # Rebuild and push (requires buildah and access to the in-cluster Harbor
 # registry; run from the repository root):
@@ -37,3 +37,18 @@ RUN sed -i "s/->where('id', '!=', \$parameters\[1\])->count();/->where('id', '!=
         /var/www/html/app/Providers/ValidationServiceProvider.php \
     && grep -q "is_numeric(\$parameters\[1\] ?? null)" /var/www/html/app/Providers/ValidationServiceProvider.php \
     && php -l /var/www/html/app/Providers/ValidationServiceProvider.php
+
+# Second OCI patch: upstream never generates the Passport OAuth keypair; it
+# expects /var/lib/snipeit/keys to arrive on a mounted volume. On a fresh pod
+# the storage/oauth-*.key symlinks dangle and every API request fails with
+# "Invalid key supplied" (league/oauth2-server CryptKey) until someone runs
+# passport:keys by hand. Inject first-boot generation into startup.sh; with
+# the snipe-it-data-pvc volume the keypair persists across restarts, keeping
+# minted API tokens valid. The guards fail the build if the anchor line
+# disappears or the result is not valid shell.
+COPY snipe-it/passport-keys-snippet.sh /tmp/passport-keys-snippet.sh
+RUN sed -i '\|^chown -R docker:root /var/lib/snipeit/keys$|r /tmp/passport-keys-snippet.sh' \
+        /startup.sh \
+    && grep -q "passport:keys --force" /startup.sh \
+    && bash -n /startup.sh \
+    && rm /tmp/passport-keys-snippet.sh
