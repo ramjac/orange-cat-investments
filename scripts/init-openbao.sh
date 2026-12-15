@@ -218,18 +218,14 @@ path "secret/metadata/monitoring/*" {
 HCL
 
     # external-sim mock broker/bank consume the simulated broker/bank
-    # credentials that live in the per-env application config (7.55).
+    # credentials from a dedicated KV namespace (7.55); the role is scoped
+    # to secret/external-sim/* so the mocks can never read the rest of the
+    # core/dev config (DB passwords, OAuth secrets, Cosign material).
     bao_authed bao policy write eso-sim-reader - <<'HCL' >/dev/null
-path "secret/data/oci-core/*" {
+path "secret/data/external-sim/*" {
   capabilities = ["read"]
 }
-path "secret/data/oci-dev/*" {
-  capabilities = ["read"]
-}
-path "secret/metadata/oci-core/*" {
-  capabilities = ["read", "list"]
-}
-path "secret/metadata/oci-dev/*" {
+path "secret/metadata/external-sim/*" {
   capabilities = ["read", "list"]
 }
 HCL
@@ -352,6 +348,16 @@ HCL
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
 
+    # Dedicated narrow KV for the external-sim mock credentials: the
+    # eso-sim-reader role is scoped to secret/external-sim/* only, so the
+    # mocks can only ever see these five keys.
+    kv_merge_put secret/external-sim/core \
+        RABBITMQ_URL="amqp://${CORE_RMQ_USER}:${CORE_RMQ_PASS}@rabbitmq-service.oci-core.svc.cluster.local:5672/" \
+        APCA_API_KEY_ID="${CORE_APCA_ID}" \
+        APCA_API_SECRET_KEY="${CORE_APCA_SECRET}" \
+        PLAID_CLIENT_ID="${CORE_PLAID_ID}" \
+        PLAID_SECRET="${CORE_PLAID_SECRET}"
+
     DEV_PG_USER=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_USER" "oci_admin")
     DEV_PG_PASS=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
     DEV_PG_DB=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_DB" "oci_dev")
@@ -411,6 +417,13 @@ HCL
         PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
+
+    kv_merge_put secret/external-sim/dev \
+        RABBITMQ_URL="amqp://${DEV_RMQ_USER}:${DEV_RMQ_PASS}@rabbitmq-service.oci-dev.svc.cluster.local:5672/" \
+        APCA_API_KEY_ID="DEV_KEY_01" \
+        APCA_API_SECRET_KEY="DEV_SECRET_01" \
+        PLAID_CLIENT_ID="mock-dev-client" \
+        PLAID_SECRET="mock-dev-secret"
 
     INT_PG_USER=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_USER" "oci_admin")
     INT_PG_PASS=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")

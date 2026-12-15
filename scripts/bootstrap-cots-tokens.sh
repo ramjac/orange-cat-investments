@@ -203,16 +203,10 @@ path "secret/metadata/monitoring/*" {
 }
 HCL
 ensure_eso_role eso-sim-reader "eso-store-sa" "external-sim" <<'HCL'
-path "secret/data/oci-core/*" {
+path "secret/data/external-sim/*" {
   capabilities = ["read"]
 }
-path "secret/data/oci-dev/*" {
-  capabilities = ["read"]
-}
-path "secret/metadata/oci-core/*" {
-  capabilities = ["read", "list"]
-}
-path "secret/metadata/oci-dev/*" {
+path "secret/metadata/external-sim/*" {
   capabilities = ["read", "list"]
 }
 HCL
@@ -665,6 +659,31 @@ for ns in $(case "${ENV_TARGET}" in all) echo oci-core oci-dev ;; *) echo "${ENV
         "SNIPEIT_API_TOKEN=${SNIPEIT_API_TOKEN}" \
         "SNIPEIT_DEPLOY_ASSET_ID=${SNIPEIT_DEPLOY_ASSET_ID}"
 done
+
+# The external-sim SecretStore role is scoped to secret/external-sim/* only,
+# so mirror the five mock-credential keys into the dedicated KV paths (the
+# BLLs keep reading the per-env config through the core/dev reader roles).
+sync_sim_kv() {
+    local src="$1" dst="$2"
+    local rmq apca_id apca_secret plaid_id plaid_secret
+    rmq="$(kv_field "${src}" RABBITMQ_URL)"
+    apca_id="$(kv_field "${src}" APCA_API_KEY_ID)"
+    apca_secret="$(kv_field "${src}" APCA_API_SECRET_KEY)"
+    plaid_id="$(kv_field "${src}" PLAID_CLIENT_ID)"
+    plaid_secret="$(kv_field "${src}" PLAID_SECRET)"
+    if [[ -z "${rmq}" || -z "${apca_id}" || -z "${plaid_id}" ]]; then
+        echo "WARNING: ${src} lacks mock credentials; skipping ${dst}" >&2
+        return 0
+    fi
+    kv_merge_put "${dst}" \
+        "RABBITMQ_URL=${rmq}" \
+        "APCA_API_KEY_ID=${apca_id}" \
+        "APCA_API_SECRET_KEY=${apca_secret}" \
+        "PLAID_CLIENT_ID=${plaid_id}" \
+        "PLAID_SECRET=${plaid_secret}"
+}
+sync_sim_kv secret/oci-core/config secret/external-sim/core
+sync_sim_kv secret/oci-dev/config secret/external-sim/dev
 
 # Monitoring secrets: preserve the currently deployed Grafana admin password
 # (avoids locking operators out); the meili metrics key must equal the

@@ -1971,6 +1971,20 @@ sim_es = read("k8s/external-sim/external-secrets.yaml")
 for name in ("external-sim-core-config", "external-sim-dev-config"):
     if f"name: {name}" not in sim_es:
         errors.append(f"k8s/external-sim/external-secrets.yaml missing ExternalSecret {name} (7.55)")
+# The external-sim SecretStore role must be scoped to the dedicated
+# external-sim KV namespace: selecting individual ExternalSecret properties
+# does not restrict OpenBao permissions, so the policy itself is the boundary.
+for script in ("scripts/init-openbao.sh", "scripts/bootstrap-cots-tokens.sh"):
+    body = read(script)
+    m = re.search(r"eso-sim-reader[^\n]*<<'HCL'[^\n]*\n(.*?)\nHCL", body, re.S)
+    policy = m.group(1) if m else ""
+    if 'path "secret/data/external-sim/*"' not in policy:
+        errors.append(f"{script} eso-sim-reader policy must grant secret/data/external-sim/* (7.55)")
+    if "secret/data/oci-core" in policy or "secret/data/oci-dev" in policy:
+        errors.append(f"{script} eso-sim-reader policy must not grant per-env config paths (7.55)")
+for key in ("external-sim/core", "external-sim/dev"):
+    if f"key: {key}" not in sim_es:
+        errors.append(f"k8s/external-sim/external-secrets.yaml must source the dedicated {key} KV path (7.55)")
 
 if errors:
     for e in errors:
