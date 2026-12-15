@@ -11,6 +11,7 @@ import (
 	cachevalkey "github.com/orange-cat-investments/oci/pkg/cache/valkey"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
 	"github.com/orange-cat-investments/oci/pkg/httputil"
+	"github.com/orange-cat-investments/oci/pkg/mtls"
 	"github.com/orange-cat-investments/oci/pkg/search/meilisearch"
 	"github.com/orange-cat-investments/oci/pkg/session"
 	sessionvalkey "github.com/orange-cat-investments/oci/pkg/session/valkey"
@@ -103,8 +104,42 @@ func NewCustomerBFF(bllClient customerbllv1.CustomerBLLServiceClient, logger *sl
 		oidcConfig:       oidcCfg,
 		oidcStates:       NewValkeyOIDCStore(valkeyAddr, valkeyPass, 0, logger),
 		oidcTokens:       NewValkeyOIDCStore(valkeyAddr, valkeyPass, 0, logger),
-		oidcHTTPClient:   &http.Client{Timeout: 10 * time.Second},
+		oidcHTTPClient:   newOIDCClient(logger),
 	}
+}
+
+// newOIDCClient builds the HTTP client used for server-side OIDC calls
+// (token, userinfo). When the SPIFFE client certificate and the OCI CA are
+// mounted (TLS_CERT_FILE, TLS_KEY_FILE, CA_CERT_FILE) it verifies upstream
+// certificates against the dynamically reloaded CA pool, so issuers served
+// over the LAN gateway (signed by oci-lan-issuer) are trusted without
+// disabling verification. Otherwise it falls back to a client trusting the
+// system roots.
+func newOIDCClient(logger *slog.Logger) *http.Client {
+	const timeout = 10 * time.Second
+	tlsCert := os.Getenv("TLS_CERT_FILE")
+	tlsKey := os.Getenv("TLS_KEY_FILE")
+	clientCA := os.Getenv("CA_CERT_FILE")
+	if clientCA == "" {
+		clientCA = os.Getenv("CLIENT_CA_FILE")
+	}
+	if clientCA == "" {
+		clientCA = os.Getenv("CA_CERT_PATH")
+	}
+	if tlsCert != "" && tlsKey != "" && clientCA != "" {
+		if tlsConfig, err := mtls.NewClientTLSConfig(tlsCert, tlsKey, clientCA); err == nil {
+			return &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					Proxy:           http.ProxyFromEnvironment,
+					TLSClientConfig: tlsConfig,
+				},
+			}
+		} else if logger != nil {
+			logger.Warn("failed to configure OIDC client with mounted CA, using system roots", "error", err)
+		}
+	}
+	return &http.Client{Timeout: timeout}
 }
 
 // SetIsProd toggles the production authentication policy: self-asserted login
