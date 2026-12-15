@@ -494,6 +494,7 @@ seed_frappe_activity_types "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}" "${FRAPPE_API_KEY
 # --- 4. Snipe-IT users, token, deploy-pool asset ----------------------------
 echo "[4/5] Provisioning Snipe-IT machine user, token, and deploy-pool asset..."
 SNIPER_ADMIN_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+SNIPER_MACHINE_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
 SNIPE_PROBE="$(kubectl get pod -n oci-internal -l app=snipe-it -o jsonpath='{.items[0].metadata.name}')"
 # Passport personal access tokens need an RSA keypair; the stock image ships
 # dangling symlinks and only the web installer would generate them.
@@ -558,7 +559,8 @@ fi
 # separator); a prefix on the kubectl client would not reach the container.
 SNIPE_SETUP="$(kubectl exec -i -n oci-internal "${SNIPE_PROBE}" -- \
     env SNIPER_MACHINE_USER="${SNIPER_MACHINE_USER}" SNIPER_ADMIN_USER="admin" \
-    SNIPER_ADMIN_PW="${SNIPER_ADMIN_PW}" SNIPER_ASSET_TAG="${SNIPER_ASSET_TAG}" \
+    SNIPER_ADMIN_PW="${SNIPER_ADMIN_PW}" SNIPER_MACHINE_PW="${SNIPER_MACHINE_PW}" \
+    SNIPER_ASSET_TAG="${SNIPER_ASSET_TAG}" \
     SNIPER_MODEL_NAME="${SNIPER_MODEL_NAME}" php artisan tinker --execute='
 $machineUser = env("SNIPER_MACHINE_USER");
 $adminUser = env("SNIPER_ADMIN_USER");
@@ -590,8 +592,9 @@ if (!$machine) {
         "last_name" => "BLL",
         "email" => $machineUser . "@oci.local",
         // Machine user authenticates exclusively via the Passport token;
-        // the password hash is a random-value placeholder, never used.
-        "password" => \Illuminate\Support\Facades\Hash::make(str_repeat("x", 32)),
+        // the password is a fresh random value rotated on every run so a
+        // previously provisioned (fixed-placeholder) password stops working.
+        "password" => \Illuminate\Support\Facades\Hash::make(env("SNIPER_MACHINE_PW")),
         "permissions" => $perms,
         "activated" => 1,
         "activated_at" => now(),
@@ -606,6 +609,12 @@ $token = $machine->createToken("oci-cots")->accessToken;
 \Illuminate\Support\Facades\DB::table("users")
     ->whereIn("username", [$adminUser, $machineUser])
     ->update(["permissions" => $perms]);
+// Rotate the machine account password hash on every run; the account is
+// reachable only through the Passport token issued below, so no interactive
+// credential ever works against it.
+\Illuminate\Support\Facades\DB::table("users")
+    ->where("username", $machineUser)
+    ->update(["password" => \Illuminate\Support\Facades\Hash::make(env("SNIPER_MACHINE_PW"))]);
 // AssetModel/Asset Eloquent saves are intercepted by the app validation
 // listeners and silently no-op in CLI context, so seed via the query builder.
 $db = \Illuminate\Support\Facades\DB::table("models");
