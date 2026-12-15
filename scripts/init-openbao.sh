@@ -467,7 +467,20 @@ HCL
     if [[ -z "${MON_MEILI_KEY}" ]]; then
         MON_MEILI_KEY="${CORE_MEILI_KEY}"
     fi
-    MON_MERGED="$(bao_authed bao kv get -format=json secret/monitoring/config 2>/dev/null | \
+    # On a fresh install secret/monitoring/config does not exist yet and
+    # `bao kv get` exits 2 ("No value found"); treat that expected not-found
+    # as an empty document, but reject any other read failure so a broken
+    # vault connection cannot silently clobber the monitoring config.
+    MON_ERRF="$(mktemp)"
+    MON_CURRENT="$(bao_authed bao kv get -format=json secret/monitoring/config 2>"${MON_ERRF}")" && MON_RC=0 || MON_RC=$?
+    if [[ ${MON_RC} -ne 0 && ${MON_RC} -ne 2 ]]; then
+        echo "ERROR: failed to read secret/monitoring/config (exit ${MON_RC}):" >&2
+        cat "${MON_ERRF}" >&2
+        rm -f "${MON_ERRF}"
+        exit 1
+    fi
+    rm -f "${MON_ERRF}"
+    MON_MERGED="$(printf '%s' "${MON_CURRENT}" | \
         MON_GRAFANA_PW="${MON_GRAFANA_PW}" MON_MEILI_KEY="${MON_MEILI_KEY}" python3 -c '
 import json, os, sys
 try:
