@@ -20,7 +20,8 @@ func TestCreateHumanUser_Success(t *testing.T) {
 		assert.Equal(t, "Bearer sa-pat-123", r.Header.Get("Authorization"))
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
-		w.WriteHeader(http.StatusCreated)
+		// The AddHumanUser gRPC-gateway binding answers 200 OK on success.
+		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, `{"userId":"179305834397872194","details":{"sequence":1}}`)
 	}))
 	t.Cleanup(srv.Close)
@@ -61,6 +62,28 @@ func TestCreateHumanUser_Success(t *testing.T) {
 	require.True(t, ok, "password object missing")
 	assert.Equal(t, "Sup3r-Secret!", password["password"])
 	assert.Equal(t, false, password["changeRequired"])
+}
+
+func TestCreateHumanUser_AcceptsCreatedStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"userId":"179305834397872195"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	client := NewClient(Config{
+		BaseURL:        srv.URL,
+		OrganizationID: "org-42",
+		Token:          "sa-pat-123",
+	})
+	res, err := client.CreateHumanUser(context.Background(), CreateHumanUserParams{
+		UserID:   "2b3c4d5e-0000-7000-8000-000000000099",
+		Username: "2b3c4d5e-0000-7000-8000-000000000099",
+		Email:    "beth@oci.local",
+		Password: "Sup3r-Secret2!",
+	})
+	require.NoError(t, err, "gateways that answer 201 Created must stay accepted")
+	assert.Equal(t, "179305834397872195", res.UserID)
 }
 
 func TestCreateHumanUser_InstanceDomainHostOverride(t *testing.T) {

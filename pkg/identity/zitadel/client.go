@@ -223,7 +223,10 @@ func (c *Client) CreateHumanUser(ctx context.Context, params CreateHumanUserPara
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusCreated {
+	// AddHumanUser is served through the gRPC-gateway HTTP binding, which
+	// answers a successful create with 200 OK (201 is tolerated for
+	// compatibility with gateway variants that use Created).
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var statusBody statusErrorBody
 		_ = json.NewDecoder(resp.Body).Decode(&statusBody)
 		return nil, &APIError{
