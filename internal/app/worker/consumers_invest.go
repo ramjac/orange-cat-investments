@@ -131,7 +131,7 @@ func HandleBacktestRun(ctx context.Context, logger *slog.Logger, customerBLL cus
 		runID = msg.UUID
 	}
 
-	resultsJSON := `{"sharpe_ratio":1.85,"alpha":0.12,"max_drawdown":0.08}`
+	resultsJSON := `{"initial_capital":100000,"final_capital":112480,"sharpe_ratio":1.85,"alpha":0.12,"max_drawdown":0.08}`
 	_, err := customerBLL.CompleteBacktestRun(ctx, &customerbllv1.CompleteBacktestRunRequest{
 		RunID:   runID,
 		Status:  "completed",

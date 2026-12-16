@@ -162,6 +162,16 @@ func ResolveExternalURLs(brokerURL, bankURL string) (string, string) {
 	return resolvedBroker, resolvedBank
 }
 
+// ResolveMockCredential returns the environment override for a mock broker or
+// bank API credential, falling back to the dev-plane value seeded into
+// OpenBao by scripts/init-openbao.sh (secret/oci-dev/config).
+func ResolveMockCredential(envKey, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	return fallback
+}
+
 // ResolveMailpitURL resolves the Mailpit REST API URL from flag, environment, or .oci.local routing.
 func ResolveMailpitURL(explicit, employeeBFFURL string) string {
 	if trimmed := strings.TrimRight(strings.TrimSpace(explicit), "/"); trimmed != "" {

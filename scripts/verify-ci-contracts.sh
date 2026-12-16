@@ -1606,11 +1606,391 @@ if "lvextend -l +100%FREE" not in rb:
 if "not** yet implemented" in rb:
     errors.append("runbook still claims the remediation items are not implemented")
 
+# 6. Loki retention + promtail positions persistence (2026-12-13 disk-regrowth fix).
+loki_body = read("k8s/logging/loki.yaml")
+if "retention_enabled: true" not in loki_body:
+    errors.append("loki.yaml compactor must enable retention (retention_enabled: true)")
+if "retention_period:" not in loki_body:
+    errors.append("loki.yaml must configure retention_period (under limits_config for Loki 2.9; the compactor rejects it there)")
+pt_body = read("k8s/logging/promtail.yaml")
+if "filename: /tmp/positions.yaml" in pt_body:
+    errors.append("promtail positions must not live in container /tmp — every OOM restart loses them and re-ingests all logs")
+if "positions-volume" not in pt_body:
+    errors.append("promtail.yaml must persist positions on a mounted volume")
+
+# 7. PgBackRest sidecar repair-path correctness + Garage bootstrap idempotency
+#    (2026-12-13 postgres-internal-0 crashloop fix: the backup-scoped Garage
+#    key had no oci-backups permission, stanza-create errors were swallowed,
+#    the repair S3 client never sent its Authorization header, and the repair
+#    trigger fired on healthy transient info statuses).
+for pg in ("k8s/oci-core/postgres-core.yaml", "k8s/oci-dev/postgres-dev.yaml", "k8s/oci-internal/postgres-internal.yaml"):
+    body = read(pg)
+    if '$send{"authorization"} = $auth;' not in body:
+        errors.append(f"{pg} stanza-repair S3 client must send the computed SigV4 authorization header (anonymous requests get 403)")
+    if "stanza_repo_corrupt" not in body:
+        errors.append(f"{pg} repair triggers must gate on stanza_repo_corrupt (explicit repo errors only), not any non-zero info status")
+    if "stanza-create error detail" not in body:
+        errors.append(f"{pg} stanza-create retry loop must surface the underlying error output (a 403 was hidden for 44h by silent retries)")
+for gr in ("k8s/oci-core/garage.yaml", "k8s/oci-dev/garage.yaml"):
+    gbody = read(gr)
+    if "existing[bucket] = bid" not in gbody:
+        errors.append(f"{gr} bootstrap must track newly created bucket ids (a stale map skips the backup-key allow)")
+    if 'sys.exit(f"Backup key import failed' not in gbody:
+        errors.append(f"{gr} bootstrap must fail loudly on backup-key import errors other than 409 and still grant the bucket allow on 409")
+
 if errors:
     for e in errors:
         print("ERROR:", e)
     sys.exit(1)
 print("Phase 17 storage durability contracts verified.")
+PY
+then
+  failed=1
+fi
+
+# 42. Verify Phase 13 (7.53) ZITADEL OIDC Authorization Code + PKCE customer login contracts
+echo "Verifying Phase 13 (7.53) ZITADEL OIDC customer login contracts..."
+for pat_file in \
+  "internal/app/customerbff/oidc.go:oauth/v2/authorize" \
+  "internal/app/customerbff/oidc.go:oauth/v2/token" \
+  "internal/app/customerbff/oidc.go:oidc/v1/userinfo" \
+  "internal/app/customerbff/oidc.go:oidc/v1/end_session" \
+  "internal/app/customerbff/oidc.go:code_challenge_method" \
+  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/login" \
+  "internal/app/customerbff/oidc.go:/api/v1/customer/auth/oidc/callback" \
+  "internal/app/customerbff/oidc_handlers.go:__Host-customer-session" \
+  "internal/app/customerbff/auth_handlers.go:self-asserted login is disabled in production" \
+  "internal/app/customerbff/router.go:oidcLoginPath" \
+  "internal/app/customerbff/router.go:oidcCallbackPath" \
+  "internal/app/customerbff/router.go:With(csrfMiddleware).Post(" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_ISSUER" \
+  "k8s/oci-core/oci-customer-bff.yaml:https://auth.oci.local" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_CLIENT_ID" \
+  "k8s/oci-core/oci-customer-bff.yaml:ZITADEL_CLIENT_SECRET" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_ISSUER" \
+  "k8s/oci-dev/oci-customer-bff.yaml:https://dev.auth.oci.local" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_CLIENT_ID" \
+  "k8s/oci-dev/oci-customer-bff.yaml:ZITADEL_CLIENT_SECRET" \
+  "scripts/bootstrap-zitadel-oidc.sh:arthur@oci.local" \
+  "scripts/bootstrap-zitadel-oidc.sh:chloe@oci.local" \
+  "scripts/bootstrap-zitadel-oidc.sh:018e0000-0000-7000-8000-000000000099" \
+  "scripts/bootstrap-zitadel-oidc.sh:018e0000-0000-7000-8000-000000000098" \
+  "scripts/bootstrap-zitadel-oidc.sh:ZITADEL_CLIENT_ID" \
+  "scripts/bootstrap-zitadel-oidc.sh:ZITADEL_CLIENT_SECRET" \
+  "scripts/bootstrap-zitadel-oidc.sh:oci-core/config" \
+  "scripts/bootstrap-zitadel-oidc.sh:oci-dev/config" \
+  "web/customer-portal/src/App.vue:startOidcLogin" \
+  "web/customer-portal/src/App.vue:full_name" \
+  "web/customer-portal/src/App.vue:bank_public_token" \
+  "web/customer-portal/src/App.vue:/api/v1/customer/auth/oidc/login"; do
+  fpath="${pat_file%%:*}"
+  fpat="${pat_file#*:}"
+  if [ ! -f "$fpath" ] || ! grep -q "$fpat" "$fpath"; then
+    echo "ERROR: $fpath missing expected Phase 13 (7.53) symbol: $fpat"
+    failed=1
+  fi
+done
+# The 1-click persona bypass must be gone: no "Switch Persona" button and no
+# direct self-asserted login call from the customer portal.
+if grep -q "Switch Persona" web/customer-portal/src/App.vue; then
+  echo "ERROR: web/customer-portal/src/App.vue still renders the 1-click Switch Persona bypass"
+  failed=1
+fi
+if grep -q "auth/login" web/customer-portal/src/App.vue; then
+  echo "ERROR: web/customer-portal/src/App.vue still calls the self-asserted /auth/login endpoint"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+rec = "scripts/bootstrap-zitadel-oidc.sh"
+if not os.path.isfile(rec):
+    errors.append(f"{rec} missing (7.53 ZITADEL OIDC bootstrap)")
+elif not os.access(rec, os.X_OK):
+    errors.append(f"{rec} must be executable")
+
+# __Host-customer-session must be Secure: true wherever the OIDC/login path
+# writes it (RFC 6265bis; browsers drop non-Secure __Host cookies).
+oh = read("internal/app/customerbff/oidc_handlers.go")
+m = re.search(r"func \(b \*CustomerBFF\) setCustomerSessionCookies\(.*?\n}", oh, re.S)
+if not m:
+    errors.append("oidc_handlers.go missing setCustomerSessionCookies")
+elif "Secure:   true" not in m.group(0) or "__Host-customer-session" not in m.group(0):
+    errors.append("setCustomerSessionCookies must set Secure: true on __Host-customer-session")
+
+# The shared double-submit CSRF cookie must be Secure as well.
+mw = read("pkg/session/middleware.go")
+m = re.search(r"func SetCSRFCookie\(.*?\n}", mw, re.S)
+if not m or "Secure:   true" not in m.group(0):
+    errors.append("pkg/session SetCSRFCookie must mark the CSRF cookie Secure")
+
+# Offline verification gate: the customerbff unit tests must cover state/PKCE
+# exchange, single-use state, production login rejection, and Valkey-backed
+# token storage with zero JWT exposure to the browser.
+ot = read("internal/app/customerbff/oidc_test.go")
+for fn in ("TestOIDCLoginRedirectsToZitadelWithStateAndPKCE",
+           "TestOIDCCallbackFullPKCEFlow",
+           "TestOIDCCallbackStateIsSingleUse",
+           "TestSelfAssertedLoginRejectedInProduction",
+           "TestRegisterSetsSecureHostCookie",
+           "TestOIDCLogoutRequiresCSRFAndClearsTokens"):
+    if f"func {fn}(" not in ot:
+        errors.append(f"oidc_test.go missing {fn} (7.53 verification gate)")
+vt = read("internal/app/customerbff/oidc_valkey_store_test.go")
+for fn in ("TestValkeyOIDCStoreStateAndTokensWithMockValkey",
+           "TestOIDCCallbackWithValkeyStoresExposesNoTokens"):
+    if f"func {fn}(" not in vt:
+        errors.append(f"oidc_valkey_store_test.go missing {fn} (7.53 Valkey token storage gate)")
+
+# Client credentials are optional secretKeyRefs so the BFF fails safe (OIDC
+# disabled, self-asserted login still blocked) until the bootstrap runs.
+for ns in ("oci-core", "oci-dev"):
+    bff = read(f"k8s/{ns}/oci-customer-bff.yaml")
+    for key in ("ZITADEL_CLIENT_ID", "ZITADEL_CLIENT_SECRET"):
+        km = re.search(rf"- name: {key}\n(?:.*\n)*? +optional: (\w+)", bff)
+        if not km:
+            errors.append(f"k8s/{ns}/oci-customer-bff.yaml missing optional secretKeyRef for {key}")
+        elif km.group(1) != "true":
+            errors.append(f"k8s/{ns}/oci-customer-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.53) ZITADEL OIDC customer login contracts verified.")
+PY
+then
+  failed=1
+fi
+
+# 43. Verify Phase 13 (7.54) Employee Portal Forgejo OAuth2 / Double-Submit CSRF / Live Backtesting contracts
+echo "Verifying Phase 13 (7.54) Employee Portal auth/CSRF/backtest contracts..."
+for pat_file in \
+  "internal/app/employeebff/forgejo_oauth.go:/login/oauth/authorize" \
+  "internal/app/employeebff/forgejo_oauth.go:/login/oauth/access_token" \
+  "internal/app/employeebff/forgejo_oauth.go:/api/v1/employee/auth/forgejo/oidc/login" \
+  "internal/app/employeebff/forgejo_oauth.go:/api/v1/employee/auth/forgejo/oidc/callback" \
+  "internal/app/employeebff/auth_handlers.go:HandleForgejoOAuthLogin" \
+  "internal/app/employeebff/auth_handlers.go:HandleForgejoOAuthCallback" \
+  "internal/app/employeebff/auth_handlers.go:SetForgejoOAuth" \
+  "cmd/employee-bff/main.go:FORGEJO_OAUTH_CLIENT_ID" \
+  "cmd/employee-bff/main.go:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "cmd/employee-bff/main.go:EMPLOYEE_PORTAL_URL" \
+  "k8s/oci-core/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_ID" \
+  "k8s/oci-core/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "k8s/oci-dev/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_ID" \
+  "k8s/oci-dev/oci-employee-bff.yaml:FORGEJO_OAUTH_CLIENT_SECRET" \
+  "scripts/provision-forgejo-oauth-app.sh:FORGEJO_OAUTH_CLIENT_ID" \
+  "web/employee-portal/src/App.vue:apiFetch" \
+  "web/employee-portal/src/App.vue:/api/v1/employee/auth/forgejo/oidc/login" \
+  "web/employee-portal/src/App.vue:/api/v1/core-invest/backtesting/runs"; do
+  fpath="${pat_file%%:*}"
+  fpat="${pat_file#*:}"
+  if [ ! -f "$fpath" ] || ! grep -q "$fpat" "$fpath"; then
+    echo "ERROR: $fpath missing expected Phase 13 (7.54) symbol: $fpat"
+    failed=1
+  fi
+done
+if [ ! -x scripts/provision-forgejo-oauth-app.sh ]; then
+  echo "ERROR: scripts/provision-forgejo-oauth-app.sh must exist and be executable"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+app = read("web/employee-portal/src/App.vue")
+
+# Shared double-submit CSRF boundary: every mutating portal call routes through
+# apiFetch, which attaches same-origin credentials and the X-CSRF-Token header.
+af = re.search(r"async function apiFetch\(.*?\n}", app, re.S)
+if not af:
+    errors.append("App.vue missing the apiFetch shared fetch wrapper (7.54)")
+else:
+    body = af.group(0)
+    if "X-CSRF-Token" not in body:
+        errors.append("apiFetch must attach the X-CSRF-Token header (7.54)")
+    if "credentials: 'same-origin'" not in body:
+        errors.append("apiFetch must send same-origin credentials (7.54)")
+
+# Offline gate: no raw fetch( may issue a mutating method outside apiFetch, so
+# every POST/PUT/PATCH/DELETE carries the double-submit CSRF token.
+MUT = re.compile(r"method:\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]", re.I)
+for m in re.finditer(r"(?<![A-Za-z])fetch\(", app):
+    window = app[m.start():m.start() + 300]
+    if MUT.search(window):
+        errors.append("raw fetch( with a mutating method found; route mutations through apiFetch (7.54)")
+
+# Offline gate: the backtest must hit the real BFF endpoint with no Math.random
+# simulation mock remaining.
+rb = re.search(r"async function runBacktest\(.*?\n}", app, re.S)
+if not rb:
+    errors.append("App.vue missing runBacktest (7.54)")
+else:
+    rbbody = rb.group(0)
+    if "Math.random" in rbbody:
+        errors.append("runBacktest still contains a Math.random backtest mock (7.54)")
+    if "/api/v1/core-invest/backtesting/runs" not in rbbody:
+        errors.append("runBacktest must call the real backtesting endpoint (7.54)")
+
+# Offline gate: employeebff unit tests must cover the OAuth2 flow, one-time
+# state, CSRF cookie seeding, and double-submit CSRF enforcement.
+ot = read("internal/app/employeebff/forgejo_oauth_test.go")
+for fn in ("TestForgejoOAuthConfigAuthorizeURL",
+           "TestForgejoStateStoreRoundTripAndOneTimeUse",
+           "TestHandleForgejoOAuthLoginRedirectsAndPersistsState",
+           "TestHandleForgejoOAuthCallbackHappyPath",
+           "TestHandleForgejoOAuthCallbackStateReplay",
+           "TestEstablishForgejoSessionSeedsCSRFCookie",
+           "TestCSRFProtectMiddlewareDoubleSubmit",
+           "TestRegisterAuthRoutesIncludesOAuthEndpoints"):
+    if f"func {fn}(" not in ot:
+        errors.append(f"forgejo_oauth_test.go missing {fn} (7.54 verification gate)")
+
+# OAuth client credentials are optional secretKeyRefs so the BFF fails safe
+# (OAuth endpoints return 503) until scripts/provision-forgejo-oauth-app.sh runs.
+for ns in ("oci-core", "oci-dev"):
+    bff = read(f"k8s/{ns}/oci-employee-bff.yaml")
+    for key in ("FORGEJO_OAUTH_CLIENT_ID", "FORGEJO_OAUTH_CLIENT_SECRET"):
+        idx = bff.find(f"- name: {key}\n")
+        if idx == -1:
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml missing env {key}")
+            continue
+        om = re.search(r"optional:\s*(\w+)", bff[idx:idx + 300])
+        if not om:
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml missing optional secretKeyRef for {key}")
+        elif om.group(1) != "true":
+            errors.append(f"k8s/{ns}/oci-employee-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.54) Employee Portal auth/CSRF/backtest contracts verified.")
+PY
+then
+  failed=1
+fi
+
+# 47. Verify Phase 13 (7.55) live COTS API provisioning & zero static secrets
+echo "Verifying Phase 13 (7.55) COTS provisioning and zero-static-secret contracts..."
+if [ ! -x scripts/bootstrap-cots-tokens.sh ]; then
+  echo "ERROR: scripts/bootstrap-cots-tokens.sh must exist and be executable (7.55)"
+  failed=1
+fi
+if ! grep -q "saga.NewSnipeITHardwareAdapter(snipeit.NewClient(" cmd/internal-bll/main.go; then
+  echo "ERROR: cmd/internal-bll/main.go must wire a live SnipeITHardwareAdapter (no nil HardwareClient) (7.55)"
+  failed=1
+fi
+if ! python3 - <<'PY'
+import glob, os, re, sys
+
+errors = []
+
+def read(path):
+    if not os.path.isfile(path):
+        errors.append(f"{path} missing")
+        return ""
+    with open(path) as f:
+        return f.read()
+
+# Live COTS credentials must be projected as optional secretKeyRefs so the
+# internal BLL fails safe (clients stay nil) until the bootstrap mints them.
+COTS_KEYS = ("FRAPPE_API_KEY", "FRAPPE_API_SECRET", "FORGEJO_API_TOKEN",
+             "SNIPEIT_API_TOKEN", "SNIPEIT_DEPLOY_ASSET_ID")
+for ns in ("oci-core", "oci-dev"):
+    bll = read(f"k8s/{ns}/bll-services.yaml")
+    for key in COTS_KEYS:
+        idx = bll.find(f"- name: {key}\n")
+        if idx == -1:
+            errors.append(f"k8s/{ns}/bll-services.yaml missing env {key} (7.55)")
+            continue
+        om = re.search(r"optional:\s*(\w+)", bll[idx:idx + 300])
+        if not om:
+            errors.append(f"k8s/{ns}/bll-services.yaml missing optional secretKeyRef for {key} (7.55)")
+        elif om.group(1) != "true":
+            errors.append(f"k8s/{ns}/bll-services.yaml {key} secretKeyRef must be optional: true (fail-safe, 7.55)")
+
+# Zero static secrets: no inline plaintext credential values may remain in
+# k8s/oci-core, k8s/oci-dev, k8s/monitoring, or k8s/external-sim. Everything
+# flows from OpenBao KV-v2 through External Secrets Operator.
+SECRET_ENV = re.compile(r"(PASSWORD|SECRET|TOKEN|API_KEY|API_SECRET|ACCESS_KEY|MASTER_KEY|MASTERKEY)$")
+AMQP_CRED = re.compile(r'value:\s*"amqp://[^"\s]+:[^"\s]+@')
+LITERALS = ("CK_OCI_TEST_KEY_01", "SK_OCI_TEST_SECRET_01", "client_oci_sim_01",
+            "sec_oci_sim_test_8829", "oci_admin_pass", "oci_rabbit_pass",
+            "oci_meilisearch_master_key_32bytes")
+dirs = ("k8s/oci-core", "k8s/oci-dev", "k8s/monitoring", "k8s/external-sim")
+for d in dirs:
+    for path in sorted(glob.glob(f"{d}/*.yaml")):
+        with open(path) as f:
+            lines = f.readlines()
+        for i, line in enumerate(lines):
+            m = re.match(r'^\s*- name: ([A-Za-z_][A-Za-z0-9_]*)\s*$', line)
+            if m and SECRET_ENV.search(m.group(1)):
+                # the value must come from a secretKeyRef, never inline
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                if re.match(r"^\s*value:", nxt):
+                    errors.append(f"{path}:{i + 1} inline plaintext value for {m.group(1)}; use secretKeyRef (7.55)")
+            for lit in LITERALS:
+                if lit in line:
+                    errors.append(f"{path}:{i + 1} contains known plaintext secret literal (7.55)")
+            if AMQP_CRED.search(line):
+                errors.append(f"{path}:{i + 1} inline amqp credentials; source RABBITMQ_URL from OpenBao (7.55)")
+        text = "".join(lines)
+        if re.search(r"^kind: Secret$", text, re.M):
+            errors.append(f"{path} still defines a static kind: Secret (7.55 zero-static-secrets)")
+
+# The monitoring and external-sim planes need their own namespace-scoped
+# SecretStores plus ExternalSecrets so no plaintext Secret manifests remain.
+stores = read("k8s/oci-core/external-secrets-stores.yaml")
+for ns in ("monitoring", "external-sim"):
+    if f"namespace: {ns}" not in stores:
+        errors.append(f"external-secrets-stores.yaml missing SecretStore/SA for namespace {ns} (7.55)")
+mon_es = read("k8s/monitoring/monitoring-secrets.yaml")
+for name in ("meili-metrics-secret", "grafana-secrets"):
+    if f"name: {name}" not in mon_es or "kind: ExternalSecret" not in mon_es:
+        errors.append(f"k8s/monitoring/monitoring-secrets.yaml missing ExternalSecret {name} (7.55)")
+sim_es = read("k8s/external-sim/external-secrets.yaml")
+for name in ("external-sim-core-config", "external-sim-dev-config"):
+    if f"name: {name}" not in sim_es:
+        errors.append(f"k8s/external-sim/external-secrets.yaml missing ExternalSecret {name} (7.55)")
+# The external-sim SecretStore role must be scoped to the dedicated
+# external-sim KV namespace: selecting individual ExternalSecret properties
+# does not restrict OpenBao permissions, so the policy itself is the boundary.
+for script in ("scripts/init-openbao.sh", "scripts/bootstrap-cots-tokens.sh"):
+    body = read(script)
+    m = re.search(r"eso-sim-reader[^\n]*<<'HCL'[^\n]*\n(.*?)\nHCL", body, re.S)
+    policy = m.group(1) if m else ""
+    if 'path "secret/data/external-sim/*"' not in policy:
+        errors.append(f"{script} eso-sim-reader policy must grant secret/data/external-sim/* (7.55)")
+    if "secret/data/oci-core" in policy or "secret/data/oci-dev" in policy:
+        errors.append(f"{script} eso-sim-reader policy must not grant per-env config paths (7.55)")
+for key in ("external-sim/core", "external-sim/dev"):
+    if f"key: {key}" not in sim_es:
+        errors.append(f"k8s/external-sim/external-secrets.yaml must source the dedicated {key} KV path (7.55)")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 13 (7.55) COTS provisioning and zero-static-secret contracts verified.")
 PY
 then
   failed=1

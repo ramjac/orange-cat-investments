@@ -85,6 +85,14 @@ func main() {
 	}
 	bff.SetIssueTrackerURL(issueTrackerURL)
 
+	bff.SetForgejoOAuth(employeebff.ForgejoOAuthConfig{
+		ClientID:         os.Getenv("FORGEJO_OAUTH_CLIENT_ID"),
+		ClientSecret:     os.Getenv("FORGEJO_OAUTH_CLIENT_SECRET"),
+		PublicURL:        os.Getenv("EMPLOYEE_PORTAL_URL"),
+		BrowserBaseURL:   os.Getenv("FORGEJO_PUBLIC_URL"),
+		Scopes:           os.Getenv("FORGEJO_OAUTH_SCOPES"),
+	}, cache)
+
 	isProd := os.Getenv("ENV") == "production" || os.Getenv("OCI_ENV") == "production"
 	bff.SetIsProd(isProd)
 

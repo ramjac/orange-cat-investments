@@ -63,17 +63,52 @@ spec:
             - name: BANK_API_BASE_URL
               value: "http://mock-bank-service.external-sim.svc.cluster.local:8088"
             - name: APCA_API_KEY_ID
-              value: "CK_OCI_TEST_KEY_01"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: APCA_API_KEY_ID
             - name: APCA_API_SECRET_KEY
-              value: "SK_OCI_TEST_SECRET_01"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: APCA_API_SECRET_KEY
             - name: PLAID_CLIENT_ID
-              value: "client_oci_sim_01"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: PLAID_CLIENT_ID
             - name: PLAID_SECRET
-              value: "sec_oci_sim_test_8829"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: PLAID_SECRET
             - name: RABBITMQ_URL
-              value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: RABBITMQ_URL
             - name: DEFAULT_FELINE_ID
               value: "" # Optional default employee override; dynamically queried from workforce API if unset
+            # Investor identity provisioning (registration creates the ZITADEL
+            # human user so the OIDC sign-in path works for new customers).
+            # Dormant until ops syncs ZITADEL_ORG_ID / ZITADEL_MANAGEMENT_TOKEN
+            # into OpenBao (scripts/bootstrap-zitadel-oidc.sh).
+            - name: ZITADEL_MANAGEMENT_BASE_URL
+              value: "http://zitadel-service.oci-core.svc.cluster.local:8080"
+            - name: ZITADEL_MANAGEMENT_INSTANCE_DOMAIN
+              value: "auth.oci.local"
+            - name: ZITADEL_ORG_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: ZITADEL_ORG_ID
+                  optional: true
+            - name: ZITADEL_MANAGEMENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: ZITADEL_MANAGEMENT_TOKEN
+                  optional: true
             - name: BLOBSTORE_ENDPOINT
               value: "http://garage-service.oci-core.svc.cluster.local:3900"
             - name: BLOBSTORE_PUBLIC_ENDPOINT
@@ -228,8 +263,44 @@ spec:
               value: "http://forgejo-service.oci-internal.svc.cluster.local:3000"
             - name: FRAPPE_URL
               value: "http://erpnext-service.oci-internal.svc.cluster.local:8000"
+            - name: FRAPPE_SITE_NAME
+              value: "erpnext.oci.local"
             - name: SNIPEIT_URL
-              value: "http://snipeit-service.oci-internal.svc.cluster.local:80"
+              value: "http://snipe-it-service.oci-internal.svc.cluster.local:80"
+            # Live COTS API credentials (7.55): minted by
+            # scripts/bootstrap-cots-tokens.sh into OpenBao KV-v2 and projected
+            # here by External Secrets Operator. Until the bootstrap runs the
+            # internal BLL fails safe on its COTS integrations.
+            - name: FRAPPE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FRAPPE_API_KEY
+                  optional: true
+            - name: FRAPPE_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FRAPPE_API_SECRET
+                  optional: true
+            - name: FORGEJO_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FORGEJO_API_TOKEN
+                  optional: true
+            - name: SNIPEIT_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: SNIPEIT_API_TOKEN
+                  optional: true
+            - name: SNIPEIT_DEPLOY_ASSET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: SNIPEIT_DEPLOY_ASSET_ID
+                  optional: true
             - name: MEILISEARCH_URL
               value: "http://meilisearch-service.oci-core.svc.cluster.local:7700"
             - name: MEILI_MASTER_KEY
@@ -238,7 +309,10 @@ spec:
                   name: oci-core-secrets
                   key: MEILI_MASTER_KEY
             - name: RABBITMQ_URL
-              value: "amqp://oci_rabbit:oci_rabbit_pass@rabbitmq-service.oci-core.svc.cluster.local:5672/"
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: RABBITMQ_URL
             - name: BLOBSTORE_ENDPOINT
               value: "http://garage-service.oci-core.svc.cluster.local:3900"
             - name: BLOBSTORE_PUBLIC_ENDPOINT

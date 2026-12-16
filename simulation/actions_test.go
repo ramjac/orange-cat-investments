@@ -326,6 +326,34 @@ func TestAliceApproveTimesheetAction_Paths(t *testing.T) {
 	assert.Contains(t, res2.Details, "Approved workforce timesheet ts-existing-101")
 }
 
+func TestAliceApproveTimesheetAction_SurfacesUnauthorizedForRetry(t *testing.T) {
+	r := NewRegistry()
+	alice, _ := r.Get("emp-human-alice")
+	var approveAction Action
+	for _, act := range alice.Actions {
+		if act.Name == "alice_approve_timesheet" {
+			approveAction = act
+			break
+		}
+	}
+
+	// A 401 from the submitted-timesheet list GET (lapsed session) must be
+	// surfaced as a StatusCode=401 ActionResult, not masked behind a
+	// "no pending timesheet found to approve" error, so the driver's
+	// mid-iteration re-authentication + retry can recover.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"code":"Unauthorized","message":"session expired"}`))
+	}))
+	defer srv.Close()
+
+	client := &Client{bffURL: srv.URL, httpClient: srv.Client()}
+	res, err := approveAction.Execute(context.Background(), client)
+	require.NoError(t, err, "401 must surface as an ActionResult, not a Go error")
+	assert.False(t, res.Success)
+	assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
+}
+
 func writeTestCosignKey(t *testing.T) string {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)

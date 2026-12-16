@@ -24,6 +24,7 @@ type mockRepository struct {
 	holdings     map[string][]*PortfolioHolding
 	taxLots      map[string][]*TaxLotSale
 	snapshots    []*PortfolioSnapshot
+	strategies   map[string]string
 	outboxStore  *outbox.MemoryStore
 }
 
@@ -42,8 +43,21 @@ func NewMockRepository() Repository {
 		holdings:     make(map[string][]*PortfolioHolding),
 		taxLots:      make(map[string][]*TaxLotSale),
 		snapshots:    make([]*PortfolioSnapshot, 0),
+		strategies:   make(map[string]string),
 		outboxStore:  outbox.NewMemoryStore(outbox.SchemaCoreInvest),
 	}
+
+	// Mirror the scripts/seed-dev.sql allocation strategies so strategy
+	// reference resolution has real UUID/name pairs to resolve against.
+	garfieldStrategyID := "018f3a9a-4444-7000-8000-000000000004"
+	repo.strategies[garfieldStrategyID] = garfieldStrategyID
+	repo.strategies["Garfield Zoomies Multiplier"] = garfieldStrategyID
+	napStrategyID := "018f3a9a-4444-7000-8000-000000000005"
+	repo.strategies[napStrategyID] = napStrategyID
+	repo.strategies["Nap-time Hedging Strategy"] = napStrategyID
+	tailFlickStrategyID := "018f3a9a-4444-7000-8000-000000000006"
+	repo.strategies[tailFlickStrategyID] = tailFlickStrategyID
+	repo.strategies["Tail Flick Volatility Scalper"] = tailFlickStrategyID
 
 	repo.seedPortfoliosAndHoldings(now)
 	repo.seedTaxLotsAndStatements(now)
@@ -343,6 +357,15 @@ func (m *mockRepository) UpdateBacktestRunResults(ctx context.Context, id string
 	run.UpdatedAt = time.Now().UTC()
 	m.runs[id] = run
 	return run, nil
+}
+
+func (m *mockRepository) GetAllocationStrategyIDByRef(_ context.Context, ref string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if id, ok := m.strategies[ref]; ok {
+		return id, nil
+	}
+	return "", fmt.Errorf("no allocation strategy with id or name %q", ref)
 }
 
 func (m *mockRepository) CreateRecurringDeposit(ctx context.Context, dep *RecurringDeposit) (*RecurringDeposit, error) {

@@ -460,10 +460,31 @@ func (r *Registry) createAliceApproveTimesheetAction() Action {
 		Name:        "alice_approve_timesheet",
 		Description: "Reviews and approves pending workforce timesheets for Frappe HR synchronization",
 		Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
+			// unauthorizedResult surfaces a 401 from any sub-request as a
+			// StatusCode=401 ActionResult (not a Go error) so the driver's
+			// mid-iteration re-authentication + retry can recover a lapsed
+			// session instead of it being masked as "no pending timesheet
+			// found to approve".
+			unauthorizedResult := func(endpoint string) *ActionResult {
+				return &ActionResult{
+					PersonaID:   "emp-human-alice",
+					PersonaName: "Alice Vance",
+					ActionName:  "alice_approve_timesheet",
+					Endpoint:    endpoint,
+					Success:     false,
+					StatusCode:  http.StatusUnauthorized,
+					Details:     "unauthorized: session expired during timesheet approval",
+					Timestamp:   time.Now().UTC(),
+				}
+			}
+
 			listEndpoint := "/api/v1/workforce/timesheets?status=submitted"
-			_, bytes, err := client.Do(ctx, "GET", listEndpoint, nil)
+			listHTTP, bytes, err := client.Do(ctx, "GET", listEndpoint, nil)
 			if err != nil {
 				return nil, err
+			}
+			if listHTTP.StatusCode == http.StatusUnauthorized {
+				return unauthorizedResult(listEndpoint), nil
 			}
 
 			var listResp struct {
@@ -479,7 +500,8 @@ func (r *Registry) createAliceApproveTimesheetAction() Action {
 				timesheetID = listResp.Items[0].TimesheetID
 			} else {
 				today := time.Now().UTC().Format("2006-01-02")
-				if existing, ok, checkErr := client.findTimesheetByShiftDate(ctx, "emp-human-bob", today); checkErr == nil && ok {
+				existing, found, findStatus, checkErr := client.findTimesheetByShiftDate(ctx, "emp-human-bob", today)
+				if checkErr == nil && found {
 					if existing.Status == "submitted" {
 						timesheetID = existing.TimesheetID
 					} else {
@@ -494,11 +516,14 @@ func (r *Registry) createAliceApproveTimesheetAction() Action {
 							Timestamp:   time.Now().UTC(),
 						}, nil
 					}
+				} else if findStatus == http.StatusUnauthorized {
+					return unauthorizedResult(listEndpoint), nil
 				}
 
 				if timesheetID == "" {
 					// Fallback: If no submitted timesheet exists yet, submit one first
-					_, createBytes, createErr := client.Do(ctx, "POST", "/api/v1/workforce/timesheets", map[string]any{
+					createEndpoint := "/api/v1/workforce/timesheets"
+					createHTTP, createBytes, createErr := client.Do(ctx, "POST", createEndpoint, map[string]any{
 						"employee_id":   "emp-human-bob",
 						"shift_date":    today,
 						"start_time":    fmt.Sprintf("%sT08:00:00Z", today),
@@ -509,6 +534,9 @@ func (r *Registry) createAliceApproveTimesheetAction() Action {
 					})
 					if createErr != nil {
 						return nil, createErr
+					}
+					if createHTTP.StatusCode == http.StatusUnauthorized {
+						return unauthorizedResult(createEndpoint), nil
 					}
 					var created struct {
 						TimesheetID string `json:"timesheet_id"`
@@ -530,6 +558,9 @@ func (r *Registry) createAliceApproveTimesheetAction() Action {
 			approveResp, approveBytes, approveErr := client.Do(ctx, "PUT", approveEndpoint, payload)
 			if approveErr != nil {
 				return nil, approveErr
+			}
+			if approveResp.StatusCode == http.StatusUnauthorized {
+				return unauthorizedResult(approveEndpoint), nil
 			}
 
 			return &ActionResult{
@@ -835,7 +866,7 @@ func (r *Registry) createBobLogDailyTimesheetAction() Action {
 			endpoint := "/api/v1/workforce/timesheets"
 			today := time.Now().UTC().Format("2006-01-02")
 
-			if existing, ok, checkErr := client.findTimesheetByShiftDate(ctx, "emp-human-bob", today); checkErr == nil && ok {
+			if existing, ok, _, checkErr := client.findTimesheetByShiftDate(ctx, "emp-human-bob", today); checkErr == nil && ok {
 				return &ActionResult{
 					PersonaID:   "emp-human-bob",
 					PersonaName: "Bob Builder",

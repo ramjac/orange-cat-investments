@@ -31,7 +31,10 @@ fi
 
 INGRESS_IP="${OCI_INGRESS_IP:-192.168.1.246}"
 GATEWAY_SCHEME="${OCI_GATEWAY_SCHEME:-https}"
-GATEWAY_PORT="${OCI_GATEWAY_PORT:-31994}"
+# Empty means auto-discover from the cluster (see detection block after arg
+# parsing); the edge gateway NodePort is dynamically assigned and shifts
+# whenever the LoadBalancer service is recreated.
+GATEWAY_PORT="${OCI_GATEWAY_PORT:-}"
 GROUP="all"
 ONLY_ID=""
 ALLOW_INTERNAL_SCALE=false
@@ -55,7 +58,7 @@ Options:
   --internal-dwell SEC     Override alert dwell seconds for oci-internal (default: 75)
   --ingress-ip IP          Cluster ingress IP (default: 192.168.1.246)
   --gateway-scheme SCHEME  Gateway URL scheme: http | https (default: https)
-  --gateway-port PORT      Gateway listening port / NodePort (default: 31994)
+  --gateway-port PORT      Gateway listening port / NodePort (default: auto-discovered from the edge gateway LoadBalancer service)
   --out-dir DIR            Directory for raw evidence JSON/logs/summary
   --dry-run                Validate target guards and print scenarios without mutating cluster
   -h, --help               Show this help
@@ -78,6 +81,25 @@ while [[ $# -gt 0 ]]; do
         *) echo "ERROR: Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
 done
+
+# Precedence: --gateway-port > OCI_GATEWAY_PORT > cluster discovery > legacy fallback.
+# The gateway NodePort is dynamically assigned by the cluster and changes when
+# the edge gateway LoadBalancer service is recreated, so discover the current
+# 443 (or 80 for http scheme) mapping instead of trusting a hardcoded value.
+if [[ -z "${GATEWAY_PORT}" ]]; then
+    GATEWAY_TARGET_PORT=443
+    if [[ "${GATEWAY_SCHEME}" == "http" ]]; then
+        GATEWAY_TARGET_PORT=80
+    fi
+    GATEWAY_PORT="$(kubectl get svc -n envoy-gateway-system \
+        --field-selector spec.type=LoadBalancer \
+        -o jsonpath="{.items[*].spec.ports[?(@.port==${GATEWAY_TARGET_PORT})].nodePort}" 2>/dev/null \
+        | awk '{print $1}' || true)"
+fi
+if [[ -z "${GATEWAY_PORT}" ]]; then
+    echo "WARN: could not discover gateway NodePort from cluster; falling back to 31994" >&2
+    GATEWAY_PORT="31994"
+fi
 
 case "${GROUP}" in
     all|dev|internal|mocks|security) ;;
@@ -128,10 +150,10 @@ guard_target() {
 
 reset_dev_mock_faults() {
     local bank_cid bank_sec broker_key broker_sec
-    bank_cid="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'client_oci_sim_01')"
-    bank_sec="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'sec_oci_sim_test_8829')"
-    broker_key="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'CK_OCI_TEST_KEY_01')"
-    broker_sec="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'SK_OCI_TEST_SECRET_01')"
+    bank_cid="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-client')"
+    bank_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-secret')"
+    broker_key="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_KEY_01')"
+    broker_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_SECRET_01')"
 
     curl -skf --max-time 10 -X DELETE \
         --resolve "bank-api-dev.sim.oci.local:${GATEWAY_PORT}:${INGRESS_IP}" \
@@ -449,12 +471,12 @@ for entry in "${SCENARIOS[@]}"; do
         fault_host="bank-api-dev.sim.oci.local"
         if [[ "${sfault_target}" == "broker" ]]; then
             fault_host="broker-api-dev.sim.oci.local"
-            broker_key="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'CK_OCI_TEST_KEY_01')"
-            broker_sec="$(kubectl get secret mock-broker-dev-credentials -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'SK_OCI_TEST_SECRET_01')"
+            broker_key="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_KEY_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_KEY_01')"
+            broker_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.APCA_API_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || echo 'DEV_SECRET_01')"
             local_auth_headers=(-H "APCA-API-KEY-ID: ${broker_key}" -H "APCA-API-SECRET-KEY: ${broker_sec}")
         else
-            bank_cid="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'client_oci_sim_01')"
-            bank_sec="$(kubectl get secret mock-bank-dev-credentials -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'sec_oci_sim_test_8829')"
+            bank_cid="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_CLIENT_ID}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-client')"
+            bank_sec="$(kubectl get secret external-sim-dev-config -n external-sim -o jsonpath='{.data.PLAID_SECRET}' 2>/dev/null | base64 -d 2>/dev/null || echo 'mock-dev-secret')"
             local_auth_headers=(-H "PLAID-CLIENT-ID: ${bank_cid}" -H "PLAID-SECRET: ${bank_sec}")
         fi
         echo "[${sid}] Injecting fault on ${GATEWAY_SCHEME}://${fault_host}:${GATEWAY_PORT}/sim/faults: ${sfault_payload}"

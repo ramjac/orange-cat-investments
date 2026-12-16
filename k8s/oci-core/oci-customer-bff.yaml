@@ -69,6 +69,34 @@ spec:
                   name: oci-core-secrets
                   key: TURN_AUTH_SECRET
                   optional: false
+            # Phase 13 (7.53): ZITADEL OIDC Authorization Code + PKCE is the
+            # exclusive customer sign-in path. Issuer/public URL are non-secret
+            # config; the confidential-client credentials are synced from
+            # OpenBao (secret/oci-core/config) by scripts/bootstrap-zitadel-oidc.sh
+            # and are optional so the BFF fails safe (OIDC disabled, self-asserted
+            # login still blocked in production) until they are provisioned.
+            - name: ZITADEL_ISSUER
+              value: "https://auth.oci.local"
+            # Server-side token/userinfo backchannel. The BFF NetworkPolicy
+            # permits ZITADEL pod egress on 8080 only (not the edge gateway on
+            # 443), so the browser keeps the public issuer while the BFF's
+            # OIDC callback calls the in-cluster service directly.
+            - name: ZITADEL_API_BASE
+              value: "http://zitadel-service.oci-core.svc.cluster.local:8080"
+            - name: CUSTOMER_PUBLIC_URL
+              value: "https://customer.oci.local"
+            - name: ZITADEL_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: ZITADEL_CLIENT_ID
+                  optional: true
+            - name: ZITADEL_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: ZITADEL_CLIENT_SECRET
+                  optional: true
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs

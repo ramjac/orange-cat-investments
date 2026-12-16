@@ -129,9 +129,9 @@ spec:
             - "-c"
             - "archive_mode=on"
             - "-c"
-            - "archive_timeout=60s"
+            - "archive_timeout=300s"
             - "-c"
-            - "archive_command=mkdir -p /var/lib/postgresql/wal_archive && test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f # pgbackrest"
+            - "archive_command=mkdir -p /var/lib/postgresql/wal_archive && test ! -f /var/lib/postgresql/wal_archive/%f && (cp %p /var/lib/postgresql/wal_archive/.%f.tmp && mv /var/lib/postgresql/wal_archive/.%f.tmp /var/lib/postgresql/wal_archive/%f || { rm -f /var/lib/postgresql/wal_archive/.%f.tmp; exit 1; }) # pgbackrest"
           ports:
             - containerPort: 5432
               name: postgres
@@ -233,7 +233,9 @@ spec:
             - -ec
             - |
               mkdir -p /tmp/pgbackrest-spool /tmp/pgbackrest-log /tmp/pgbackrest /pgbackrest-metrics
-              printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+              stanza_repair_authorized="${PGBACKREST_STANZA_REPAIR:-}"
+              unset PGBACKREST_STANZA_REPAIR
+              printf "pgbackrest_wal_archive_status 0\npgbackrest_wal_ready_files 0\npgbackrest_pg_wal_ready_files 0\npgbackrest_last_check_timestamp_seconds %d\n" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
               mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
               # Render pgbackrest.conf from the template using the managed
               # cipher passphrase so the encryption key never appears in a
@@ -248,15 +250,27 @@ spec:
               # output ("status":{"code":<nonzero>,"message":...}) instead of
               # a nonzero exit (info.c error-to-status handling), so a bare
               # exit-code check treats a broken stanza as healthy and skips
-              # the repair path. Parse the payload and require a clean status.
+              # the repair path. Only an explicit repository error in the
+              # payload marks the stanza as needing repair: "no valid
+              # backups" (info.c code 2) is the normal state before the
+              # first backup completes and a held backup/expire lock is
+              # transient - neither may trigger the destructive
+              # quarantine-and-rebuild repair path, which previously fired
+              # on every healthy backup run. Missing stanza path/data
+              # (codes 1/3), cipher and info-file errors ARE repairable
+              # repository damage.
+              stanza_repo_corrupt() {
+                info_json="$(pgbackrest --stanza=oci info --output=json 2>/dev/null)" || return 1
+                [ -n "${info_json}" ] || return 1
+                printf '%s' "${info_json}" | grep -qE 'unable to load info|cipher header invalid|CryptoError|checksum error|format error|missing stanza (path|data)'
+              }
               stanza_info_ok() {
                 info_json="$(pgbackrest --stanza=oci info --output=json 2>/dev/null)" || return 1
                 [ -n "${info_json}" ] || return 1
-                printf '%s' "${info_json}" | grep -q '"status":{"code":0' || return 1
-                if printf '%s' "${info_json}" | grep -o '"status":{"code":[0-9][0-9]*' | grep -vq '"status":{"code":0$'; then
-                  return 1
-                fi
-                return 0
+                case "${info_json}" in
+                  *'"message":"no valid backups"'*) return 0 ;;
+                esac
+                ! printf '%s' "${info_json}" | grep -qE 'unable to load info|cipher header invalid|CryptoError|checksum error|format error|missing stanza (path|data)'
               }
 
               # ------------------------------------------------------------------
@@ -287,7 +301,7 @@ spec:
                 # quarantine every object under a timestamped sibling prefix
                 # via server-side copies before any original is deleted, so
                 # the old repository stays restorable.
-                if [ "${PGBACKREST_STANZA_REPAIR:-}" != "yes" ]; then
+                if [ "${stanza_repair_authorized}" != "yes" ]; then
                   echo "stanza-repair: requested (${repair_reason}) but PGBACKREST_STANZA_REPAIR is not set to yes; refusing to touch repository objects" >&2
                   return 1
                 fi
@@ -386,6 +400,7 @@ spec:
                 my $url = "http://" . $endpoint . $canonical_uri . ($canonical_qs ne "" ? "?" . $canonical_qs : "");
                 my %send = %headers;
                 delete $send{"host"};
+                $send{"authorization"} = $auth;
                 return HTTP::Tiny->new(timeout => 30)->request($method, $url, {
                 headers => \%send,
                 });
@@ -399,7 +414,7 @@ spec:
                 $params{"continuation-token"} = $token if defined $token;
                 my $res = s3_request("GET", $bucket, \%params);
                 if (!$res->{success}) {
-                print "S3 list failed: HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n";
+                print "S3 list failed: HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n" . substr($res->{content} // "", 0, 300) . "\n";
                 exit 1;
                 }
                 my $body = $res->{content};
@@ -421,7 +436,7 @@ spec:
                 "x-amz-copy-source" => "/" . $bucket . "/" . uri_enc_path($key),
                 });
                 if (!$res->{success}) {
-                print "S3 quarantine copy failed for key " . $key . ": HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n";
+                print "S3 quarantine copy failed for key " . $key . ": HTTP " . ($res->{status} // 0) . " " . ($res->{reason} // "") . " " . ($res->{error} // "") . "\n" . substr($res->{content} // "", 0, 300) . "\n";
                 exit 1;
                 }
                 $copied++;
@@ -437,7 +452,7 @@ spec:
                 $deleted++;
                 } else {
                 $failures++;
-                print "S3 delete failed for key " . $key . ": HTTP " . ($del->{status} // 0) . "\n";
+                print "S3 delete failed for key " . $key . ": HTTP " . ($del->{status} // 0) . " " . substr($del->{content} // "", 0, 300) . "\n";
                 }
               }
               print "S3 prefix wipe complete: deleted " . $deleted . " object(s), " . $failures . " failure(s)\n";
@@ -509,6 +524,10 @@ spec:
                     fi
                     ;;
                 esac
+                if [ $((i % 10)) -eq 1 ]; then
+                  echo "stanza-create error detail (attempt ${i}/60):" >&2
+                  printf '%s\n' "${sc_out}" | head -n 5 >&2
+                fi
                 echo "stanza-create failed (attempt ${i}/60); retrying in 10s" >&2
                 sleep 10
               done
@@ -537,15 +556,24 @@ spec:
               (
                 while true; do
                   if [ -z "$verified" ]; then
-                    if stanza_info_ok; then
-                      verified=1
-                    else
+                    if stanza_repo_corrupt; then
                       repair_stanza "info file unreadable during archive loop" || true
+                    elif stanza_info_ok; then
+                      verified=1
                     fi
                   fi
                   ok=1
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] || continue
+                    seg="$(basename "$wal")"
+                    if [ "${#seg}" -eq 24 ]; then
+                      staged_size="$(stat -c %s "$wal" 2>/dev/null || wc -c < "$wal" 2>/dev/null || echo 0)"
+                      if [ "${staged_size:-0}" -lt 16777216 ] && [ -f "/var/lib/postgresql/data/pgdata/pg_wal/${seg}" ]; then
+                        echo "wal-archive: removing truncated staged segment ${seg} (${staged_size} bytes); intact copy exists in pg_wal" >&2
+                        rm -f -- "$wal"
+                        continue
+                      fi
+                    fi
                     if pgbackrest --stanza=oci archive-push "$wal"; then
                       rm -f "$wal"
                     else
@@ -555,6 +583,10 @@ spec:
                   queued=0
                   for wal in /var/lib/postgresql/wal_archive/0*; do
                     [ -f "$wal" ] && queued=$((queued+1))
+                  done
+                  pg_wal_ready=0
+                  for ready in /var/lib/postgresql/data/pgdata/pg_wal/archive_status/*.ready; do
+                    [ -f "$ready" ] && pg_wal_ready=$((pg_wal_ready+1))
                   done
                   # Phase 17 (7.68) bounded routine drain: when the queue is
                   # deep, delete staged segments only after per-segment
@@ -590,7 +622,7 @@ spec:
                   if [ "$ok" = "1" ] && [ -n "$verified" ]; then
                     status=1
                   fi
-                  printf "pgbackrest_wal_archive_status %d\npgbackrest_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$status" "$queued" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
+                  printf "pgbackrest_wal_archive_status %d\npgbackrest_wal_ready_files %d\npgbackrest_pg_wal_ready_files %d\npgbackrest_last_check_timestamp_seconds %d\n" "$status" "$queued" "$pg_wal_ready" "$(date +%s)" > /pgbackrest-metrics/metrics.tmp
                   mv /pgbackrest-metrics/metrics.tmp /pgbackrest-metrics/metrics
                   sleep 2
                 done
@@ -606,7 +638,7 @@ spec:
                     # usually a transient S3 blip; a stanza that cannot be
                     # read at all (rotated cipher / corrupted info file) is
                     # repaired instead of silently stalling.
-                    if ! stanza_info_ok; then
+                    if stanza_repo_corrupt; then
                       repair_stanza "backup failure with unreadable info file" || true
                     fi
                   fi
@@ -747,6 +779,7 @@ spec:
               set -e
               echo "Starting OCI Internal PostgreSQL automated backup..."
               pg_dumpall -h postgres-internal-backend -U "${POSTGRES_USER}" -f /backups/oci_internal_backup_$(date +%Y%m%d_%H%M%S).sql
+              find /backups -maxdepth 1 -name 'oci_internal_backup_*.sql' -mtime +7 -delete
               echo "OCI Internal database backup completed successfully!"
             env:
             - name: POSTGRES_USER

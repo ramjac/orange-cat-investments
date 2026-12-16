@@ -53,6 +53,35 @@ spec:
               value: "https://internal-bll-service.oci-core.svc.cluster.local:8086"
             - name: ENABLE_FELINE_WORKFORCE
               value: "true"
+            # Phase 13 (7.54): Forgejo OAuth2 Authorization Code is the primary
+            # employee sign-in path (credential login remains as fallback).
+            # Forgejo URL and portal origin are non-secret config; the
+            # confidential-client credentials are synced from OpenBao
+            # (secret/oci-core/config) by scripts/provision-forgejo-oauth-app.sh
+            # and are optional so the BFF fails safe (OAuth endpoints return 503)
+            # until they are provisioned.
+            - name: FORGEJO_URL
+              value: "http://forgejo-service.oci-internal.svc.cluster.local:3000"
+            # Browser-facing Forgejo origin for the OAuth authorize redirect:
+            # employee browsers cannot resolve the cluster-internal FORGEJO_URL
+            # above, so sign-in redirects target the public HTTPS route while
+            # token exchange and user API calls stay on the internal origin.
+            - name: FORGEJO_PUBLIC_URL
+              value: "https://forgejo.oci.local"
+            - name: EMPLOYEE_PORTAL_URL
+              value: "https://employee.oci.local"
+            - name: FORGEJO_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FORGEJO_OAUTH_CLIENT_ID
+                  optional: true
+            - name: FORGEJO_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: FORGEJO_OAUTH_CLIENT_SECRET
+                  optional: true
             - name: TLS_CERT_FILE
               value: "/etc/tls/certs/tls.crt"
             - name: TLS_KEY_FILE

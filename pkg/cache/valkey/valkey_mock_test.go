@@ -118,6 +118,15 @@ func (s *mockRedisServer) handleConn(conn net.Conn) {
 						conn.Write([]byte("$-1\r\n"))
 					}
 				}
+			case "GETDEL":
+				if len(args) >= 2 {
+					if val, ok := s.strings[args[1]]; ok {
+						delete(s.strings, args[1])
+						conn.Write([]byte(fmt.Sprintf("$%d\r\n%s\r\n", len(val), val)))
+					} else {
+						conn.Write([]byte("$-1\r\n"))
+					}
+				}
 			case "DEL":
 				count := 0
 				for _, k := range args[1:] {
@@ -266,4 +275,33 @@ func TestValkeyCacheAndRateLimiter_WithMock(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.Equal(t, 0, rem)
+}
+
+func TestValkeyCacheConsumeRaw_WithMock(t *testing.T) {
+	srv := startMockRedisServer(t)
+	defer srv.close()
+
+	client := redis.NewClient(&redis.Options{Addr: srv.addr})
+	defer client.Close()
+
+	ctx := context.Background()
+	cache := NewValkeyCache(client, nil)
+
+	// Consuming a missing key reports not-found without error.
+	data, found, err := cache.ConsumeRaw(ctx, "test:missing")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Nil(t, data)
+
+	// A stored value is returned exactly once: GETDEL removes it server-side.
+	require.NoError(t, cache.SetRaw(ctx, "test:one-time", []byte("payload"), time.Minute))
+	data, found, err = cache.ConsumeRaw(ctx, "test:one-time")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, []byte("payload"), data)
+
+	data, found, err = cache.ConsumeRaw(ctx, "test:one-time")
+	require.NoError(t, err)
+	assert.False(t, found, "consumed key must not be observable again")
+	assert.Nil(t, data)
 }

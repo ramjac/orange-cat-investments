@@ -317,6 +317,13 @@ spec:
         - protocol: TCP
           port: 7700
     - to:
+        - podSelector:
+            matchLabels:
+              app: zitadel
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: oci-internal
@@ -640,6 +647,9 @@ spec:
         - podSelector:
             matchLabels:
               tier: bff
+        - podSelector:
+            matchLabels:
+              tier: bll
         - podSelector:
             matchLabels:
               app: cloudflare-tunnel

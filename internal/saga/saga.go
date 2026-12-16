@@ -48,9 +48,20 @@ type WorkspaceClient interface {
 	LockAndArchiveStorage(ctx context.Context, username, vaultPath string) error
 }
 
+// HardwareAssignment carries the workforce employee identity used to map COTS
+// hardware inventory records (Snipe-IT users/assets) to the employee.
+type HardwareAssignment struct {
+	EmployeeID string
+	FirstName  string
+	LastName   string
+	Email      string
+	RoleTitle  string
+	Department string
+}
+
 // HardwareClient defines IT hardware inventory operations.
 type HardwareClient interface {
-	AssignInitialHardware(ctx context.Context, employeeID, roleTitle, department string) ([]AssetAllocation, error)
+	AssignInitialHardware(ctx context.Context, assignment HardwareAssignment) ([]AssetAllocation, error)
 	CreateAssetRecoveryTickets(ctx context.Context, employeeID, reason string) (*AssetRecoverySummary, error)
 }
 
@@ -275,7 +286,14 @@ func (s *OnboardingSaga) provisionITResources(ctx context.Context, req Onboardin
 
 	// 3. Allocate Initial Hardware in Snipe-IT
 	if s.hwClient != nil {
-		hwAssets, err = s.hwClient.AssignInitialHardware(ctx, employeeID, req.RoleTitle, req.Department)
+		hwAssets, err = s.hwClient.AssignInitialHardware(ctx, HardwareAssignment{
+			EmployeeID: employeeID,
+			FirstName:  req.FirstName,
+			LastName:   req.LastName,
+			Email:      email,
+			RoleTitle:  req.RoleTitle,
+			Department: req.Department,
+		})
 		if err != nil {
 			s.logger.Warn("Hardware asset allocation warning", "error", err)
 		}

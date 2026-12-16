@@ -35,7 +35,7 @@ type StreamBacktestService interface {
 	GetCameraStream(ctx context.Context, id string) (*core_invest.CameraStream, error)
 	ListCameraStreams(ctx context.Context, limit, offset int32) ([]*core_invest.CameraStream, error)
 	UpdateCameraStreamStatus(ctx context.Context, cameraAssetID, status string) (*core_invest.CameraStream, error)
-	StartBacktestRun(ctx context.Context, strategyID string, startDate, endDate time.Time, parameters string) (*core_invest.BacktestRun, error)
+	StartBacktestRun(ctx context.Context, strategyRef string, startDate, endDate time.Time, parameters string) (*core_invest.BacktestRun, error)
 	GetBacktestRun(ctx context.Context, id string) (*core_invest.BacktestRun, error)
 	ListBacktestRuns(ctx context.Context, limit, offset int32) ([]*core_invest.BacktestRun, error)
 	CompleteBacktestRun(ctx context.Context, id string, status string, results string) (*core_invest.BacktestRun, error)

@@ -145,6 +145,22 @@ func TestCoreInvestRepository(t *testing.T) {
 		assert.Equal(t, "failed", uncreated.Status)
 	})
 
+	t.Run("GetAllocationStrategyIDByRef", func(t *testing.T) {
+		freshRepo := core_invest.NewMockRepository()
+
+		byName, err := freshRepo.GetAllocationStrategyIDByRef(ctx, "Garfield Zoomies Multiplier")
+		require.NoError(t, err)
+		assert.Equal(t, "018f3a9a-4444-7000-8000-000000000004", byName)
+
+		byID, err := freshRepo.GetAllocationStrategyIDByRef(ctx, "018f3a9a-4444-7000-8000-000000000004")
+		require.NoError(t, err)
+		assert.Equal(t, "018f3a9a-4444-7000-8000-000000000004", byID)
+
+		_, err = freshRepo.GetAllocationStrategyIDByRef(ctx, "strat-feline-zoomies-v1")
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "no allocation strategy with id or name")
+	})
+
 	t.Run("PgxRepository nil DB error", func(t *testing.T) {
 		pgxRepo := core_invest.NewRepository(nil)
 
@@ -176,6 +192,9 @@ func TestCoreInvestRepository(t *testing.T) {
 		assert.Error(t, err)
 
 		_, err = pgxRepo.CreateBacktestRun(ctx, &core_invest.BacktestRun{})
+		assert.Error(t, err)
+
+		_, err = pgxRepo.GetAllocationStrategyIDByRef(ctx, "018f3a9a-4444-7000-8000-000000000004")
 		assert.Error(t, err)
 
 		_, err = pgxRepo.UpdateBacktestRunResults(ctx, "123", "completed", "{}")

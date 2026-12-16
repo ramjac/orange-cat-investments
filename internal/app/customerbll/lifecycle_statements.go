@@ -11,6 +11,7 @@ import (
 	"github.com/ThreeDotsLabs/watermill"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
+	"github.com/orange-cat-investments/oci/pkg/identity/zitadel"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	"github.com/orange-cat-investments/oci/pkg/reporting"
 	"google.golang.org/grpc"
@@ -34,10 +35,16 @@ func (s *Server) RegisterCustomer(ctx context.Context, in *customerbllv1.Registe
 		if err != nil {
 			return nil, status.Errorf(codes.InvalidArgument, "%v", err)
 		}
+		if err := s.provisionCustomerIdentity(ctx, res.CustomerID, in.FullName, in.Email, in.Password); err != nil {
+			return nil, status.Errorf(codes.Internal, "investor identity provisioning failed: %v", err)
+		}
 		return &customerbllv1.RegisterCustomerResponse{Result: res}, nil
 	}
 
 	custID := "cust-" + watermill.NewUUID()[:8]
+	if err := s.provisionCustomerIdentity(ctx, custID, in.FullName, in.Email, in.Password); err != nil {
+		return nil, status.Errorf(codes.Internal, "investor identity provisioning failed: %v", err)
+	}
 	return &customerbllv1.RegisterCustomerResponse{
 		Result: &coreinvestv1.RegisterCustomerResponse{
 			CustomerID:      custID,
@@ -49,6 +56,48 @@ func (s *Server) RegisterCustomer(ctx context.Context, in *customerbllv1.Registe
 			CreatedAt:       time.Now().UTC().Format(time.RFC3339),
 		},
 	}, nil
+}
+
+// provisionCustomerIdentity creates the investor's human identity in the
+// customer identity provider as part of onboarding, so the promised
+// post-registration sign-in through OIDC actually works. Both the identity
+// provider user id and username are set to the canonical customer ID: the
+// username surfaces as the OIDC preferred_username claim (with the subject
+// as fallback), which the customer BFF resolves onto the customer record.
+// When no identity client is configured the platform stays in session-only
+// onboarding mode (dormant, warn) instead of failing.
+func (s *Server) provisionCustomerIdentity(ctx context.Context, custID, fullName, email, password string) error {
+	if s.identityClient == nil {
+		s.log().Warn("customer identity provisioning unconfigured; registered customer has no OIDC identity", "customer_id", custID)
+		return nil
+	}
+	if strings.TrimSpace(custID) == "" {
+		return status.Error(codes.InvalidArgument, "customer id is required for investor identity provisioning")
+	}
+	if strings.TrimSpace(email) == "" {
+		return status.Error(codes.InvalidArgument, "email is required for investor identity provisioning")
+	}
+	if password == "" {
+		return status.Error(codes.InvalidArgument, "password is required for investor identity provisioning")
+	}
+	given, family := zitadel.SplitDisplayName(fullName)
+	created, err := s.identityClient.CreateHumanUser(ctx, zitadel.CreateHumanUserParams{
+		UserID:      custID,
+		Username:    custID,
+		Email:       email,
+		DisplayName: fullName,
+		GivenName:   given,
+		FamilyName:  family,
+		Password:    password,
+	})
+	if err != nil {
+		// Fail closed: a customer without an identity cannot use the only
+		// sign-in path, so the registration is not reported as complete.
+		s.log().Error("investor identity provisioning failed", "customer_id", custID, "error", err)
+		return err
+	}
+	s.log().Info("investor identity provisioned", "customer_id", custID, "identity_user_id", created.UserID)
+	return nil
 }
 
 func (s *Server) CloseAccount(ctx context.Context, in *customerbllv1.CloseAccountRequest) (*customerbllv1.CloseAccountResponse, error) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orange-cat-investments/oci/internal/saga"
 	"github.com/orange-cat-investments/oci/pkg/authz/policy"
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
@@ -104,7 +105,11 @@ func (s *Server) OnboardEmployee(ctx context.Context, in *internalbllv1.OnboardE
 	var hwAssets []internalbllv1.AssetAllocation
 	if empType != "feline" {
 		if s.vcsClient != nil {
-			if acc, vcsErr := s.vcsClient.ProvisionAccount(ctx, username, email, fullName, in.SSHKey); vcsErr == nil && acc != nil {
+			acc, vcsErr := s.vcsClient.ProvisionAccount(ctx, username, email, fullName, in.SSHKey)
+			if vcsErr != nil {
+				return nil, status.Error(codes.Unavailable, fmt.Sprintf("vcs account provisioning failed: %v", vcsErr))
+			}
+			if acc != nil {
 				vcsAcc = &internalbllv1.VCSAccount{
 					Username:  acc.Username,
 					Email:     acc.Email,
@@ -129,10 +134,19 @@ func (s *Server) OnboardEmployee(ctx context.Context, in *internalbllv1.OnboardE
 			Status:       "Active",
 		}
 		if s.hwClient != nil {
-			if assets, hwErr := s.hwClient.AssignInitialHardware(ctx, created.EmployeeID, in.RoleTitle, in.Department); hwErr == nil {
-				for _, a := range assets {
-					hwAssets = append(hwAssets, internalbllv1.AssetAllocation(a))
-				}
+			assets, hwErr := s.hwClient.AssignInitialHardware(ctx, saga.HardwareAssignment{
+				EmployeeID: created.EmployeeID,
+				FirstName:  created.FirstName,
+				LastName:   created.LastName,
+				Email:      created.Email,
+				RoleTitle:  in.RoleTitle,
+				Department: in.Department,
+			})
+			if hwErr != nil {
+				return nil, status.Error(codes.Unavailable, fmt.Sprintf("hardware provisioning failed: %v", hwErr))
+			}
+			for _, a := range assets {
+				hwAssets = append(hwAssets, internalbllv1.AssetAllocation(a))
 			}
 		}
 	}
@@ -220,13 +234,19 @@ func (s *Server) OffboardEmployee(ctx context.Context, in *internalbllv1.Offboar
 		username = strings.ToLower(fmt.Sprintf("%s.%s", emp.FirstName, emp.LastName))
 	}
 	if s.vcsClient != nil {
-		_ = s.vcsClient.RevokeAccess(ctx, username)
+		if vcsErr := s.vcsClient.RevokeAccess(ctx, username); vcsErr != nil {
+			return nil, status.Error(codes.Unavailable, fmt.Sprintf("vcs access revocation failed: %v", vcsErr))
+		}
 	}
 
 	vaultPath := fmt.Sprintf("/compliance/vault/archives/%s-%d.tar.gz", in.EmployeeID, time.Now().Unix())
 	var hwTickets *internalbllv1.AssetRecoverySummary
 	if s.hwClient != nil {
-		if summary, hwErr := s.hwClient.CreateAssetRecoveryTickets(ctx, in.EmployeeID, in.Reason); hwErr == nil && summary != nil {
+		summary, hwErr := s.hwClient.CreateAssetRecoveryTickets(ctx, in.EmployeeID, in.Reason)
+		if hwErr != nil {
+			return nil, status.Error(codes.Unavailable, fmt.Sprintf("hardware recovery ticket creation failed: %v", hwErr))
+		}
+		if summary != nil {
 			var assets []internalbllv1.AssetAllocation
 			for _, a := range summary.Assets {
 				assets = append(assets, internalbllv1.AssetAllocation{

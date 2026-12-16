@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +71,57 @@ func TestMemoryCache(t *testing.T) {
 	assert.False(t, ok)
 	ok, _ = c.Get(ctx, KeyQuotes("MSFT"), &price)
 	assert.False(t, ok)
+}
+
+func TestMemoryCacheConsumeRaw(t *testing.T) {
+	ctx := context.Background()
+	c := NewMemoryCache()
+	defer c.Close()
+
+	// Consuming a missing key reports not-found without error.
+	data, found, err := c.ConsumeRaw(ctx, "cache:missing")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Nil(t, data)
+
+	// A stored value is returned exactly once.
+	require.NoError(t, c.SetRaw(ctx, "cache:one-time", []byte("payload"), time.Minute))
+	data, found, err = c.ConsumeRaw(ctx, "cache:one-time")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, []byte("payload"), data)
+
+	data, found, err = c.ConsumeRaw(ctx, "cache:one-time")
+	require.NoError(t, err)
+	assert.False(t, found, "consumed key must not be observable again")
+	assert.Nil(t, data)
+
+	// Expired entries are never consumable.
+	require.NoError(t, c.SetRaw(ctx, "cache:expired", []byte("payload"), 50*time.Millisecond))
+	time.Sleep(120 * time.Millisecond)
+	data, found, err = c.ConsumeRaw(ctx, "cache:expired")
+	require.NoError(t, err)
+	assert.False(t, found, "expired key must not be consumable")
+
+	// Concurrent consumers: exactly one goroutine observes the value.
+	require.NoError(t, c.SetRaw(ctx, "cache:race", []byte("payload"), time.Minute))
+	const racers = 32
+	var wg sync.WaitGroup
+	var winners int32
+	start := make(chan struct{})
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, found, err := c.ConsumeRaw(ctx, "cache:race"); err == nil && found {
+				atomic.AddInt32(&winners, 1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	assert.Equal(t, int32(1), atomic.LoadInt32(&winners), "ConsumeRaw must hand the value to exactly one concurrent consumer")
 }
 
 func TestConditionalETag(t *testing.T) {

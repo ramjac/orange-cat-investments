@@ -18,6 +18,7 @@ import (
 	cachevalkey "github.com/orange-cat-investments/oci/pkg/cache/valkey"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
+	"github.com/orange-cat-investments/oci/pkg/identity/zitadel"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
 	"github.com/orange-cat-investments/oci/pkg/grpcutil"
@@ -34,6 +35,11 @@ type Config struct {
 	ClientTLS        *tls.Config
 	BrokerClient     *alpaca.Client
 	BankClient       *plaid.Client
+	// IdentityClient provisions investor identities in the customer identity
+	// provider during registration. When nil, NewServer builds one from
+	// ZITADEL_MANAGEMENT_BASE_URL / ZITADEL_ORG_ID / ZITADEL_MANAGEMENT_TOKEN;
+	// when those are unset registration falls back to session-only onboarding.
+	IdentityClient *zitadel.Client
 	BlobStore        blobstoreS3.Store
 	UpstreamTimeout  time.Duration
 	PolicyEngine     *policy.Engine
@@ -53,6 +59,7 @@ type Server struct {
 	publisher       message.Publisher
 	brokerClient    *alpaca.Client
 	bankClient      *plaid.Client
+	identityClient  *zitadel.Client
 	blobStore       blobstoreS3.Store
 	defaultFelineID string
 	upstreamTimeout time.Duration
@@ -121,11 +128,19 @@ func NewServer(cfg Config) *Server {
 			logger.Info("Customer BLL connected to S3 blobStore")
 		}
 	}
+	identityClient := cfg.IdentityClient
+	if identityClient == nil {
+		if client := zitadel.NewFromEnv(); client != nil {
+			identityClient = client
+			logger.Info("Customer BLL investor identity provisioning enabled (ZITADEL User v2beta API)")
+		}
+	}
 	s := &Server{
 		logger:          logger,
 		publisher:       cfg.Publisher,
 		brokerClient:    cfg.BrokerClient,
 		bankClient:      cfg.BankClient,
+		identityClient:  identityClient,
 		blobStore:       blobStore,
 		defaultFelineID: cfg.DefaultFelineID,
 		upstreamTimeout: upstreamTimeout,
@@ -261,6 +276,10 @@ func (s *Server) SetBrokerClient(c *alpaca.Client) {
 
 func (s *Server) SetBankClient(c *plaid.Client) {
 	s.bankClient = c
+}
+
+func (s *Server) SetIdentityClient(c *zitadel.Client) {
+	s.identityClient = c
 }
 
 func (s *Server) SetBlobStore(bs blobstoreS3.Store) {

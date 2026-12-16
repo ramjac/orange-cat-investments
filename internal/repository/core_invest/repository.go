@@ -177,6 +177,10 @@ type StreamBacktestRepository interface {
 	ListBacktestRuns(ctx context.Context, limit, offset int32) ([]*BacktestRun, error)
 	CreateBacktestRun(ctx context.Context, run *BacktestRun) (*BacktestRun, error)
 	UpdateBacktestRunResults(ctx context.Context, id string, status string, results string) (*BacktestRun, error)
+	// GetAllocationStrategyIDByRef resolves a strategy reference (UUID primary
+	// key or exact strategy name) to its allocation strategy UUID, because
+	// backtest_runs.strategy_id is a UUID foreign key.
+	GetAllocationStrategyIDByRef(ctx context.Context, ref string) (string, error)
 }
 
 type OrderDepositRepository interface {

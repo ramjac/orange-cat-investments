@@ -51,8 +51,8 @@ func (s *coreInvestService) UpdateCameraStreamStatus(ctx context.Context, camera
 	return s.repo.UpdateCameraStreamStatus(ctx, cameraAssetID, status)
 }
 
-func (s *coreInvestService) StartBacktestRun(ctx context.Context, strategyID string, startDate, endDate time.Time, parameters string) (*core_invest.BacktestRun, error) {
-	if strategyID == "" {
+func (s *coreInvestService) StartBacktestRun(ctx context.Context, strategyRef string, startDate, endDate time.Time, parameters string) (*core_invest.BacktestRun, error) {
+	if strategyRef == "" {
 		return nil, errors.New("strategy_id is required")
 	}
 	if endDate.Before(startDate) {
@@ -60,6 +60,14 @@ func (s *coreInvestService) StartBacktestRun(ctx context.Context, strategyID str
 	}
 	if parameters == "" {
 		parameters = "{}"
+	}
+
+	// backtest_runs.strategy_id is a UUID foreign key into
+	// core_invest.allocation_strategies, so the caller-supplied reference
+	// (UUID primary key or exact strategy name) must resolve before insert.
+	strategyID, err := s.repo.GetAllocationStrategyIDByRef(ctx, strategyRef)
+	if err != nil {
+		return nil, err
 	}
 
 	run := &core_invest.BacktestRun{
