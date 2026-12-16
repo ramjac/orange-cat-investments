@@ -1813,7 +1813,10 @@ async function retryInitialDeposit() {
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken.value,
-        'Idempotency-Key': generateIdempotencyKey()
+        // Reuse the key from the original attempt: a failed fetch may mean the
+        // deposit was accepted but the response was lost, and a fresh key would
+        // bypass the BFF replay protection and debit the bank twice.
+        'Idempotency-Key': pendingInitialDeposit.value.idempotencyKey || generateIdempotencyKey()
       },
       body: JSON.stringify({
         portfolio_id: pendingInitialDeposit.value.portfolioId,
@@ -2111,6 +2114,9 @@ async function handleRegisterCustomer() {
       // the freshly created zero-balance portfolio.
       const portfolioId = data.result?.portfolio_id;
       if (initialDeposit > 0 && portfolioId) {
+        // One idempotency key for the whole lifetime of this initial deposit:
+        // it is retained in the retry banner and reused on every retry.
+        const initialDepositKey = generateIdempotencyKey();
         try {
           const depRes = await fetch('/api/v1/customer/deposits', {
             method: 'POST',
@@ -2118,7 +2124,7 @@ async function handleRegisterCustomer() {
             headers: {
               'Content-Type': 'application/json',
               'X-CSRF-Token': csrfToken.value,
-              'Idempotency-Key': generateIdempotencyKey()
+              'Idempotency-Key': initialDepositKey
             },
             body: JSON.stringify({
               portfolio_id: portfolioId,
@@ -2132,8 +2138,9 @@ async function handleRegisterCustomer() {
           }
         } catch (depErr) {
           // Surface the funding failure separately from account creation and
-          // keep portfolio and amount so the customer can retry explicitly.
-          pendingInitialDeposit.value = { portfolioId, amountUsd: initialDeposit, error: depErr.message };
+          // keep portfolio, amount, and the idempotency key so the customer can
+          // retry explicitly without risking a duplicate debit.
+          pendingInitialDeposit.value = { portfolioId, amountUsd: initialDeposit, idempotencyKey: initialDepositKey, error: depErr.message };
           showToast(`Account created, but the initial deposit of $${initialDeposit} failed: ${depErr.message}. Retry it from the banner.`);
         }
       }
