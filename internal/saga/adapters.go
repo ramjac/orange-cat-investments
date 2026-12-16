@@ -230,7 +230,11 @@ func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, assi
 			}
 			if _, err := a.client.CreateAsset(ctx, snipeit.NewAssetRequest{
 				Name:           assetName,
-				AssetTag:       fmt.Sprintf("MBP-%s", shortEmployeeID(employeeID)),
+				// Asset tags must stay unique in Snipe-IT. The first 12 hex
+				// characters of a UUIDv7 are only the millisecond timestamp, so
+				// employees created in the same millisecond would collide on a
+				// truncated tag; keep the full normalized employee ID instead.
+				AssetTag:       fmt.Sprintf("MBP-%s", normalizedEmployeeID(employeeID)),
 				ModelID:        pool.Model.ID,
 				AssignedUser:   user.ID,
 				CheckoutToUser: true,
@@ -255,8 +259,12 @@ func snipeUsername(assignment HardwareAssignment) string {
 	return "emp-" + shortEmployeeID(assignment.EmployeeID)
 }
 
+func normalizedEmployeeID(id string) string {
+	return strings.NewReplacer("-", "", ":", "").Replace(id)
+}
+
 func shortEmployeeID(id string) string {
-	hex := strings.NewReplacer("-", "", ":", "").Replace(id)
+	hex := normalizedEmployeeID(id)
 	if len(hex) > 12 {
 		return hex[:12]
 	}

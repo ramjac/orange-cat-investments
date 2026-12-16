@@ -274,7 +274,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{}})
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/users":
 				w.WriteHeader(http.StatusCreated)
-				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": snipeit.User{ID: 7, Username: "marcus.elise", EmployeeNum: "emp-104"}})
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": snipeit.User{ID: 7, Username: "marcus.elise", EmployeeNum: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0d3c"}})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
 				w.WriteHeader(http.StatusOK)
 				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{}})
@@ -298,7 +298,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 					t.Errorf("decode created asset payload: %v", err)
 				}
 				w.WriteHeader(http.StatusCreated)
-				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": map[string]any{"id": 202, "asset_tag": "MBP-emp-104", "name": "MacBook Pro 16"}})
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": map[string]any{"id": 202, "asset_tag": "MBP-0194f3a27c5e7abc9d1f4e2b8a6f0d3c", "name": "MacBook Pro 16"}})
 			default:
 				http.NotFound(w, r)
 			}
@@ -309,7 +309,7 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		adapter := NewSnipeITHardwareAdapter(client)
 
 		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{
-			EmployeeID: "emp-104",
+			EmployeeID: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0d3c",
 			FirstName:  "Marcus",
 			LastName:   "Elise",
 			Email:      "marcus@oci.local",
@@ -319,6 +319,10 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, assets, 3)
 		require.NotNil(t, createdPayload)
+		// The tag must keep the full normalized UUIDv7, not the 12-hex
+		// millisecond-timestamp prefix (same-millisecond employees would
+		// otherwise receive identical asset tags).
+		assert.Equal(t, "MBP-0194f3a27c5e7abc9d1f4e2b8a6f0d3c", createdPayload["asset_tag"])
 		assert.Equal(t, float64(7), createdPayload["assigned_user"])
 		assert.Equal(t, "user", createdPayload["checkout_to_type"])
 		assert.Equal(t, float64(5), createdPayload["model_id"])
