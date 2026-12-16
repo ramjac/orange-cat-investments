@@ -2459,9 +2459,11 @@ func (r *Registry) createRickPersona() *Persona {
 					if err != nil {
 						return nil, err
 					}
-					ok := resp.StatusCode == http.StatusOK
+					// 409 means a same-employee saga is already in flight (idempotent
+					// duplicate webhook); the in-flight run covers this request.
+					ok := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict
 					mailDetail := ""
-					if ok && client.MailpitURL() != "" {
+					if resp.StatusCode == http.StatusOK && client.MailpitURL() != "" {
 						// Correlate with the expected onboarding subject and
 						// the new hire's identity in the body.
 						msg, mailErr := client.WaitForNewMailpitMessage(ctx, "to:rick.newhire@oci.local", knownMail, 6*time.Second,
