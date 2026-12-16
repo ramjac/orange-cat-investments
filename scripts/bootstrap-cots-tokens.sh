@@ -11,7 +11,8 @@ set -euo pipefail
 # (FRAPPE_API_KEY/SECRET, FORGEJO_API_TOKEN, SNIPEIT_API_TOKEN,
 # SNIPEIT_DEPLOY_ASSET_ID) and by the COTS apps themselves (FRAPPE_ADMIN_PASSWORD).
 #
-# What it does, per environment (oci-core / oci-dev / all):
+# What it does (credential sync always covers both consumer environments,
+# oci-core and oci-dev, because the minted credentials are shared):
 #   1. Forgejo: ensures the machine user 'oci-bll' exists, mints a fresh
 #      access token, and removes superseded 'oci-bll-cots-*' tokens.
 #   2. ERPNext/Frappe HR: ensures a Frappe site exists for each instance
@@ -32,7 +33,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/bootstrap-cots-tokens.sh                          # status + defaults (both envs)
-#   ./scripts/bootstrap-cots-tokens.sh --env oci-core           # single environment
+#   ./scripts/bootstrap-cots-tokens.sh --env oci-core           # accepted, but sync covers both envs (shared creds)
 #   ./scripts/bootstrap-cots-tokens.sh --frappe-admin-password PW
 #   ./scripts/bootstrap-cots-tokens.sh --grafana-admin-password PW
 #
@@ -99,6 +100,13 @@ case "${ENV_TARGET}" in
         exit 2
         ;;
 esac
+# The COTS credentials are single shared secrets (rotated and the previous
+# tokens revoked on every run), so the KV sync always covers both consumer
+# environments regardless of --env; the flag is kept for call-site
+# compatibility and noted at sync time.
+if [[ "${ENV_TARGET}" != "all" ]]; then
+    echo "NOTE: COTS credentials are shared; syncing all consumer environments (not just '${ENV_TARGET}')."
+fi
 
 command -v kubectl >/dev/null 2>&1 || {
     echo "ERROR: kubectl is required to bootstrap COTS tokens." >&2
@@ -651,7 +659,11 @@ echo "[5/5] Syncing credentials into OpenBao and triggering ESO refresh..."
 kv_merge_put secret/oci-internal/config \
     "FRAPPE_ADMIN_PASSWORD=${FRAPPE_ADMIN_PW}" \
     "SNIPEIT_ADMIN_PASSWORD=${SNIPER_ADMIN_PW}"
-for ns in $(case "${ENV_TARGET}" in all) echo oci-core oci-dev ;; *) echo "${ENV_TARGET}" ;; esac); do
+# Sync every consumer environment: the Forgejo and Snipe-IT tokens are
+# shared credentials that this run just rotated (previous tokens revoked),
+# so writing only to the --env target would strand the other environment
+# with revoked credentials and break its COTS integrations.
+for ns in oci-core oci-dev; do
     kv_merge_put "secret/${ns}/config" \
         "FRAPPE_API_KEY=${FRAPPE_API_KEY}" \
         "FRAPPE_API_SECRET=${FRAPPE_API_SECRET}" \
