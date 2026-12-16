@@ -121,6 +121,7 @@ func (d *Driver) Run(ctx context.Context) (*Summary, error) {
 				default:
 				}
 
+				actionStart := time.Now()
 				res, err := act.Execute(personaCtx, d.client)
 				if err != nil {
 					res = &ActionResult{
@@ -146,6 +147,7 @@ func (d *Driver) Run(ctx context.Context) (*Summary, error) {
 				}
 
 				summary.TotalActions++
+				latencyMS := float64(time.Since(actionStart).Microseconds()) / 1000.0
 				if res.Success {
 					summary.Successes++
 				} else {
@@ -161,6 +163,18 @@ func (d *Driver) Run(ctx context.Context) (*Summary, error) {
 						"success", res.Success,
 						"status", res.StatusCode,
 						"details", res.Details,
+						"latency_ms", latencyMS,
+					)
+				} else {
+					// Emit one compact line per action so success-path latency
+					// percentiles stay extractable from worker logs in
+					// non-verbose runs (details payloads stay out of the log).
+					d.logger.Info("action result",
+						"action", res.ActionName,
+						"persona", res.PersonaID,
+						"success", res.Success,
+						"status", res.StatusCode,
+						"latency_ms", latencyMS,
 					)
 				}
 
