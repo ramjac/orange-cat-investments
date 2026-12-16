@@ -84,6 +84,13 @@ build_one() {
         buildah copy "${ctr}" "${REPO_ROOT}/${src}" "${dst}"
     fi
 
+    # db-migrate ships its SQL migrations alongside the binary, matching the
+    # per-app Dockerfile (which COPYs scripts/migrations into the image).
+    if [[ "${name}" == "db-migrate" ]]; then
+        [[ -d "${REPO_ROOT}/scripts/migrations" ]] || { echo "ERROR: db-migrate: scripts/migrations not found" >&2; buildah rm "${ctr}" >/dev/null 2>&1; return 1; }
+        buildah copy "${ctr}" "${REPO_ROOT}/scripts/migrations" "/app/scripts/migrations"
+    fi
+
     local config_args=(
         --user nonroot:nonroot
         --workingdir /app
@@ -94,6 +101,7 @@ build_one() {
         --label "org.opencontainers.image.source=${dir}"
     )
     [[ -n "${port}" ]] && config_args+=(--port "${port}")
+    [[ "${name}" == "db-migrate" ]] && config_args+=(--env "MIGRATIONS_DIR=/app/scripts/migrations")
     buildah config "${config_args[@]}" "${ctr}"
 
     local tag local_ref
