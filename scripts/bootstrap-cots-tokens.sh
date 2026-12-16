@@ -165,18 +165,20 @@ kv_merge_put() {
     else
         current="${probe}"
     fi
-    merged="$(printf '%s' "${current}" | NEW_PAIRS="$*" python3 -c '
-import json, os, sys
+    # The KEY=VALUE pairs are passed as individual argv entries (not a
+    # whitespace-joined env string) so values containing spaces survive
+    # intact.
+    merged="$(printf '%s' "${current}" | python3 -c '
+import json, sys
 doc = json.load(sys.stdin)
 data = doc.get("data", {})
 if "data" in data and isinstance(data["data"], dict):
     data = data["data"]
-for pair in os.environ["NEW_PAIRS"].split():
+for pair in sys.argv[1:]:
     key, _, val = pair.partition("=")
     data[key] = val
 print(json.dumps(data))
-'
-)"
+' "$@")"
     printf '%s' "${merged}" | bao_authed bao kv put "${path}" - >/dev/null
     echo "  merged $(printf '%s\n' "$@" | grep -o '^[A-Z_]*=' | tr -d '=' | tr '\n' ' ')into ${path}"
 }
