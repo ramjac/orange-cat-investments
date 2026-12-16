@@ -432,12 +432,15 @@ func (r *Registry) createAliceTriggerOnboardingSagaAction() Action {
 			if err != nil {
 				return nil, err
 			}
+			// 409 means a same-employee saga is already in flight (idempotent
+			// duplicate webhook); the in-flight run covers this request.
+			resp200orInFlight := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict
 			return &ActionResult{
 				PersonaID:   "emp-human-alice",
 				PersonaName: "Alice Vance",
 				ActionName:  "alice_trigger_onboarding_saga",
 				Endpoint:    endpoint,
-				Success:     resp.StatusCode == http.StatusOK,
+				Success:     resp200orInFlight,
 				StatusCode:  resp.StatusCode,
 				Details:     fmt.Sprintf("Onboarding saga webhook result: %s", string(bytes)),
 				Timestamp:   time.Now().UTC(),
@@ -770,12 +773,14 @@ func (r *Registry) createAliceOffboardEmployeeAction() Action {
 			if err != nil {
 				return nil, err
 			}
+			// 409 means a same-employee saga is already in flight (idempotent
+			// duplicate webhook); the in-flight run covers this request.
 			return &ActionResult{
 				PersonaID:   "emp-human-alice",
 				PersonaName: "Alice Vance",
 				ActionName:  "alice_offboard_employee",
 				Endpoint:    endpoint,
-				Success:     resp.StatusCode == http.StatusOK,
+				Success:     resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict,
 				StatusCode:  resp.StatusCode,
 				Details:     fmt.Sprintf("Executed offboarding engine: %s", string(bytes)),
 				Timestamp:   time.Now().UTC(),

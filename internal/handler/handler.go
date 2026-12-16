@@ -299,6 +299,8 @@ func writeGRPCError(w http.ResponseWriter, op string, err error, fallbackStatus 
 		httpStatus = http.StatusBadRequest
 	case codes.PermissionDenied:
 		httpStatus = http.StatusForbidden
+	case codes.AlreadyExists:
+		httpStatus = http.StatusConflict
 	case codes.Unauthenticated:
 		httpStatus = http.StatusUnauthorized
 	}

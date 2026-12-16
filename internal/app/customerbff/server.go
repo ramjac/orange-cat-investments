@@ -287,6 +287,8 @@ func writeGRPCErrorWithLogger(logger *slog.Logger, op string, w http.ResponseWri
 		httpStatus = http.StatusForbidden
 	case codes.NotFound:
 		httpStatus = http.StatusNotFound
+	case codes.AlreadyExists:
+		httpStatus = http.StatusConflict
 	case codes.FailedPrecondition:
 		httpStatus = http.StatusUnprocessableEntity
 	case codes.Unavailable:

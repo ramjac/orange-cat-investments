@@ -352,6 +352,71 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body any) 
 	return req, nil
 }
 
+// execute performs a Snipe-IT API round trip with bounded retry on HTTP
+// 429. Snipe-IT throttles concurrent API callers (rate-limit middleware
+// rejects the request before any handler runs, so replaying a 429 is safe
+// for reads and writes alike); under concurrent onboarding/offboarding
+// sagas the throttle fires routinely. The retry delay honors the
+// Retry-After header when present, falls back to capped exponential
+// backoff otherwise, and stays small enough to fit inside the caller's
+// request budget (the sagas run synchronously under an ~10s HTTP/gRPC
+// deadline), so a throttled call converges instead of failing the saga
+// fail-closed.
+func (c *Client) execute(ctx context.Context, method, path string, body any) (*http.Response, []byte, error) {
+	const (
+		maxAttempts    = 4
+		baseRetryDelay = 250 * time.Millisecond
+		maxRetryDelay  = 2500 * time.Millisecond
+	)
+	for attempt := 1; ; attempt++ {
+		httpReq, err := c.newRequest(ctx, method, path, body)
+		if err != nil {
+			return nil, nil, err
+		}
+		resp, err := c.httpClient.Do(httpReq)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to execute Snipe-IT %s %s request: %w", method, path, err)
+		}
+		respBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("failed to read Snipe-IT %s %s response: %w", method, path, readErr)
+		}
+		if resp.StatusCode != http.StatusTooManyRequests || attempt == maxAttempts {
+			return resp, respBytes, nil
+		}
+		delay := parseRetryAfter(resp.Header.Get("Retry-After"))
+		if delay <= 0 {
+			delay = baseRetryDelay << (attempt - 1)
+		}
+		if delay > maxRetryDelay {
+			delay = maxRetryDelay
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// parseRetryAfter decodes the Retry-After header as either delta-seconds
+// or an HTTP date, returning 0 when the header is absent or unusable.
+func parseRetryAfter(value string) time.Duration {
+	if value == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(value); err == nil && secs >= 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		if d := time.Until(when); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
 // CheckoutAsset checks out an IT asset to a Snipe-IT user.
 func (c *Client) CheckoutAsset(ctx context.Context, req CheckoutRequest) (*Asset, error) {
 	if req.AssetID == 0 || req.AssignedUserID == 0 {
@@ -365,18 +430,10 @@ func (c *Client) CheckoutAsset(ctx context.Context, req CheckoutRequest) (*Asset
 		"note":             req.Note,
 	}
 
-	httpReq, err := c.newRequest(ctx, http.MethodPost, path, payload)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodPost, path, payload)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT CheckoutAsset request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("snipe-it CheckoutAsset returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -403,18 +460,10 @@ func (c *Client) CheckinAsset(ctx context.Context, assetID int64, req CheckinReq
 		"note": req.Note,
 	}
 
-	httpReq, err := c.newRequest(ctx, http.MethodPost, path, payload)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodPost, path, payload)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT CheckinAsset request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("snipe-it CheckinAsset returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -439,18 +488,10 @@ func (c *Client) FindUserByEmployeeNum(ctx context.Context, employeeNum string) 
 	}
 
 	path := "/api/v1/users?employee_num=" + url.QueryEscape(employeeNum)
-	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT FindUserByEmployeeNum request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snipe-it FindUserByEmployeeNum returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -489,18 +530,10 @@ func (c *Client) EnsureUser(ctx context.Context, spec UserSpec) (*User, error) {
 		payload["jobtitle"] = spec.JobTitle
 	}
 
-	httpReq, err := c.newRequest(ctx, http.MethodPost, "/api/v1/users", payload)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodPost, "/api/v1/users", payload)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT EnsureUser request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("snipe-it EnsureUser returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -530,18 +563,10 @@ func (c *Client) GetAsset(ctx context.Context, assetID int64) (*AssetDetail, err
 	}
 
 	path := fmt.Sprintf("/api/v1/hardware/%d", assetID)
-	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT GetAsset request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snipe-it GetAsset returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -593,18 +618,10 @@ func (c *Client) CreateAsset(ctx context.Context, req NewAssetRequest) (*Asset, 
 		payload["note"] = req.Note
 	}
 
-	httpReq, err := c.newRequest(ctx, http.MethodPost, "/api/v1/hardware", payload)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodPost, "/api/v1/hardware", payload)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT CreateAsset request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("snipe-it CreateAsset returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -642,17 +659,10 @@ func (c *Client) resolveDefaultStatusID(ctx context.Context) (int64, error) {
 		return cached, nil
 	}
 
-	httpReq, err := c.newRequest(ctx, http.MethodGet, "/api/v1/statuslabels?limit=100", nil)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodGet, "/api/v1/statuslabels?limit=100", nil)
 	if err != nil {
 		return 0, err
 	}
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return 0, fmt.Errorf("failed to execute Snipe-IT status label request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("snipe-it status label lookup returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -702,18 +712,10 @@ func (c *Client) ListAssignedAssetsByUser(ctx context.Context, userID int64) ([]
 
 	path := fmt.Sprintf("/api/v1/hardware?assigned_to=%d&assigned_type=%s&limit=%d",
 		userID, url.QueryEscape("App\\Models\\User"), 100)
-	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT ListAssignedAssetsByUser request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snipe-it ListAssignedAssetsByUser returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
@@ -744,18 +746,10 @@ func (c *Client) FindAssetByTag(ctx context.Context, assetTag string) (*Asset, e
 	}
 
 	path := fmt.Sprintf("/api/v1/hardware?asset_tag=%s&limit=%d", url.QueryEscape(assetTag), 100)
-	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	resp, bodyBytes, err := c.execute(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute Snipe-IT FindAssetByTag request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("snipe-it FindAssetByTag returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
