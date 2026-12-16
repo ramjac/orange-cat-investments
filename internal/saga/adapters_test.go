@@ -353,6 +353,94 @@ func TestSnipeITHardwareAdapter(t *testing.T) {
 		assert.Len(t, assets, 3)
 	})
 
+	t.Run("AssignInitialHardware reuses checked-in asset with canonical tag", func(t *testing.T) {
+		var checkoutPayload map[string]any
+		created := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{{ID: 7, Username: "nala.simba", EmployeeNum: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0d99"}}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
+				if r.URL.Query().Get("assigned_to") == "7" {
+					// Offboarding checked the asset in, so nothing is
+					// currently assigned to the user.
+					w.WriteHeader(http.StatusOK)
+					json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{}})
+				} else {
+					// Tag lookup answers with the checked-in asset (the
+					// live build ignores the filter and returns all rows).
+					w.WriteHeader(http.StatusOK)
+					json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{{
+						ID:       90,
+						AssetTag: "MBP-0194f3a27c5e7abc9d1f4e2b8a6f0d99",
+						Model:    snipeit.AssetModel{ID: 5, Name: "MacBook Pro 16 (M3 Max)"},
+					}}})
+				}
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/hardware/90/checkout":
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&checkoutPayload))
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"status": "success"})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/hardware":
+				created = true
+				w.WriteHeader(http.StatusCreated)
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "payload": map[string]any{"id": 91}})
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0d99", RoleTitle: "Developer", Department: "IT"})
+		require.NoError(t, err)
+		assert.Len(t, assets, 3)
+		// Re-onboarding must check the existing asset back out instead of
+		// creating a duplicate that Snipe-IT would reject on the unique
+		// asset tag.
+		assert.False(t, created)
+		require.NotNil(t, checkoutPayload)
+		assert.Equal(t, float64(7), checkoutPayload["assigned_user"])
+		assert.Contains(t, checkoutPayload["note"], "Re-deployment")
+	})
+
+	t.Run("AssignInitialHardware fails closed when canonical tag assigned elsewhere", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/users":
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.User{{ID: 7, Username: "nala.simba", EmployeeNum: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0daa"}}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hardware":
+				if r.URL.Query().Get("assigned_to") == "7" {
+					w.WriteHeader(http.StatusOK)
+					json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{}})
+				} else {
+					w.WriteHeader(http.StatusOK)
+					json.NewEncoder(w).Encode(map[string]any{"rows": []snipeit.Asset{{
+						ID:         90,
+						AssetTag:   "MBP-0194f3a27c5e7abc9d1f4e2b8a6f0daa",
+						AssignedTo: snipeit.AssetAssignment{ID: 9, Type: "user"},
+					}}})
+				}
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		client := snipeit.NewClient(snipeit.Config{BaseURL: server.URL, APIKey: "test-key", DefaultAssetID: 101})
+		adapter := NewSnipeITHardwareAdapter(client)
+
+		assets, err := adapter.AssignInitialHardware(ctx, HardwareAssignment{EmployeeID: "0194f3a2-7c5e-7abc-9d1f-4e2b8a6f0daa", RoleTitle: "Developer", Department: "IT"})
+		require.Error(t, err)
+		assert.Nil(t, assets)
+		assert.Contains(t, err.Error(), "already assigned to another user")
+	})
+
 	t.Run("AssignInitialHardware fails closed when Snipe-IT is down", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)

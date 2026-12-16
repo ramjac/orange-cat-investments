@@ -263,6 +263,59 @@ func TestSnipeITClient_ListAssignedAssetsByUser_FiltersLiveObjectShape(t *testin
 	assert.Equal(t, "nala.simba", assets[0].AssignedTo.Username)
 }
 
+func TestSnipeITClient_FindAssetByTag(t *testing.T) {
+	t.Run("matches live shape when the list filter is ignored", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v1/hardware", r.URL.Path)
+			q := r.URL.Query()
+			assert.Equal(t, "MBP-018f3a9ae99970008000000000000099", q.Get("asset_tag"))
+			// The in-cluster build ignores the filter and answers with
+			// every asset, including the checked-in one (assigned_to null).
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"total":3,"rows":[
+				{"id":3,"asset_tag":"MBP-018f3a9ae99970008000000000000099","name":"Laptop",
+				 "model":{"id":1,"name":"MBP 16"},
+				 "status_label":{"id":2,"name":"Ready to Deploy","status_type":"deployable"},
+				 "created_at":{"datetime":"2026-12-15 18:56:56","formatted":"2026-12-15 06:56 PM"},
+				 "assigned_to":null},
+				{"id":4,"asset_tag":"MBP-018f3a9ae00570008000000000000005","name":"Laptop",
+				 "model":{"id":1,"name":"MBP 16"},
+				 "assigned_to":{"id":5,"username":"rick.newhire","name":"Rick Newhire","type":"App\\Models\\User"}}]}`))
+		}))
+		defer server.Close()
+
+		client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+
+		asset, err := client.FindAssetByTag(context.Background(), "MBP-018f3a9ae99970008000000000000099")
+		require.NoError(t, err)
+		require.NotNil(t, asset)
+		assert.Equal(t, int64(3), asset.ID)
+		assert.Zero(t, asset.AssignedTo.OwnerID())
+	})
+
+	t.Run("returns nil when no asset carries the tag", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"total":1,"rows":[
+				{"id":1,"asset_tag":"MBP-DEPLOY-POOL","name":"Pool","model":{"id":1,"name":"MBP 16"},"assigned_to":null}]}`))
+		}))
+		defer server.Close()
+
+		client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+
+		asset, err := client.FindAssetByTag(context.Background(), "MBP-missing")
+		require.NoError(t, err)
+		assert.Nil(t, asset)
+	})
+
+	t.Run("empty tag is rejected", func(t *testing.T) {
+		client := NewClient(Config{BaseURL: "http://127.0.0.1:1", APIKey: "snipe-key"})
+		asset, err := client.FindAssetByTag(context.Background(), "")
+		require.Error(t, err)
+		assert.Nil(t, asset)
+	})
+}
+
 func TestSnipeITClient_CheckinAsset_RejectsSaveFailedStatus(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

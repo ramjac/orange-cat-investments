@@ -735,6 +735,49 @@ func (c *Client) ListAssignedAssetsByUser(ctx context.Context, userID int64) ([]
 	return assigned, nil
 }
 
+// FindAssetByTag looks up a hardware asset by its exact asset tag. Some
+// Snipe-IT builds ignore list filters, so rows are matched client-side as
+// well. It returns (nil, nil) when no asset carries the tag.
+func (c *Client) FindAssetByTag(ctx context.Context, assetTag string) (*Asset, error) {
+	if assetTag == "" {
+		return nil, errors.New("asset_tag cannot be empty")
+	}
+
+	path := fmt.Sprintf("/api/v1/hardware?asset_tag=%s&limit=%d", url.QueryEscape(assetTag), 100)
+	httpReq, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute Snipe-IT FindAssetByTag request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("snipe-it FindAssetByTag returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+	if err := checkEnvelope(bodyBytes, "error"); err != nil {
+		return nil, fmt.Errorf("snipe-it FindAssetByTag rejected: %w", err)
+	}
+
+	var res struct {
+		Rows []Asset `json:"rows"`
+	}
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("failed to decode assets list response: %w", err)
+	}
+
+	for i := range res.Rows {
+		if res.Rows[i].AssetTag == assetTag {
+			return &res.Rows[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // CreateAssetRecoveryTicket resolves the Snipe-IT user mapped to the
 // workforce employee, checks in every asset currently assigned to that user
 // (the live offboarding mutation), and returns a recovery summary.

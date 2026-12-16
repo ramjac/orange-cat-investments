@@ -217,30 +217,56 @@ func (a *SnipeITHardwareAdapter) AssignInitialHardware(ctx context.Context, assi
 			return nil, fmt.Errorf("snipe-it assigned asset lookup failed: %w", err)
 		}
 		if len(existing) == 0 {
-			pool, err := a.client.GetAsset(ctx, poolAssetID)
-			if err != nil {
-				return nil, fmt.Errorf("snipe-it deploy-pool asset lookup failed: %w", err)
-			}
-			if pool.Model == nil || pool.Model.ID == 0 {
-				return nil, fmt.Errorf("snipe-it deploy-pool asset %d has no model", poolAssetID)
-			}
-			assetName := pool.Name
-			if assetName == "" {
-				assetName = pool.Model.Name
-			}
-			if _, err := a.client.CreateAsset(ctx, snipeit.NewAssetRequest{
-				Name:           assetName,
-				// Asset tags must stay unique in Snipe-IT. The first 12 hex
-				// characters of a UUIDv7 are only the millisecond timestamp, so
-				// employees created in the same millisecond would collide on a
-				// truncated tag; keep the full normalized employee ID instead.
-				AssetTag:       fmt.Sprintf("MBP-%s", normalizedEmployeeID(employeeID)),
-				ModelID:        pool.Model.ID,
-				AssignedUser:   user.ID,
-				CheckoutToUser: true,
-				Note:           fmt.Sprintf("Initial hardware deployment for %s (%s)", assignment.RoleTitle, assignment.Department),
-			}); err != nil {
-				return nil, fmt.Errorf("snipe-it hardware provisioning failed: %w", err)
+			// Asset tags must stay unique in Snipe-IT. The first 12 hex
+			// characters of a UUIDv7 are only the millisecond timestamp, so
+			// employees created in the same millisecond would collide on a
+			// truncated tag; keep the full normalized employee ID instead.
+			assetTag := fmt.Sprintf("MBP-%s", normalizedEmployeeID(employeeID))
+			// Offboarding checks assets in without deleting them, and
+			// Snipe-IT keeps asset tags unique for the asset's life, so a
+			// re-triggered onboarding must reuse the employee's existing
+			// checked-in asset instead of failing on the uniqueness rule.
+			if prior, err := a.client.FindAssetByTag(ctx, assetTag); err != nil {
+				return nil, fmt.Errorf("snipe-it asset tag lookup failed: %w", err)
+			} else if prior != nil {
+				owner := prior.AssignedTo.OwnerID()
+				switch {
+				case owner == user.ID:
+					// Assigned-list lookup raced or filtered it out; the
+					// asset is already checked out to this user.
+				case owner != 0:
+					return nil, fmt.Errorf("snipe-it asset tag %s is already assigned to another user", assetTag)
+				default:
+					if _, err := a.client.CheckoutAsset(ctx, snipeit.CheckoutRequest{
+						AssetID:        prior.ID,
+						AssignedUserID: user.ID,
+						Note:           fmt.Sprintf("Re-deployment of existing hardware for %s (%s)", assignment.RoleTitle, assignment.Department),
+					}); err != nil {
+						return nil, fmt.Errorf("snipe-it hardware re-provisioning failed: %w", err)
+					}
+				}
+			} else {
+				pool, err := a.client.GetAsset(ctx, poolAssetID)
+				if err != nil {
+					return nil, fmt.Errorf("snipe-it deploy-pool asset lookup failed: %w", err)
+				}
+				if pool.Model == nil || pool.Model.ID == 0 {
+					return nil, fmt.Errorf("snipe-it deploy-pool asset %d has no model", poolAssetID)
+				}
+				assetName := pool.Name
+				if assetName == "" {
+					assetName = pool.Model.Name
+				}
+				if _, err := a.client.CreateAsset(ctx, snipeit.NewAssetRequest{
+					Name:           assetName,
+					AssetTag:       assetTag,
+					ModelID:        pool.Model.ID,
+					AssignedUser:   user.ID,
+					CheckoutToUser: true,
+					Note:           fmt.Sprintf("Initial hardware deployment for %s (%s)", assignment.RoleTitle, assignment.Department),
+				}); err != nil {
+					return nil, fmt.Errorf("snipe-it hardware provisioning failed: %w", err)
+				}
 			}
 		}
 	}
