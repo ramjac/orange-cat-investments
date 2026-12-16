@@ -495,7 +495,16 @@ seed_frappe_activity_types "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}" "${FRAPPE_API_KEY
 
 # --- 4. Snipe-IT users, token, deploy-pool asset ----------------------------
 echo "[4/5] Provisioning Snipe-IT machine user, token, and deploy-pool asset..."
-SNIPER_ADMIN_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+# Reuse the published admin password on reruns: the admin account is only
+# created on the first run, so a freshly generated value would never be
+# applied to the live account while the KV sync would overwrite the working
+# credential with an unusable one. (The machine account, by contrast, is
+# reachable only through its Passport token, so its password IS rotated and
+# force-applied on every run.)
+SNIPER_ADMIN_PW="$(kv_field "secret/oci-internal/config" "SNIPEIT_ADMIN_PASSWORD")"
+if [[ -z "${SNIPER_ADMIN_PW}" ]]; then
+    SNIPER_ADMIN_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+fi
 SNIPER_MACHINE_PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
 SNIPE_PROBE="$(kubectl get pod -n oci-internal -l app=snipe-it -o jsonpath='{.items[0].metadata.name}')"
 # Passport personal access tokens need an RSA keypair; the stock image ships
