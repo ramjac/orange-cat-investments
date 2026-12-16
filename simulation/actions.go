@@ -33,6 +33,21 @@ func RandomAction(p *Persona) Action {
 	return Action{}
 }
 
+// tradeRejectedByMedicalHold reports whether an order response is the
+// platform's expected fail-closed rejection while a feline emergency
+// medical hold is active. The customer BLL evaluates the OPA trading
+// policy fail-closed and returns codes.FailedPrecondition, which the
+// customer BFF maps to HTTP 422 (it historically mapped to 400, so both
+// are accepted). Under concurrent simulation load the shared hold is
+// frequently active, so such a rejection is a passing verification of
+// the halt, not a defect.
+func tradeRejectedByMedicalHold(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	return strings.Contains(string(body), "emergency medical hold active")
+}
+
 func (r *Registry) registerAllDefaultPersonas() {
 	r.Register(r.createGarfieldPersona())
 	r.Register(r.createBarnebyPersona())
@@ -1133,7 +1148,7 @@ func (r *Registry) createCarolPersona() *Persona {
 						PersonaName: "Carol Danvers",
 						ActionName:  "carol_execute_automated_trade",
 						Endpoint:    endpoint,
-						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || (resp.StatusCode == http.StatusBadRequest && strings.Contains(string(bytes), "emergency medical hold active")),
+						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || tradeRejectedByMedicalHold(resp.StatusCode, bytes),
 						StatusCode:  resp.StatusCode,
 						Details:     fmt.Sprintf("Executed trade order: %s", string(bytes)),
 						Timestamp:   time.Now().UTC(),
@@ -1630,7 +1645,7 @@ func (r *Registry) createArthurPersona() *Persona {
 						PersonaName: "Arthur Pendelton",
 						ActionName:  "arthur_deposit_investment_capital",
 						Endpoint:    endpoint,
-						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || (resp.StatusCode == http.StatusBadRequest && strings.Contains(string(bytes), "emergency medical hold active")),
+						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || tradeRejectedByMedicalHold(resp.StatusCode, bytes),
 						StatusCode:  resp.StatusCode,
 						Details:     fmt.Sprintf("Deposited capital via trade order: %s", string(bytes)),
 						Timestamp:   time.Now().UTC(),
@@ -2038,7 +2053,7 @@ func (r *Registry) createChloePersona() *Persona {
 					if err != nil {
 						return nil, err
 					}
-					ok := resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || (resp.StatusCode == http.StatusBadRequest && strings.Contains(string(bytes), "emergency medical hold active"))
+					ok := resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || tradeRejectedByMedicalHold(resp.StatusCode, bytes)
 					mailDetail := ""
 					if (resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK) && client.MailpitURL() != "" {
 						// Correlate the confirmation with this specific order.
@@ -2126,7 +2141,7 @@ func (r *Registry) createChloePersona() *Persona {
 						PersonaName: "Chloe Spark",
 						ActionName:  "chloe_take_profit_sell_order",
 						Endpoint:    endpoint,
-						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || (resp.StatusCode == http.StatusBadRequest && strings.Contains(string(bytes), "emergency medical hold active")),
+						Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || tradeRejectedByMedicalHold(resp.StatusCode, bytes),
 						StatusCode:  resp.StatusCode,
 						Details:     fmt.Sprintf("Executed take-profit sell order on post-zoomies cooldown: %s", string(bytes)),
 						Timestamp:   time.Now().UTC(),
