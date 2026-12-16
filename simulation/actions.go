@@ -48,6 +48,14 @@ func tradeRejectedByMedicalHold(statusCode int, body []byte) bool {
 	return strings.Contains(string(body), "emergency medical hold active")
 }
 
+// uniqueDocTitle decorates a document title with a per-invocation
+// suffix so parallel workers never target the same Nextcloud path.
+// Nextcloud answers concurrent writes to one path with a 423 file lock,
+// which the BLL surfaces as 500; unique paths remove the contention.
+func uniqueDocTitle(base string) string {
+	return fmt.Sprintf("%s (%s)", base, uuid.NewString()[:8])
+}
+
 func (r *Registry) registerAllDefaultPersonas() {
 	r.Register(r.createGarfieldPersona())
 	r.Register(r.createBarnebyPersona())
@@ -634,7 +642,7 @@ func (r *Registry) createAlicePublishOnboardingDocAction() Action {
 		Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 			docEndpoint := "/nextcloud/api/v1/documents"
 			docPayload := map[string]any{
-				"title":      "OCI New Employee & Feline Care Onboarding Handbook",
+				"title":      uniqueDocTitle("OCI New Employee & Feline Care Onboarding Handbook"),
 				"content":    "Comprehensive guide on OCI culture, catnip safety compliance, and IT asset allocation.",
 				"author":     "emp-human-alice",
 				"share_with": []string{"emp-human-rick", "emp-human-frank"},
@@ -1456,7 +1464,7 @@ func (r *Registry) createFrankPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					docEndpoint := "/nextcloud/api/v1/documents"
 					docPayload := map[string]any{
-						"title":      "Zero-Trust Microservices & SPIFFE mTLS Security Standard",
+						"title":      uniqueDocTitle("Zero-Trust Microservices & SPIFFE mTLS Security Standard"),
 						"content":    "Architecture decision record on zero-static certificates, cert-manager dynamic reloaders, and Valkey session security.",
 						"author":     "emp-human-frank",
 						"share_with": []string{"emp-human-elise", "emp-human-rick", "emp-human-bob"},
@@ -2627,7 +2635,7 @@ func (r *Registry) createElisePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/nextcloud/api/v1/documents"
 					payload := map[string]any{
-						"title":      "OCI Employee Portal Vue 3 & BFF Architecture Spec",
+						"title":      uniqueDocTitle("OCI Employee Portal Vue 3 & BFF Architecture Spec"),
 						"content":    "Detailed technical breakdown of Vue 3 SPA components, Valkey session caching, and double-submit CSRF headers.",
 						"author":     "emp-human-elise",
 						"share_with": []string{"emp-human-frank", "emp-human-rick"},
@@ -2796,7 +2804,7 @@ func (r *Registry) createMarcusPersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/nextcloud/api/v1/documents"
 					payload := map[string]any{
-						"title":      "ADR 0003: Self-Hosted GitOps, Multi-Stage Packaging & Gated Promotion Pipeline",
+						"title":      uniqueDocTitle("ADR 0003: Self-Hosted GitOps, Multi-Stage Packaging & Gated Promotion Pipeline"),
 						"content":    "Defines multi-stage container builds, local registry caching on localhost:32000, Forgejo Actions runner execution, and live integration testing gate before production promotion.",
 						"author":     "emp-human-marcus",
 						"share_with": []string{"emp-human-elise", "emp-human-frank"},
