@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/orange-cat-investments/oci/internal/saga"
@@ -14,6 +15,36 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// employeeSagaSlot marks whether a saga is currently in flight for one
+// employee.
+type employeeSagaSlot struct {
+	mu   sync.Mutex
+	busy bool
+}
+
+// beginEmployeeSaga acquires the per-employee in-flight gate shared by
+// the onboarding and offboarding entry points. It returns the release
+// function (defer it) and whether the gate was acquired. A concurrent
+// request for the same employee is answered with codes.Already instead
+// of queuing: a duplicate webhook is idempotent, the in-flight run
+// already covers the side effects, and queueing would only push the
+// duplicate past the caller's HTTP deadline.
+func (s *Server) beginEmployeeSaga(employeeID string) (func(), bool) {
+	v, _ := s.employeeSagaSlots.LoadOrStore(employeeID, &employeeSagaSlot{})
+	slot := v.(*employeeSagaSlot)
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.busy {
+		return nil, false
+	}
+	slot.busy = true
+	return func() {
+		slot.mu.Lock()
+		slot.busy = false
+		slot.mu.Unlock()
+	}, true
+}
 
 func (s *Server) GetEmployee(ctx context.Context, in *workforcev1.GetEmployeeRequest) (*workforcev1.GetEmployeeResponse, error) {
 	if in.EmployeeID == "" {
@@ -44,6 +75,14 @@ func (s *Server) OnboardEmployee(ctx context.Context, in *internalbllv1.OnboardE
 	}
 	if s.wfClient == nil {
 		return nil, status.Error(codes.Unavailable, "workforce client not configured")
+	}
+
+	if in.EmployeeID != "" {
+		release, started := s.beginEmployeeSaga(in.EmployeeID)
+		if !started {
+			return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("onboarding saga for employee %s is already in progress", in.EmployeeID))
+		}
+		defer release()
 	}
 
 	s.logger.Info("Executing OnboardingSaga", "first_name", in.FirstName, "type", empType)
@@ -207,6 +246,11 @@ func (s *Server) OffboardEmployee(ctx context.Context, in *internalbllv1.Offboar
 	}); err != nil {
 		return nil, err
 	}
+	release, started := s.beginEmployeeSaga(in.EmployeeID)
+	if !started {
+		return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("offboarding saga for employee %s is already in progress", in.EmployeeID))
+	}
+	defer release()
 	empResp, err := s.wfClient.GetEmployee(ctx, &workforcev1.GetEmployeeRequest{EmployeeID: in.EmployeeID})
 	if err != nil || empResp.Employee == nil {
 		return nil, fmt.Errorf("offboarding engine failed to fetch employee: %w", err)

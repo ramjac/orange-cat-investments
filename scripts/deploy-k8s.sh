@@ -74,9 +74,11 @@ else
 fi
 
 MISSING_IMAGES=()
+IMAGE_CATALOG="$(mktemp)"
 for dir in "${MANIFEST_DIRS[@]}"; do
     if [ ! -d "${REPO_ROOT}/${dir}" ]; then continue; fi
     IMAGES=$(grep -rhoE "localhost:32000/[^\"[:space:]]+" "${REPO_ROOT}/${dir}" | sort -u || true)
+    printf '%s\n' "${IMAGES}" >> "${IMAGE_CATALOG}"
     for image in $IMAGES; do
         temp="${image#localhost:32000/}"; REPO="${temp%:*}"
         TAG="${image##*:}"
@@ -100,6 +102,89 @@ if [ ${#MISSING_IMAGES[@]} -gt 0 ]; then
     echo "Hint: Run scripts/sync-repo-to-forgejo.sh to build and push these images via CI, or build them manually."
     exit 1
 fi
+
+# Phase 18 (7.72): image staleness audit. Deployments run :latest/:prod-stable
+# with IfNotPresent, so the registry happily serves images built from an old
+# commit. Read the VCS revision embedded in each Go image's binary layer and
+# warn when it no longer matches HEAD. Best-effort only: skipped with
+# OCI_SKIP_STALE_IMAGE_CHECK=1 or when python3/git are unavailable.
+if [[ "${OCI_SKIP_STALE_IMAGE_CHECK:-0}" != "1" ]] && command -v python3 >/dev/null 2>&1 && [[ -d "${REPO_ROOT}/.git" ]]; then
+    STALE_REPORT="$(python3 - "${REGISTRY_HOST}" "${REPO_ROOT}" "${IMAGE_CATALOG}" 2>/dev/null <<'PYEOF' || true
+import http.client, io, json, re, subprocess, sys, tarfile
+
+registry, repo, catalog_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def git(*args):
+    return subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+
+head = git("rev-parse", "HEAD").stdout.strip()
+
+with open(catalog_path) as fp:
+    images = {line.strip() for line in fp if line.strip()}
+
+layer_cache = {}
+stale = []
+for img in sorted(images):
+    name, _, tag = img.rpartition(":")
+    if not tag:
+        name, tag = img, "latest"
+    try:
+        conn = http.client.HTTPConnection(registry, 32000, timeout=10)
+        conn.request("GET", f"/v2/{name}/manifests/{tag}", headers={"Accept":
+            "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            continue
+        manifest = json.loads(resp.read())
+    except Exception:
+        continue
+    layer_digest = max(manifest["layers"], key=lambda l: l["size"])["digest"]
+    if layer_digest not in layer_cache:
+        try:
+            conn = http.client.HTTPConnection(registry, 32000, timeout=60)
+            conn.request("GET", f"/v2/{name}/blobs/{layer_digest}")
+            resp = conn.getresponse()
+            layer_cache[layer_digest] = resp.read() if resp.status == 200 else None
+        except Exception:
+            layer_cache[layer_digest] = None
+    if layer_cache[layer_digest] is None:
+        continue
+    revision = None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(layer_cache[layer_digest])) as tf:
+            for member in tf.getmembers():
+                if member.isfile() and member.size > 500_000:
+                    text = tf.extractfile(member).read().decode("latin-1")
+                    idx = text.find("vcs.revision")
+                    if idx >= 0:
+                        candidate = text[idx + 13:idx + 53].strip()
+                        if git("cat-file", "-t", candidate).stdout.strip() == "commit":
+                            revision = candidate
+                            break
+    except Exception:
+        pass
+    if revision is None or revision == head:
+        continue  # not a Go binary image, or already current
+    if git("merge-base", "--is-ancestor", revision, "HEAD").returncode == 0:
+        behind = git("rev-list", "--count", f"{revision}..HEAD").stdout.strip()
+        stale.append(f"{img}: built from {revision[:12]} ({behind} commits behind HEAD)")
+    else:
+        stale.append(f"{img}: built from {revision[:12]} (not an ancestor of HEAD)")
+
+for line in stale:
+    print(line)
+PYEOF
+)"
+    if [[ -n "${STALE_REPORT}" ]]; then
+        echo "WARNING: The following registry images appear STALE (built from an older commit):"
+        while IFS= read -r line; do
+            echo "  - ${line}"
+        done <<< "${STALE_REPORT}"
+        echo "Hint: run scripts/build-oci-images.sh <app> to rebuild from the current checkout, then evict the superseded node images and rollout restart the affected deployments."
+        echo ""
+    fi
+fi
+rm -f "${IMAGE_CATALOG}"
 echo "Pre-flight checks passed."
 echo ""
 echo "1. Checking Kubernetes cluster connectivity..."

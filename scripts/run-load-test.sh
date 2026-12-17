@@ -44,7 +44,14 @@ if command -v kubectl >/dev/null 2>&1 && ! kubectl top nodes >/dev/null 2>&1; th
 fi
 
 SIMULATOR_BIN="/tmp/simulator"
-if [[ ! -x "${SIMULATOR_BIN}" ]]; then
+sim_stale=1
+if [[ -x "${SIMULATOR_BIN}" ]]; then
+    # Rebuild whenever any simulation source is newer than the cached binary,
+    # so a stale driver cannot silently run an old build.
+    newest_src=$(find "${REPO_ROOT}/simulation" -name '*.go' -newer "${SIMULATOR_BIN}" 2>/dev/null | head -1)
+    [[ -z "${newest_src}" ]] && sim_stale=0
+fi
+if [[ "${sim_stale}" -eq 1 ]]; then
     echo "Building simulation driver binary..."
     if command -v go >/dev/null 2>&1; then
         go build -o "${SIMULATOR_BIN}" "${REPO_ROOT}/simulation/cmd/simulator"
