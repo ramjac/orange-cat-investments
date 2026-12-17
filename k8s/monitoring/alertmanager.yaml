@@ -1,0 +1,134 @@
+# ==============================================================================
+# Prometheus Alertmanager: Mailpit SMTP & Critical On-Call Webhooks (Phase 14 / 7.57)
+# ==============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+  labels:
+    app: alertmanager
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+      smtp_smarthost: 'mailpit-service.oci-internal.svc.cluster.local:1025'
+      smtp_from: 'alertmanager@oci.local'
+      smtp_require_tls: false
+
+    route:
+      receiver: 'mailpit-ops'
+      group_by: ['alertname', 'namespace', 'tier']
+      group_wait: 10s
+      group_interval: 30s
+      repeat_interval: 2h
+      routes:
+        - matchers:
+            - 'severity="critical"'
+          receiver: 'critical-oncall'
+
+    receivers:
+      - name: 'mailpit-ops'
+        email_configs:
+          - to: 'ops-alerts@oci.local'
+            send_resolved: true
+            require_tls: false
+
+      - name: 'critical-oncall'
+        email_configs:
+          - to: 'oncall-critical@oci.local'
+            send_resolved: true
+            require_tls: false
+        webhook_configs:
+          - url: 'http://oci-employee-bff-service.oci-core.svc.cluster.local:8081/api/v1/employee/incidents/broadcast'
+            send_resolved: true
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/secrets/internal/INTERNAL_SERVICE_KEY
+          - url: 'http://oci-pebble-proxy-service.oci-core.svc.cluster.local:8082/api/v1/ops/pebble/incidents/broadcast'
+            send_resolved: true
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/secrets/internal/INTERNAL_SERVICE_KEY
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: monitoring
+  labels:
+    app: alertmanager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          args:
+            - "--config.file=/etc/alertmanager/alertmanager.yml"
+            - "--storage.path=/alertmanager"
+          ports:
+            - containerPort: 9093
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9093
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9093
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/alertmanager
+              readOnly: true
+            - name: storage-volume
+              mountPath: /alertmanager
+            - name: internal-auth-secret
+              mountPath: /etc/secrets/internal
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: config-volume
+          configMap:
+            name: alertmanager-config
+        - name: storage-volume
+          emptyDir: {}
+        - name: internal-auth-secret
+          secret:
+            secretName: alertmanager-secrets
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager-service
+  namespace: monitoring
+  labels:
+    app: alertmanager
+spec:
+  ports:
+    - port: 9093
+      targetPort: 9093
+      name: http
+  selector:
+    app: alertmanager

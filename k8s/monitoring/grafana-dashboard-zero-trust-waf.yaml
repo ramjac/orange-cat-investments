@@ -1,0 +1,180 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-zero-trust-waf
+  namespace: monitoring
+  labels:
+    app: grafana
+    oci.dashboard: "true"
+data:
+  oci-zero-trust-security.json: |
+    {
+      "id": null,
+      "uid": "oci-zero-trust-security",
+      "title": "Zero-Trust Security & WAF",
+      "tags": ["oci", "security", "waf", "opa", "spiffe", "audit"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "time": { "from": "now-1h", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Coraza WAF Blocked Requests (Total)",
+          "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" } }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(oci_waf_blocked_requests_total) or vector(0)",
+              "legendFormat": "Blocked"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "OPA Policy Denials (Total)",
+          "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(oci_authz_policy_evaluations_total{decision=\"deny\"}) or vector(0)",
+              "legendFormat": "OPA Denials"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "ops.audit_logs Hash-Chain Valid",
+          "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [
+                { "type": "value", "options": { "1": { "text": "VALID", "color": "green" }, "0": { "text": "BROKEN", "color": "red" } } }
+              ]
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min(oci_audit_chain_valid)",
+              "legendFormat": "Chain Status"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "OpenBao Unsealed Status",
+          "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": {
+            "defaults": {
+              "mappings": [
+                { "type": "value", "options": { "1": { "text": "UNSEALED", "color": "green" }, "0": { "text": "SEALED", "color": "red" } } }
+              ]
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "min(vault_core_unsealed)",
+              "legendFormat": "OpenBao"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Coraza OWASP CRS WAF Blocks by Category & Rule ID",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (category, rule_id, target) (rate(oci_waf_blocked_requests_total[2m]))",
+              "legendFormat": "{{category}} (rule {{rule_id}} / {{target}})"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Embedded OPA Policy Evaluations (Allow vs. Deny)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (policy, action, decision) (rate(oci_authz_policy_evaluations_total[2m]))",
+              "legendFormat": "{{policy}} / {{action}} [{{decision}}]"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "SPIFFE SVID & CA Bundle Hot-Reloads / Peer SAN Denials",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (kind, status) (oci_pki_spiffe_reloads_total)",
+              "legendFormat": "reload {{kind}} ({{status}})"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(oci_pki_spiffe_auth_denials_total)",
+              "legendFormat": "SPIFFE SAN denials"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "ops.audit_logs Append Velocity & Verified Records",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (action) (rate(oci_audit_records_appended_total[5m]))",
+              "legendFormat": "append/s {{action}}"
+            },
+            {
+              "refId": "B",
+              "expr": "max(oci_audit_verified_records)",
+              "legendFormat": "verified records"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "type": "logs",
+          "title": "Live Security, WAF & OPA Denial Audit Logs (Loki)",
+          "gridPos": { "h": 8, "w": 24, "x": 0, "y": 21 },
+          "datasource": { "type": "loki", "uid": "loki-uid" },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "{namespace=~\"oci-core|oci-dev\"} |~ \"WAF blocked|OPA .* policy denied|SPIFFE|audit\""
+            }
+          ]
+        }
+      ]
+    }

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -174,20 +175,36 @@ func (h *GatewayHandler) SubmitAck(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		IncidentID  string `json:"incident_id"`
-		Title       string `json:"title"`
-		Category    string `json:"category"`
-		Severity    string `json:"severity"`
-		RoomZone    string `json:"room_zone"`
-		Description string `json:"description"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid incident payload"}`, http.StatusBadRequest)
-		return
-	}
+type incidentBroadcastRequest struct {
+	IncidentID  string `json:"incident_id"`
+	Title       string `json:"title"`
+	Category    string `json:"category"`
+	Severity    string `json:"severity"`
+	RoomZone    string `json:"room_zone"`
+	Description string `json:"description"`
+}
 
+type alertmanagerWebhookPayload struct {
+	Version string `json:"version"`
+	Status  string `json:"status"`
+	Alerts  []struct {
+		Status      string            `json:"status"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
+		Fingerprint string            `json:"fingerprint"`
+	} `json:"alerts"`
+}
+
+func firstNonEmptyAlertField(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (h *GatewayHandler) createIncidentAlertAndTicket(r *http.Request, req incidentBroadcastRequest) (*opsv1.ITTicket, error) {
 	ticketID := req.IncidentID
 	if ticketID == "" {
 		ticketID = fmt.Sprintf("inc-%d", time.Now().UnixNano())
@@ -217,11 +234,6 @@ func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.
 		desc = fmt.Sprintf("[Workforce Incident ID: %s] %s", req.IncidentID, req.Description)
 	}
 
-	if h.bllClient == nil {
-		http.Error(w, "internal-bll client unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
 	h.recordAlertCreatedAt(ticketID, time.Now().UTC())
 	_, _ = h.bllClient.CreateAlert(r.Context(), &opsv1.CreateAlertRequest{
 		TicketID: ticketID,
@@ -240,9 +252,7 @@ func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.
 		IsUrgent:       true,
 	})
 	if err != nil {
-		h.logger.Error("failed to create incident alert ticket for pebble", "error", err)
-		http.Error(w, `{"error":"failed to create incident alert"}`, http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 
 	created := ticketResp.Ticket
@@ -265,6 +275,69 @@ func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.
 	}
 
 	h.logger.Info("registered workplace incident alert for Pebble wearable push", "ticket_id", created.TicketID, "severity", severity)
+	return created, nil
+}
+
+func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.Request) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil || len(bodyBytes) == 0 {
+		http.Error(w, `{"error":"invalid incident payload"}`, http.StatusBadRequest)
+		return
+	}
+
+	if h.bllClient == nil {
+		http.Error(w, "internal-bll client unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	var amPayload alertmanagerWebhookPayload
+	if err := json.Unmarshal(bodyBytes, &amPayload); err == nil && (len(amPayload.Alerts) > 0 || (amPayload.Version != "" && amPayload.Alerts != nil)) {
+		var lastCreated *opsv1.ITTicket
+		firingCount := 0
+		for _, a := range amPayload.Alerts {
+			if strings.ToLower(strings.TrimSpace(a.Status)) != "firing" {
+				continue
+			}
+			incidentReq := incidentBroadcastRequest{
+				IncidentID:  "am-" + firstNonEmptyAlertField(a.Fingerprint, a.Labels["alertname"], fmt.Sprintf("%d", time.Now().UnixNano())),
+				Title:       firstNonEmptyAlertField(a.Annotations["summary"], a.Labels["alertname"], "Prometheus Alert Firing"),
+				Category:    "software",
+				Severity:    firstNonEmptyAlertField(a.Labels["severity"], "critical"),
+				RoomZone:    firstNonEmptyAlertField(a.Labels["namespace"], a.Labels["tier"], "monitoring"),
+				Description: firstNonEmptyAlertField(a.Annotations["description"], a.Annotations["summary"], "Automated Alertmanager alert"),
+			}
+			created, createErr := h.createIncidentAlertAndTicket(r, incidentReq)
+			if createErr != nil {
+				h.logger.Error("failed to create alertmanager incident alert ticket for pebble", "error", createErr)
+				http.Error(w, `{"error":"failed to create incident alert"}`, http.StatusInternalServerError)
+				return
+			}
+			lastCreated = created
+			firingCount++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if firingCount == 0 {
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ignored_resolved", "alerts_processed": 0})
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(lastCreated)
+		return
+	}
+
+	var req incidentBroadcastRequest
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		http.Error(w, `{"error":"invalid incident payload"}`, http.StatusBadRequest)
+		return
+	}
+
+	created, err := h.createIncidentAlertAndTicket(r, req)
+	if err != nil {
+		h.logger.Error("failed to create incident alert ticket for pebble", "error", err)
+		http.Error(w, `{"error":"failed to create incident alert"}`, http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -272,11 +345,11 @@ func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.
 }
 
 func requireServiceAuth(next http.HandlerFunc) http.HandlerFunc {
-	expectedKey := os.Getenv("INTERNAL_SERVICE_KEY")
-	if expectedKey == "" {
-		expectedKey = "oci-internal-service-secret"
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		expectedKey := os.Getenv("INTERNAL_SERVICE_KEY")
+		if expectedKey == "" {
+			expectedKey = "oci-internal-service-secret"
+		}
 		token := r.Header.Get("X-Internal-Service-Key")
 		if token == "" {
 			authHeader := r.Header.Get("Authorization")

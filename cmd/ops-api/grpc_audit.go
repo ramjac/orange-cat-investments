@@ -6,6 +6,7 @@ import (
 
 	"github.com/orange-cat-investments/oci/internal/repository/ops"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
+	"github.com/orange-cat-investments/oci/pkg/telemetry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -47,6 +48,7 @@ func (s *OpsGRPCServer) AppendAuditLog(ctx context.Context, in *opsv1.AppendAudi
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "append audit log failed: %v", err)
 	}
+	telemetry.RecordAuditAppend(ctx, in.Action)
 	return &opsv1.AppendAuditLogResponse{Record: toProtoAuditLog(rec)}, nil
 }
 
@@ -55,6 +57,7 @@ func (s *OpsGRPCServer) VerifyAuditChain(ctx context.Context, _ *opsv1.VerifyAud
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "verify audit chain failed: %v", err)
 	}
+	telemetry.RecordAuditChainVerification(ctx, res.Valid, res.VerifiedRecords)
 	return &opsv1.VerifyAuditChainResponse{
 		Valid:           res.Valid,
 		VerifiedRecords: res.VerifiedRecords,

@@ -105,3 +105,69 @@ func TestIncidentBroker_SSEStreamAndBroadcast(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, 0, broker.ClientCount())
 }
+
+func TestIncidentBroker_AlertmanagerV4Webhook(t *testing.T) {
+	broker := NewIncidentBroker(nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/employee/incidents/stream":
+			broker.HandleStream(w, r)
+		case "/api/v1/employee/incidents/broadcast":
+			broker.HandleBroadcast(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/employee/incidents/stream", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	_, _ = reader.ReadString('\n')
+	_, _ = reader.ReadString('\n')
+	_, _ = reader.ReadString('\n')
+
+	require.Eventually(t, func() bool { return broker.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
+
+	// 1. Firing Alertmanager v4 payload translates into OCI SSE incident event
+	firingPayload := `{
+		"version": "4",
+		"status": "firing",
+		"alerts": [{
+			"status": "firing",
+			"fingerprint": "waf942100abc",
+			"labels": {"alertname": "CorazaWAFAttackSpike", "severity": "critical", "namespace": "oci-dev", "tier": "security"},
+			"annotations": {"summary": "Coraza WAF blocked attack burst", "description": "Repeated SQLi attempts blocked by Coraza CRS"}
+		}]
+	}`
+	postResp, err := http.Post(server.URL+"/api/v1/employee/incidents/broadcast", "application/json", bytes.NewBufferString(firingPayload))
+	require.NoError(t, err)
+	defer postResp.Body.Close()
+	assert.Equal(t, http.StatusOK, postResp.StatusCode)
+
+	evLine, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	dataLine, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, evLine, "event: incident")
+	assert.Contains(t, dataLine, `"incident_id":"am-waf942100abc"`)
+	assert.Contains(t, dataLine, `"title":"Coraza WAF blocked attack burst"`)
+	assert.Contains(t, dataLine, `"severity":"critical"`)
+
+	// 2. Resolved-only Alertmanager v4 payload returns 200 OK with alerts_processed=0
+	resolvedPayload := `{"version":"4","status":"resolved","alerts":[{"status":"resolved","fingerprint":"waf942100abc","labels":{"alertname":"CorazaWAFAttackSpike"}}]}`
+	resResp, err := http.Post(server.URL+"/api/v1/employee/incidents/broadcast", "application/json", bytes.NewBufferString(resolvedPayload))
+	require.NoError(t, err)
+	defer resResp.Body.Close()
+	assert.Equal(t, http.StatusOK, resResp.StatusCode)
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resResp.Body).Decode(&body))
+	assert.Equal(t, float64(0), body["alerts_processed"])
+}

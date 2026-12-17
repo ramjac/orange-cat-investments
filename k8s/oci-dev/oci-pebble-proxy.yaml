@@ -57,6 +57,12 @@ spec:
               value: "/etc/tls/certs/tls.key"
             - name: CLIENT_CA_FILE
               value: "/etc/tls/ca/ca.crt"
+            - name: INTERNAL_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: INTERNAL_SERVICE_KEY
+                  optional: true
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs

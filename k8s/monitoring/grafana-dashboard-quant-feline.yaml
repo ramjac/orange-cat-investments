@@ -1,0 +1,188 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-quant-feline
+  namespace: monitoring
+  labels:
+    app: grafana
+    oci.dashboard: "true"
+data:
+  oci-quant-zoomie-habitat.json: |
+    {
+      "id": null,
+      "uid": "oci-quant-zoomie-habitat",
+      "title": "Quantitative Trading, Zoomie Index & Feline Habitat Telemetry",
+      "tags": ["oci", "quant", "trading", "zoomie", "habitat"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "10s",
+      "time": { "from": "now-1h", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "type": "gauge",
+          "title": "Live Zoomie Index Score",
+          "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "min": 0, "max": 100, "unit": "none" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max(oci_feline_zoomie_index)",
+              "legendFormat": "Zoomie Index"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Bracket Order Fills (Total)",
+          "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(oci_trading_bracket_order_fills_total) or vector(0)",
+              "legendFormat": "Bracket Fills"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Emergency Medical Trading Holds",
+          "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(oci_feline_emergency_hold_toggles_total) or vector(0)",
+              "legendFormat": "Hold Toggles"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Care Schedule Updates",
+          "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(oci_feline_care_schedule_updates_total) or vector(0)",
+              "legendFormat": "Care Updates"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Feline Behavioral Events by Activity Type",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (event_type) (rate(oci_feline_behavioral_events_total[2m]))",
+              "legendFormat": "{{event_type}}"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Smart Order Router Execution Latency (p50 / p95 / p99)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.50, sum by (le) (rate(oci_trading_order_execution_latency_milliseconds_bucket[5m])))",
+              "legendFormat": "p50"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(oci_trading_order_execution_latency_milliseconds_bucket[5m])))",
+              "legendFormat": "p95"
+            },
+            {
+              "refId": "C",
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(oci_trading_order_execution_latency_milliseconds_bucket[5m])))",
+              "legendFormat": "p99"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "CV Inference Confidence (p50 / p95) & Investor Onboarding",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.50, sum by (le) (rate(oci_feline_inference_confidence_bucket[5m])))",
+              "legendFormat": "CV Confidence p50"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(oci_feline_inference_confidence_bucket[5m])))",
+              "legendFormat": "CV Confidence p95"
+            },
+            {
+              "refId": "C",
+              "expr": "sum by (success) (rate(oci_customer_onboarding_total[5m]))",
+              "legendFormat": "Onboarding (success={{success}})"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Habitat Environmental Telemetry: HVAC Temp (°C) & Humidity (%)",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "avg by (zone_id) (oci_habitat_temperature_celsius)",
+              "legendFormat": "{{zone_id}} Temp (°C)"
+            },
+            {
+              "refId": "B",
+              "expr": "avg by (zone_id) (oci_habitat_humidity_percent)",
+              "legendFormat": "{{zone_id}} Humidity (%)"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Habitat Ambient Light (Lux) & Acoustic Noise (dB)",
+          "gridPos": { "h": 8, "w": 24, "x": 0, "y": 22 },
+          "datasource": { "type": "prometheus", "uid": "prometheus-uid" },
+          "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "avg by (zone_id) (oci_habitat_light_lux)",
+              "legendFormat": "{{zone_id}} Light (Lux)"
+            },
+            {
+              "refId": "B",
+              "expr": "avg by (zone_id) (oci_habitat_noise_db)",
+              "legendFormat": "{{zone_id}} Noise (dB)"
+            }
+          ]
+        }
+      ]
+    }

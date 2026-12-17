@@ -8,6 +8,7 @@ import (
 	"github.com/orange-cat-investments/oci/pkg/authz/policy"
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
 	"github.com/orange-cat-investments/oci/pkg/grpcutil"
+	"github.com/orange-cat-investments/oci/pkg/telemetry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -18,6 +19,7 @@ func (s *Server) authorizeWorkforce(ctx context.Context, action string, res poli
 	actor, _ := grpcutil.ActorFromIncomingContext(ctx)
 
 	if s.policyEngine == nil {
+		telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.workforce", action, "deny")
 		s.recordAudit(ctx, "authz.policy.denied", "policy", action, map[string]any{
 			"policy":      "oci.authz.workforce",
 			"action":      action,
@@ -41,6 +43,7 @@ func (s *Server) authorizeWorkforce(ctx context.Context, action string, res poli
 	if res.EmployeeID != "" && actor.ActorID != "" && actor.Email != "" {
 		canonical, corrErr := s.lookupWorkforceEmployeeByEmail(ctx, actor.Email)
 		if corrErr != nil {
+			telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.workforce", action, "deny")
 			s.recordAudit(ctx, "authz.policy.denied", "policy", action, map[string]any{
 				"policy":      "oci.authz.workforce",
 				"action":      action,
@@ -64,6 +67,7 @@ func (s *Server) authorizeWorkforce(ctx context.Context, action string, res poli
 		Resource: res,
 	})
 	if err != nil || !dec.Allow {
+		telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.workforce", action, "deny")
 		reason := dec.ReasonSummary()
 		if err != nil && reason == "" {
 			reason = err.Error()
@@ -87,6 +91,7 @@ func (s *Server) authorizeWorkforce(ctx context.Context, action string, res poli
 		})
 		return status.Errorf(codes.PermissionDenied, "policy denied (%s): %s", action, reason)
 	}
+	telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.workforce", action, "allow")
 	return nil
 }
 

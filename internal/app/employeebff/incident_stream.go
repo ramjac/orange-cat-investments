@@ -7,9 +7,30 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
+
+type alertmanagerWebhookPayload struct {
+	Version string `json:"version"`
+	Status  string `json:"status"`
+	Alerts  []struct {
+		Status      string            `json:"status"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
+		Fingerprint string            `json:"fingerprint"`
+	} `json:"alerts"`
+}
+
+func firstNonEmptyIncidentField(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
 
 // IncidentBroker manages active SSE client connections and fans out incident events.
 type IncidentBroker struct {
@@ -131,6 +152,37 @@ func (b *IncidentBroker) HandleBroadcast(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"error": "malformed JSON incident payload",
+		})
+		return
+	}
+
+	var amPayload alertmanagerWebhookPayload
+	if err := json.Unmarshal(body, &amPayload); err == nil && (len(amPayload.Alerts) > 0 || (amPayload.Version != "" && amPayload.Alerts != nil)) {
+		processed := 0
+		for _, a := range amPayload.Alerts {
+			if strings.ToLower(strings.TrimSpace(a.Status)) != "firing" {
+				continue
+			}
+			incidentID := "am-" + firstNonEmptyIncidentField(a.Fingerprint, a.Labels["alertname"], fmt.Sprintf("%d", time.Now().UnixNano()))
+			incident := map[string]any{
+				"incident_id": incidentID,
+				"title":       firstNonEmptyIncidentField(a.Annotations["summary"], a.Labels["alertname"], "Prometheus Alert Firing"),
+				"category":    "infrastructure_alert",
+				"severity":    firstNonEmptyIncidentField(a.Labels["severity"], "critical"),
+				"room_zone":   firstNonEmptyIncidentField(a.Labels["namespace"], a.Labels["tier"], "monitoring"),
+				"description": firstNonEmptyIncidentField(a.Annotations["description"], a.Annotations["summary"], "Automated Alertmanager alert"),
+			}
+			if encoded, mErr := json.Marshal(incident); mErr == nil {
+				b.Broadcast(encoded)
+				processed++
+			}
+		}
+		b.logger.Info("processed Alertmanager webhook for SSE clients", "alerts_processed", processed, "client_count", b.ClientCount())
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":           "broadcasted",
+			"alerts_processed": processed,
+			"client_count":     b.ClientCount(),
 		})
 		return
 	}

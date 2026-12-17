@@ -18,9 +18,12 @@ flowchart LR
     ALLOY -->|"OTLP gRPC"| TEMPO["Grafana Tempo\n(Distributed Traces)"]
     PROMTAIL -->|"Loki Push"| LOKI["Grafana Loki\n(Pod & Host Logs)"]
 
-    GATUS["Gatus (:80 -> status.oci.local)\n19 HTTP & TCP Probes"] -->|"3 Consecutive Failures"| EBFF["Employee BFF Incident Hub\n(SSE + Pebble Watch)"]
+    GATUS["Gatus (:80 -> status.oci.local)\n25 HTTP & TCP Probes"] -->|"3 Consecutive Failures"| EBFF["Employee BFF Incident Hub\n(SSE + Pebble Watch)"]
+    PROM -->|"Firing Alerts"| AM["Alertmanager (:9093)"]
+    AM -->|"SMTP :1025"| MAILPIT["Mailpit (mail.oci.local)"]
+    AM -->|"Critical Webhooks"| EBFF
 
-    PROM & TEMPO & LOKI --> GRAFANA["Grafana Dashboards\n(Trace-to-Logs & Metrics Correlation)"]
+    PROM & TEMPO & LOKI --> GRAFANA["Grafana (grafana.oci.local)\n4 Provisioned Dashboards"]
 ```
 
 ### 1.1 Metrics & OpenTelemetry Business Instrumentation
@@ -29,20 +32,23 @@ flowchart LR
   * Customer & Banking: `oci.customer.onboarding.total`, `oci.customer.bank_linking.total`, `oci.upstream.requests.total` (`service`, `status`).
   * Trading: `oci.trading.order_execution.latency` (ms), `oci.trading.bracket_order_fills.total`.
   * Feline & Care: `oci.feline.behavioral_events.total`, `oci.feline.inference.confidence`, `oci.feline.care_schedule_updates.total`, `oci.feline.emergency_hold_toggles.total`.
-  * Operations & Security: `oci.operational.pebble_mtta.duration` (s), `oci.waf.blocked_requests.total` (`rule_id`, `category`, `target`).
+  * Operations & Security: `oci.operational.pebble_mtta.duration` (s), `oci.waf.blocked_requests.total` (`rule_id`, `category`, `target`), `oci.authz.policy_evaluations.total` (`policy`, `action`, `decision`), `oci.pki.spiffe_reloads.total`, `oci.pki.spiffe_auth_denials.total`, `oci.audit.records_appended.total`, `oci.audit.chain_valid`, `oci.audit.verified_records`, `oci.feline.zoomie_index`, and `oci.habitat.{temperature_celsius,humidity_percent,light_lux,noise_db}`.
   * *CI Contract Check #8:* Every `Record*` helper in `pkg/telemetry/metrics.go` must have at least one non-test caller.
-* **Prometheus Scrape Targets & Alert Rules ([`k8s/monitoring/prometheus.yaml`](../../k8s/monitoring/prometheus.yaml)):**
-  * Scrapes `oci-core` and `oci-dev` RabbitMQ (`:15692`, `/metrics/per-object`), ZITADEL (`/debug/metrics`), Forgejo (`/metrics`), Nextcloud (`nextcloud-exporter:9205`), Meilisearch (`:7700`), `kube-state-metrics`, and kubelet/cAdvisor.
+* **Provisioned Grafana Dashboards (`https://grafana.oci.local`):**
+  * Exposed via Gateway API `HTTPRoute/grafana-http-route` on `oci-edge-gateway` with zero-trust `k8s/monitoring/network-policies.yaml` microsegmentation.
+  * Auto-provisions 4 ConfigMap JSON dashboards: *OCI Platform RED & Multi-Tier Latency* (`oci-red-multi-tier`), *Zero-Trust Security & WAF* (`oci-zero-trust-security`), *Quantitative Trading, Zoomie Index & Feline Habitat Telemetry* (`oci-quant-zoomie-habitat`), and *Stateful Data Plane* (`oci-stateful-data-plane`).
+* **Prometheus Scrape Targets, Alert Rules & Alertmanager ([`k8s/monitoring/prometheus.yaml`](../../k8s/monitoring/prometheus.yaml), [`k8s/monitoring/alertmanager.yaml`](../../k8s/monitoring/alertmanager.yaml)):**
+  * Scrapes `oci-core` and `oci-dev` RabbitMQ (`:15692`), ZITADEL (`/debug/metrics`), Forgejo (`/metrics`), Nextcloud (`:9205`), Meilisearch (`:7700`), PgBackRest (`:9854`), PgBouncer (`:9127`), Garage S3 (`:3903`), OpenBao (`:8200/v1/sys/metrics?format=prometheus`), External Secrets Operator (`:8080`), Envoy Gateway control/data plane (`:19001`), Alertmanager (`:9093`), `kube-state-metrics`, and kubelet/cAdvisor.
   * **Resource Contract (CI Check #10):** `requests.memory: 512Mi`, `limits.memory: 2Gi`, `--storage.tsdb.retention.time=3d`, `--storage.tsdb.retention.size=2GB`.
-  * **30 Alert Rules across 6 categories:** RabbitMQ DLQ/backlog/consumers/memory, COTS latency/auth spikes, node/PVC disk & pod states (`CrashLoopBackOff`, `OOMKilled`, `DeploymentZeroAvailableReplicas`, `StatefulSetReplicasUnavailable`, `ScrapeTargetDown`), backups & cert expiry (`BackupFailedOrStale`, `CertManagerCertExpiringSoon`, `BlackboxSSLCertExpiringSoon`), stateful stores (Valkey, PostgreSQL, Meilisearch), and HTTP `5xx` / upstream error & timeout spikes.
+  * **Alertmanager Notification Routing:** Routes all firing alerts over SMTP to `Mailpit` (`mailpit-service.oci-internal.svc.cluster.local:1025` $\rightarrow$ `https://mail.oci.local`), and routes `severity: critical` alerts to both `oncall-critical@oci.local` and authenticated webhooks on `oci-employee-bff` (SSE banner) and `oci-pebble-proxy` (wearable alert + urgent IT ticket).
 
 ### 1.2 Distributed Tracing & Centralized Logging
 * **Cross-Broker Trace Propagation:** [`pkg/envelope/tracing.go`](../../pkg/envelope/tracing.go) injects W3C `traceparent`/`tracestate` into Watermill `message.Metadata`; [`TraceContextMiddleware`](../../internal/app/worker/tracing_middleware.go) restores parent spans inside `oci-worker`, linking BFF $\rightarrow$ BLL $\rightarrow$ Domain API $\rightarrow$ Outbox $\rightarrow$ RabbitMQ $\rightarrow$ Worker in Grafana Tempo.
 * **Centralized Pod Logs (Loki + Promtail):** [`k8s/logging/promtail.yaml`](../../k8s/logging/promtail.yaml) uses `kubernetes_sd_configs` (`role: pod`) with CRI parsing (`- cri: {}`) to ship `/var/log/pods` logs to Loki indexed by `namespace`, `pod`, `container`, and `app` labels.
 
 ### 1.3 Gatus Service Status (`status.oci.local`)
-* [`k8s/monitoring/gatus.yaml`](../../k8s/monitoring/gatus.yaml) monitors **19 in-cluster endpoints** across `customer-public`, `employee-internal`, and `cots-enterprise` (using HTTP `/healthz` for web/BFF/COTS and `tcp://` probes for mTLS gRPC BLLs/Domain APIs and ERPNext/Frappe).
-* On 3 consecutive probe failures, Gatus triggers a webhook to `oci-employee-bff` (`/api/v1/employee/incidents/broadcast`), surfacing real-time alerts in the Employee Portal and Pebble watches.
+* [`k8s/monitoring/gatus.yaml`](../../k8s/monitoring/gatus.yaml) monitors **25 in-cluster endpoints** across `customer-public`, `employee-internal`, `cots-enterprise`, and `platform-infrastructure` (including `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, and `oci-edge-gateway`).
+* On 3 consecutive probe failures, Gatus triggers an authenticated webhook to `oci-employee-bff` (`/api/v1/employee/incidents/broadcast`), surfacing real-time alerts in the Employee Portal and Pebble watches.
 
 ---
 

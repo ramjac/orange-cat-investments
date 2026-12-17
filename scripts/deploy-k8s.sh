@@ -369,7 +369,7 @@ if kubectl get deployment envoy-gateway -n envoy-gateway-system &>/dev/null; the
         echo "  envoy-gateway is Helm-managed (release ${helm_release}); applying only CRD/GatewayClass/Gateway resources..."
         python3 -c '
 import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway", "EnvoyProxy", "BackendTrafficPolicy")]
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and (d.get("kind") in ("CustomResourceDefinition", "GatewayClass", "Gateway", "EnvoyProxy", "BackendTrafficPolicy") or (d.get("kind") == "Service" and d.get("metadata", {}).get("name") == "oci-edge-gateway-proxy"))]
 print(yaml.safe_dump_all(docs, sort_keys=False))
 ' "${REPO_ROOT}/k8s/ha/lan/tls/gateway.yaml" | kubectl apply -f - || true
     else
@@ -478,8 +478,11 @@ else
     wait_rollout kubectl rollout status deployment/mock-hardware -n external-sim --timeout=120s
 
     echo ""
-    echo "6. Deploying Monitoring & Logging Stacks (Prometheus, Grafana, Loki, Promtail)..."
+    echo "6. Deploying Monitoring & Logging Stacks (Prometheus, Grafana, Alertmanager, Loki, Promtail)..."
     kubectl apply -f "${REPO_ROOT}/k8s/monitoring/"
+    if kubectl get crd externalsecrets.external-secrets.io &>/dev/null; then
+        wait_rollout kubectl wait --for=condition=Ready externalsecret/alertmanager-secrets -n monitoring --timeout=120s
+    fi
     kubectl apply -f "${REPO_ROOT}/k8s/logging/"
 
     echo ""
@@ -489,7 +492,7 @@ fi
 
 echo ""
 echo "Verifying Gateway API HTTPRoute acceptance..."
-ROUTE_NAMESPACES=("oci-core" "oci-internal" "external-sim" "oci-dev")
+ROUTE_NAMESPACES=("oci-core" "oci-internal" "external-sim" "monitoring" "oci-dev")
 if [[ "${PROFILE}" == "dev" || "${PROFILE}" == "staging" ]]; then
     ROUTE_NAMESPACES=("oci-dev" "external-sim")
 elif [[ "${PROFILE}" == "business-only" ]]; then

@@ -398,6 +398,27 @@ spec:
       targetPort: 19001
       protocol: TCP
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oci-edge-gateway-proxy
+  namespace: envoy-gateway-system
+  labels:
+    app: oci-edge-gateway-proxy
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  selector:
+    gateway.envoyproxy.io/owning-gateway-name: oci-edge-gateway
+  ports:
+    - name: https
+      port: 443
+      targetPort: 10443
+      protocol: TCP
+    - name: metrics
+      port: 19001
+      targetPort: 19001
+      protocol: TCP
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata:

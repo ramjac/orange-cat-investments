@@ -443,3 +443,57 @@ func TestAlertCreatedAtCacheBoundingAndPruning(t *testing.T) {
 	assert.True(t, hasActive)
 	handler.alertCreatedAtMu.RUnlock()
 }
+
+func TestPebbleProxy_AlertmanagerV4Webhook(t *testing.T) {
+	t.Setenv("INTERNAL_SERVICE_KEY", "am-test-secret-key")
+	server, _ := setupTestPebbleProxyServer(t)
+
+	firingPayload := `{
+		"version": "4",
+		"status": "firing",
+		"alerts": [{
+			"status": "firing",
+			"fingerprint": "amfp12345",
+			"labels": {"alertname": "CorazaWAFAttackSpike", "severity": "critical", "namespace": "oci-dev", "tier": "security"},
+			"annotations": {"summary": "Coraza WAF attack spike", "description": "Blocked >= 5 SQLi/XSS probes"}
+		}]
+	}`
+
+	// 1. Firing webhook authenticated with Bearer INTERNAL_SERVICE_KEY -> 201 Created
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/ops/pebble/incidents/broadcast", bytes.NewBufferString(firingPayload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer am-test-secret-key")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	// Verify alert is now pending on /ops/pebble/alerts
+	alertsResp, err := http.Get(server.URL + "/ops/pebble/alerts")
+	require.NoError(t, err)
+	defer alertsResp.Body.Close()
+	var alerts []*pebble.PebbleAlertPayload
+	require.NoError(t, json.NewDecoder(alertsResp.Body).Decode(&alerts))
+	found := false
+	for _, a := range alerts {
+		if a.TicketID == "am-amfp12345" {
+			found = true
+			assert.Contains(t, a.Title, "Coraza WAF attack spike")
+			assert.Equal(t, "CRITICAL", a.Priority)
+		}
+	}
+	assert.True(t, found, "expected Alertmanager firing alert am-amfp12345 on Pebble watch alerts endpoint")
+
+	// 2. Resolved-only webhook -> 200 OK without creating duplicate alert
+	resolvedPayload := `{"version":"4","status":"resolved","alerts":[{"status":"resolved","fingerprint":"amfp12345","labels":{"alertname":"CorazaWAFAttackSpike"}}]}`
+	resReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/ops/pebble/incidents/broadcast", bytes.NewBufferString(resolvedPayload))
+	require.NoError(t, err)
+	resReq.Header.Set("Content-Type", "application/json")
+	resReq.Header.Set("Authorization", "Bearer am-test-secret-key")
+	resResp, err := http.DefaultClient.Do(resReq)
+	require.NoError(t, err)
+	defer resResp.Body.Close()
+	assert.Equal(t, http.StatusOK, resResp.StatusCode)
+}

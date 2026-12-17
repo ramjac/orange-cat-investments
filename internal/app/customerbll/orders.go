@@ -106,6 +106,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 		estimatedNotional = in.Quantity * quote
 	}
 	if s.policyEngine == nil {
+		telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.trading", "execute_order", "deny")
 		return nil, status.Error(codes.PermissionDenied, "trading policy engine not initialized")
 	}
 	tradeDec, policyErr := s.policyEngine.EvaluateTrading(ctx, policy.TradingInput{
@@ -130,6 +131,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 		},
 	})
 	if policyErr != nil || !tradeDec.Allow {
+		telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.trading", "execute_order", "deny")
 		reason := tradeDec.ReasonSummary()
 		if policyErr != nil && reason == "" {
 			reason = policyErr.Error()
@@ -155,6 +157,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 		}
 		return nil, status.Error(codes.PermissionDenied, reason)
 	}
+	telemetry.RecordAuthzPolicyEvaluation(ctx, "oci.authz.trading", "execute_order", "allow")
 
 	// 2. Execute order with broker
 	execStart := time.Now()
@@ -485,6 +488,7 @@ func (s *Server) GetZoomieIndex(ctx context.Context, in *customerbllv1.GetZoomie
 			idx = 98.4
 		}
 	}
+	telemetry.RecordZoomieIndex(ctx, idx)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	return &customerbllv1.GetZoomieIndexResponse{
 		ZoomieIndexScore:      idx,

@@ -344,6 +344,10 @@ Orange Cat Investments leverages Valkey 7.2 in namespace `oci-core` (`valkey-ser
 * **Automated Database Migration Runner & `PgBouncer` Transaction Pooling (`7.46`):** Annotated all numbered migrations in `scripts/migrations/*.sql` with `-- +goose Up` / `StatementBegin` / `StatementEnd`, built distroless `cmd/db-migrate` tracking applied versions in `public.goose_db_version`, wired `k8s/oci-core/db-migrate-job.yaml` and `k8s/oci-dev/db-migrate-job.yaml` into `.forgejo/workflows/ci.yaml`, and deployed `PgBouncer` (`edoburu/pgbouncer:v1.23.1-p0`, `pool_mode=transaction`, `max_client_conn=500`, `default_pool_size=25`, `max_prepared_statements=200`, dynamic `pg_shadow` `AUTH_QUERY`) fronting `postgres-core`, `postgres-dev`, and `postgres-internal` (enforced alongside 3-copy SQL parity by Check #35 in `scripts/verify-ci-contracts.sh`).
 * **Automated Wire & REST Contract Testing (`7.47`):** Added root `buf.yaml` (`STANDARD` lint, `FILE` + `WIRE_JSON` breaking) and `buf.gen.yaml`, wired `buf lint`, `buf breaking --against '.git#branch=main'`, and `oasdiff breaking main:api/openapi.yaml api/openapi.yaml` into `.forgejo/workflows/ci.yaml`, and enforced offline Protobuf/OpenAPI compatibility plus negative breaking-change self-tests in Check #36 of `scripts/verify-ci-contracts.sh`.
 
+### 5.33 Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage
+* **Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route (`7.56`):** Exposed `https://grafana.oci.local` via Gateway API `HTTPRoute/grafana-http-route` on `oci-edge-gateway` hardened by default-deny `k8s/monitoring/network-policies.yaml`. Enriched `pkg/telemetry/metrics.go` with OTel instruments for OPA policy evaluations/denials, SPIFFE SVID/CA hot-reloads and SAN denials, `ops.audit_logs` chain integrity/appends, Zoomie Index, and habitat HVAC/Lux/dB telemetry, and auto-provisioned 4 ConfigMap JSON dashboards (`oci-red-multi-tier`, `oci-zero-trust-security`, `oci-quant-zoomie-habitat`, `oci-stateful-data-plane`) validated by Check #48 in `scripts/verify-ci-contracts.sh`.
+* **Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage (`7.57`):** Deployed `k8s/monitoring/alertmanager.yaml` wired to `k8s/monitoring/prometheus.yaml` routing firing alerts to Mailpit (`mailpit-service.oci-internal.svc.cluster.local:1025` $\rightarrow$ `https://mail.oci.local`) and `severity: critical` webhooks to `oci-employee-bff` (SSE banner) and `oci-pebble-proxy` (wearable alert + urgent IT ticket) authenticated via OpenBao/ESO `INTERNAL_SERVICE_KEY` with Alertmanager v4 payload translation. Added `pgbouncer-exporter` (`:9127`) sidecars across `oci-core`/`oci-dev`/`oci-internal`, OpenBao Prometheus telemetry, `Service/oci-edge-gateway-proxy`, 7 new Prometheus scrape jobs + 10 Phase 8–11 alert rules (Envoy `5xx`/xDS NACKs, PgBouncer saturation, Garage S3 health/errors, OpenBao seal / ESO sync errors, Coraza WAF attack spikes, OPA denial spikes), and 6 new Gatus probes (**25 total**: `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, `oci-edge-gateway`) validated by Check #49 in `scripts/verify-ci-contracts.sh`.
+
 ---
 
 ## 6. Home Server Self-Hosting & Quickstart Guide
@@ -812,7 +816,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 13`: steps `7.1`–`7.55`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
+Completed roadmap work (`Phase 1`–`Phase 14`: steps `7.1`–`7.57`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -826,48 +830,18 @@ Completed roadmap work (`Phase 1`–`Phase 13`: steps `7.1`–`7.55`) has been p
 
 ### Execution Phases
 
-1. **Phase 14 — Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage (`7.56`–`7.57`):** Provisioned Grafana executive/SRE dashboards behind `https://grafana.oci.local`, Alertmanager routing to Mailpit and on-call alert hooks, and full Phase 8–11 Prometheus/Gatus coverage.
-   - [ ] **7.56** Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route
-   - [ ] **7.57** Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage
-2. **Phase 15 — Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`):** Vitest + headless Playwright browser E2E suite for both Vue portals, Flutter mobile auth/CSRF & physical Pebble watch PKJS companion readiness, full Forgejo Actions CI gate completion, and turnkey demo workstation + smartphone/physical Pebble close-up camera setup guide.
+1. **Phase 15 — Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`):** Vitest + headless Playwright browser E2E suite for both Vue portals, Flutter mobile auth/CSRF & physical Pebble watch PKJS companion readiness, full Forgejo Actions CI gate completion, and turnkey demo workstation + smartphone/physical Pebble close-up camera setup guide.
    - [ ] **7.58** Vitest Component Tests & Headless Playwright Browser E2E Suite
    - [ ] **7.59** Mobile Field App (`Flutter`) Auth/CSRF Alignment & Physical Pebble Watch Companion Readiness
    - [ ] **7.60** Forgejo Actions CI Pipeline Completion (Envoy HTTPS Sim Gate, Playwright, Flutter & Pebble)
    - [ ] **7.61** Turnkey Demo Workstation Bootstrap, Smartphone + Physical Pebble Camera Setup Guide & Documentation Sync
-3. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
+2. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
    - [ ] **7.62** Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
    - [ ] **7.63** Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
    - [ ] **7.64** Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
    - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
    - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
    - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
-
----
-
-### Phase 14: Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage (`7.56`–`7.57`)
-
-Turns the observability stack into a live, presenter-ready showcase with provisioned dashboards, routed alerts, and complete Phase 8–11 probe coverage.
-
-#### 7.56 Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route
-* **Depends On:** `7.48`, `7.55`.
-* **Current Codebase State:** `k8s/monitoring/grafana.yaml` provisions datasources (`Prometheus`, `Loki`, `Tempo`) with zero dashboards and no `grafana.oci.local` Envoy `HTTPRoute`.
-* **PR Scope:**
-  1. Expose `https://grafana.oci.local` via `HTTPRoute` on `oci-edge-gateway` (with zero-trust `NetworkPolicy` ingress).
-  2. Provision 4 ConfigMap JSON dashboards auto-loaded by Grafana: *OCI Platform RED & Multi-Tier Latency*, *Zero-Trust Security & WAF (`oci_waf_blocked_requests_total`, OPA denials, SPIFFE rotation, `ops.audit_logs` chain)*, *Quantitative Trading, Zoomie Index & Feline Habitat Telemetry*, and *Stateful Data Plane (`PostgreSQL`, `PgBouncer`, `PgBackRest`, `Valkey`, `RabbitMQ`, `Garage` S3)*.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` validates JSON syntax and datasource UIDs across all 4 dashboard ConfigMaps.
-  * [cluster] `https://grafana.oci.local` returns `200 OK` over TLS and `/api/search?type=dash-db` lists all 4 populated dashboards.
-
-#### 7.57 Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage
-* **Depends On:** `7.49`.
-* **Current Codebase State:** `k8s/monitoring/prometheus.yaml` has no `Alertmanager` receiver and lacks scrape/alert rules for Envoy `:19001`, PgBouncer, Garage `:3903`, OpenBao seal / `ExternalSecret` sync failures, and Coraza WAF attack spikes; `k8s/monitoring/gatus.yaml` lacks probes for `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, and `oci-edge-gateway`.
-* **PR Scope:**
-  1. Deploy `Alertmanager` (`k8s/monitoring/alertmanager.yaml`) wired to `prometheus.yaml`, routing firing alerts to `Mailpit` (`mail.oci.local`) and critical webhook alerts to `oci-pebble-proxy` / Employee BFF.
-  2. Add Prometheus scrape jobs and alert rules for Envoy `5xx`/xDS NACKs, PgBouncer saturation, Garage S3 health, OpenBao seal / `ExternalSecret` sync errors, and Coraza WAF block rate spikes.
-  3. Add Gatus probes for `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, and `oci-edge-gateway`.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` validates Prometheus alert rules, Alertmanager routing, and Gatus config.
-  * [cluster] Triggering a WAF attack burst or scaling `mailpit` in staging fires the alert, delivers notification email in `https://mail.oci.local`, and updates `https://status.oci.local`.
 
 ---
 
