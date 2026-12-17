@@ -1,7 +1,7 @@
 # Future Work
 
 Open improvements identified during code review that were deliberately not
-blocked on (non-critical, no active data exposure or invariant violation).
+blocked on (non-critical, no confirmed data exposure or invariant violation).
 Each item lists the problem, where it lives, and the intended fix so a
 follow-up change can be made without re-investigating.
 
@@ -33,5 +33,7 @@ and the HTTP reads are unbounded (`io.ReadAll(resp.Body)` with no
 - Apply the same treatment to the simulation mirror in
   `pkg/cots/sim/snipeit/client.go` if it shares the pattern.
 
-**Status:** Open. No active exposure (internal COTS API, trusted network), so
-this is hardening, not an incident.
+**Status:** Open. The exposure path is live: `internal/saga/adapters.go:213`
+wraps the raw Snipe-IT client error, and `internal/saga/saga.go:298` logs it
+without redaction (CWE-532). No incident has been confirmed, but the
+unredacted leak path exists; trusted-network placement is not the mitigation.

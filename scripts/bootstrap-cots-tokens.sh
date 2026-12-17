@@ -64,7 +64,6 @@ FRAPPE_DB="erpnext"
 FRAPPE_HR_DEPLOY="frappe-hr"
 FRAPPE_HR_SITE="frappe-hr.oci.local"
 FRAPPE_HR_DB="frappe_hr"
-SNIPER_DEPLOY="snipe-it"
 SNIPER_MACHINE_USER="oci_bll"
 SNIPER_ASSET_TAG="MBP-DEPLOY-POOL"
 SNIPER_MODEL_NAME='Apple MacBook Pro 16 (M3 Max)'
@@ -334,6 +333,7 @@ provision_frappe_site() {
         "test -d /home/frappe/frappe-bench/sites/${site} && echo yes || echo no" 2>/dev/null || echo no)"
     if [[ "${has_site}" != "yes" ]]; then
         echo "  creating Frappe site ${site} (db ${db}) on ${deploy}..."
+        # shellcheck disable=SC2016  # $SITE/$DB/$PGPW/$APW expand in the pod's sh
         kubectl exec -n oci-internal "deployment/${deploy}" -- \
             env PGPW="${INT_PG_PASS}" APW="${FRAPPE_ADMIN_PW}" SITE="${site}" DB="${db}" sh -c '
 cd /home/frappe/frappe-bench
@@ -421,6 +421,7 @@ PYEOF
         # The site may predate this bootstrap with an unknown Administrator
         # password; realign it to the bootstrap-managed password and retry.
         echo "  login failed for ${site}; resetting Administrator password and retrying..."
+        # shellcheck disable=SC2016  # $SITE/$APW expand in the pod's sh
         kubectl exec -n oci-internal "deployment/${deploy}" -- \
             env APW="${FRAPPE_ADMIN_PW}" SITE="${site}" sh -c \
             'cd /home/frappe/frappe-bench && bench --site "$SITE" set-admin-password "$APW" >/dev/null 2>&1' || true
@@ -436,10 +437,10 @@ PYEOF
     if [[ "${deploy}" == "${FRAPPE_DEPLOY}" ]]; then
         FRAPPE_API_KEY="${keys%%	*}"
         FRAPPE_API_SECRET="${keys#*	}"
-    else
-        FRAPPE_HR_API_KEY="${keys%%	*}"
-        FRAPPE_HR_API_SECRET="${keys#*	}"
     fi
+    # The Frappe-HR site is provisioned for its own sake; only the
+    # ERPNext Administrator keys are consumed and synced to OpenBao,
+    # so the HR keys obtained above are intentionally dropped.
     echo "  obtained API key for ${site}"
 }
 provision_frappe_site "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}" "${FRAPPE_DB}"
@@ -533,6 +534,7 @@ fi
 # The web installer never runs in-cluster, and CheckForSetup redirects every
 # route to /setup until the settings table has a row. Seed it idempotently
 # (query builder: Eloquent saves silently no-op in CLI tinker context).
+# shellcheck disable=SC2016  # PHP code; $vars expand in PHP, not here
 SNIPE_SETTINGS="$(kubectl exec -n oci-internal "${SNIPE_PROBE}" -- php artisan tinker --execute='
 $db = \Illuminate\Support\Facades\DB::table("settings");
 if ($db->count() === 0) {
@@ -570,6 +572,7 @@ else
 fi
 # The SNIPER_* variables must be set inside the pod (env after the "--"
 # separator); a prefix on the kubectl client would not reach the container.
+# shellcheck disable=SC2016  # PHP code; $vars expand in PHP, not here
 SNIPE_SETUP="$(kubectl exec -i -n oci-internal "${SNIPE_PROBE}" -- \
     env SNIPER_MACHINE_USER="${SNIPER_MACHINE_USER}" SNIPER_ADMIN_USER="admin" \
     SNIPER_ADMIN_PW="${SNIPER_ADMIN_PW}" SNIPER_MACHINE_PW="${SNIPER_MACHINE_PW}" \
