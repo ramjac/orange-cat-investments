@@ -23,7 +23,7 @@ spec:
             - --masterkey
             - "$(ZITADEL_MASTERKEY)"
             - --tlsMode
-            - disabled
+            - external
           ports:
             - containerPort: 8080
               name: http
@@ -73,6 +73,24 @@ spec:
               value: "30m"
             - name: ZITADEL_DATABASE_POSTGRES_MAXCONNIDLETIME
               value: "10m"
+            # Phase 13 (7.53): Configure ZITADEL external domain and first-instance
+            # bootstrap machine user so OIDC endpoints serve https://dev.auth.oci.local
+            # and scripts/bootstrap-zitadel-oidc.sh can provision the OIDC client
+            # and seeded investor accounts without manual console setup.
+            - name: ZITADEL_EXTERNALDOMAIN
+              value: "dev.auth.oci.local"
+            - name: ZITADEL_EXTERNALPORT
+              value: "443"
+            - name: ZITADEL_EXTERNALSECURE
+              value: "true"
+            - name: ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME
+              value: "oci-bootstrap"
+            - name: ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME
+              value: "OCI Bootstrap Service Account"
+            - name: ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE
+              value: "2029-01-01T00:00:00Z"
+            - name: ZITADEL_FIRSTINSTANCE_PATPATH
+              value: "/var/run/zitadel-bootstrap/bootstrap.pat"
             # ZITADEL delivers seeded investor emails (arthur@oci.local,
             # chloe@oci.local) through the oci-internal Mailpit relay.
             - name: SMTP_HOST
@@ -81,6 +99,13 @@ spec:
               value: "mailpit-service.oci-internal.svc.cluster.local:1025"
             - name: ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS
               value: "false"
+            - name: ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROM
+              value: "noreply@oci.local"
+            - name: ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_FROMNAME
+              value: "Orange Cat Investments"
+          volumeMounts:
+            - name: zitadel-bootstrap
+              mountPath: /var/run/zitadel-bootstrap
           startupProbe:
             httpGet:
               path: /debug/healthz
@@ -101,6 +126,9 @@ spec:
             limits:
               cpu: 500m
               memory: 1Gi
+      volumes:
+        - name: zitadel-bootstrap
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

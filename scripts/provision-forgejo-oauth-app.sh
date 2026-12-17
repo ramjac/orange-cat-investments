@@ -96,10 +96,11 @@ else
     fi
 
     echo "Attempting to provision OAuth2 application '${APP_NAME}' via the Forgejo API..."
+    REDIRECT_URIS_JSON=$(REDIRECT_URIS="${REDIRECT_URIS}" python3 -c 'import json,os; print(json.dumps([u.strip() for u in os.environ["REDIRECT_URIS"].split(",") if u.strip()]))')
     CREATE_RESP=$(curl -s -X POST -u "oci-admin:${ADMIN_PWD}" \
         -H "Content-Type: application/json" \
-        -d "{\"name\":\"${APP_NAME}\",\"redirect_uris\":\"${REDIRECT_URIS}\"}" \
-        "http://localhost:${PF_PORT}/api/v1/applications" 2>/dev/null || true)
+        -d "{\"name\":\"${APP_NAME}\",\"redirect_uris\":${REDIRECT_URIS_JSON},\"confidential_client\":true}" \
+        "http://localhost:${PF_PORT}/api/v1/user/applications/oauth2" 2>/dev/null || true)
     kill "${PF_PID}" 2>/dev/null || true
     trap - EXIT
 
@@ -108,8 +109,8 @@ else
         exit 1
     fi
 
-    CLIENT_ID=$(printf '%s' "${CREATE_RESP}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("uid",""))' 2>/dev/null || true)
-    CLIENT_SECRET=$(printf '%s' "${CREATE_RESP}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha1",""))' 2>/dev/null || true)
+    CLIENT_ID=$(printf '%s' "${CREATE_RESP}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("client_id") or d.get("uid",""))' 2>/dev/null || true)
+    CLIENT_SECRET=$(printf '%s' "${CREATE_RESP}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("client_secret") or d.get("sha1",""))' 2>/dev/null || true)
 
     if [[ -z "${CLIENT_ID}" || -z "${CLIENT_SECRET}" ]]; then
         echo "ERROR: the deployed Forgejo build did not accept API-managed OAuth2 application creation." >&2

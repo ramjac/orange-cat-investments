@@ -47,6 +47,10 @@ spec:
           env:
             - name: PORT
               value: "8081"
+            - name: ENV
+              value: "production"
+            - name: SEED_DEV_SESSIONS
+              value: "false"
             - name: VALKEY_ADDR
               value: "valkey-service.oci-core.svc.cluster.local:6379"
             - name: INTERNAL_BLL_URL

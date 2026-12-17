@@ -43,7 +43,9 @@ func (h *AuthHandler) SetForgejoOAuth(cfg ForgejoOAuthConfig, cache cachevalkey.
 
 func (h *AuthHandler) RegisterAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/employee/csrf", h.HandleGetCSRFToken)
-	mux.HandleFunc("POST /api/v1/employee/auth/logout", h.HandleLogout)
+	// Logout changes state, so it stays behind double-submit CSRF validation
+	// to prevent cross-site forced logouts.
+	mux.Handle("POST /api/v1/employee/auth/logout", CSRFProtectMiddleware(http.HandlerFunc(h.HandleLogout)))
 	mux.Handle("GET /api/v1/employee/auth/session", SessionAuthMiddleware(h.store)(http.HandlerFunc(h.HandleGetSession)))
 
 	// Forgejo-authenticated login endpoint (production & dev)
@@ -172,7 +174,7 @@ func (h *AuthHandler) establishForgejoSession(w http.ResponseWriter, r *http.Req
 		Value:    session.SessionID,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   false,
+		Secure:   h.isProd,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  session.ExpiresAt,
 	})
@@ -349,7 +351,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    session.SessionID,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   false,
+		Secure:   h.isProd,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  session.ExpiresAt,
 	})
@@ -409,6 +411,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   h.isProd,
 		MaxAge:   -1,
 	})
 	http.SetCookie(w, &http.Cookie{
@@ -416,6 +419,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   true,
 		MaxAge:   -1,
 	})
 

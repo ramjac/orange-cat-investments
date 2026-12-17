@@ -1879,6 +1879,26 @@ for ns in ("oci-core", "oci-dev"):
         elif om.group(1) != "true":
             errors.append(f"k8s/{ns}/oci-employee-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
 
+# Production employee-bff must set ENV: "production" so self-asserted login stays disabled.
+prod_emp_bff = read("k8s/oci-core/oci-employee-bff.yaml")
+if not re.search(r'-\s*name:\s*ENV\s*\n\s*value:\s*"?production"?', prod_emp_bff):
+    errors.append('k8s/oci-core/oci-employee-bff.yaml must set ENV: "production" (7.54)')
+
+# All 3 Backtesting Workbench strategies must be seeded in all 3 bootstrap SQL copies.
+for sql_path in (
+    "scripts/init.sql",
+    "k8s/oci-core/postgres-core-configmap.yaml",
+    "k8s/oci-dev/postgres-dev-configmap.yaml",
+):
+    sql_txt = read(sql_path)
+    for strat in (
+        "Garfield Zoomies Multiplier",
+        "Nap-time Hedging Strategy",
+        "Tail Flick Volatility Scalper",
+    ):
+        if strat not in sql_txt:
+            errors.append(f"{sql_path} missing allocation strategy seed '{strat}' (7.54)")
+
 if errors:
     for e in errors:
         print("ERROR:", e)

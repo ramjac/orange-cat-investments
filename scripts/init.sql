@@ -785,3 +785,11 @@ INSERT INTO workforce.employees (
     'Executive Operations',
     'active'
 ) ON CONFLICT (email) DO NOTHING;
+
+-- Default Feline Allocation Strategies (referenced by Employee Portal Backtesting Workbench)
+INSERT INTO core_invest.allocation_strategies (strategy_id, name, trigger_activity, action_type, target_asset_symbol, multiplier, is_active)
+VALUES
+    ('018f3a9a-4444-7000-8000-000000000004', 'Garfield Zoomies Multiplier', 'zooming', 'buy', 'AAPL', 1.5000, true),
+    ('018f3a9a-4444-7000-8000-000000000005', 'Nap-time Hedging Strategy', 'napping', 'sell', 'TSLA', 0.7500, true),
+    ('018f3a9a-4444-7000-8000-000000000006', 'Tail Flick Volatility Scalper', 'playful_pounce', 'buy', 'AAPL', 1.2500, true)
+ON CONFLICT (name) DO NOTHING;
