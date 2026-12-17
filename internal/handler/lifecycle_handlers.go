@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type FrappeHRWebhookPayload struct {
@@ -48,6 +50,12 @@ func (h *WorkforceHandler) handleFrappeHRWebhook(w http.ResponseWriter, r *http.
 		FeedingTimes: payload.FeedingTimes,
 	})
 	if err != nil {
+		// A same-employee saga already in flight is an idempotent
+		// duplicate, not a server fault.
+		if status.Code(err) == codes.AlreadyExists {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -97,6 +105,10 @@ func (h *WorkforceHandler) handleOnboardEmployee(w http.ResponseWriter, r *http.
 		StorageQuota: req.StorageQuota,
 	})
 	if err != nil {
+		if status.Code(err) == codes.AlreadyExists {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

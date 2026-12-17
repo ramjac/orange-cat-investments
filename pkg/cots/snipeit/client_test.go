@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -331,4 +332,108 @@ func TestSnipeITClient_CheckinAsset_RejectsSaveFailedStatus(t *testing.T) {
 	asset, err := client.CheckinAsset(context.Background(), 10, CheckinRequest{Note: "recovery"})
 	require.Error(t, err)
 	assert.Nil(t, asset)
+}
+
+func TestSnipeITClient_Retries429HonoringRetryAfter(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"message":"Too many requests. Try again in 0 seconds"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"rows":[{"id":3,"first_name":"Nala"}]}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+	user, err := client.FindUserByEmployeeNum(context.Background(), "emp-1")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	assert.Equal(t, int64(3), user.ID)
+	assert.Equal(t, 2, attempts)
+}
+
+func TestSnipeITClient_Retries429WithoutRetryAfter(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"message":"Too many requests"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"rows":[]}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+	user, err := client.FindUserByEmployeeNum(context.Background(), "emp-1")
+	require.NoError(t, err)
+	assert.Nil(t, user)
+	assert.Equal(t, 2, attempts)
+}
+
+func TestSnipeITClient_429ExhaustsBoundedRetries(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"message":"Too many requests. Try again in 31 seconds"}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+	_, err := client.FindUserByEmployeeNum(context.Background(), "emp-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "429")
+	assert.Equal(t, 4, attempts)
+}
+
+func TestSnipeITClient_NoRetryOnNon429Errors(t *testing.T) {
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"message":"internal error"}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+	_, err := client.GetAsset(context.Background(), 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "500")
+	assert.Equal(t, 1, attempts)
+}
+
+func TestSnipeITClient_429RetryHoldsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"message":"Too many requests. Try again in 60 seconds"}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{BaseURL: server.URL, APIKey: "snipe-key"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.FindUserByEmployeeNum(ctx, "emp-1")
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("execute did not honor context cancellation during the retry wait")
+	}
 }

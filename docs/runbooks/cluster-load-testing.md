@@ -179,25 +179,59 @@ domain_map = {
 }
 
 total = 0
+explicit = 0
+legacy = 0
+parsed = []
 for f in files:
-    prev_time = None
     with open(f) as fp:
         for line in fp:
             if not line.startswith('{'): continue
             try: data = json.loads(line)
             except: continue
-            t_str = data.get('time')
-            if not t_str: continue
-            dt = datetime.datetime.fromisoformat(t_str)
-            action = data.get('action')
-            if action and prev_time is not None:
-                delta_ms = (dt - prev_time).total_seconds() * 1000.0 - 20.0
-                if 0 <= delta_ms < 5000:
-                    action_latencies[action].append(delta_ms)
-                    total += 1
-                    p = action.split('_')[0].lower()
-                    domain_latencies[domain_map.get(p, 'Other')].append(delta_ms)
-            prev_time = dt
+            if data.get('action') is not None and data.get('time'):
+                parsed.append(data)
+
+# Modern simulator runs emit one 'action result' line per action carrying an
+# explicit client-side latency_ms (success AND failure paths). Prefer it.
+# Older logs only carry per-action timestamps for failures, so fall back to
+# the consecutive-line delta heuristic for those.
+for data in parsed:
+    action = data['action']
+    p = action.split('_')[0].lower()
+    latency = data.get('latency_ms')
+    if latency is not None:
+        if 0 <= float(latency) < 5000:
+            action_latencies[action].append(float(latency))
+            domain_latencies[domain_map.get(p, 'Other')].append(float(latency))
+            total += 1
+            explicit += 1
+    elif 'time' in data:
+        prev_time = None
+        dt = datetime.datetime.fromisoformat(data['time'])
+        # Delta heuristic needs ordering, so run it in a separate pass below
+        # only when no explicit latency_ms was found at all.
+        legacy += 1
+
+if explicit == 0 and legacy > 0:
+    for f in files:
+        prev_time = None
+        with open(f) as fp:
+            for line in fp:
+                if not line.startswith('{'): continue
+                try: data = json.loads(line)
+                except: continue
+                t_str = data.get('time')
+                if not t_str: continue
+                dt = datetime.datetime.fromisoformat(t_str)
+                action = data.get('action')
+                if action and prev_time is not None:
+                    delta_ms = (dt - prev_time).total_seconds() * 1000.0 - 20.0
+                    if 0 <= delta_ms < 5000:
+                        action_latencies[action].append(delta_ms)
+                        total += 1
+                        p = action.split('_')[0].lower()
+                        domain_latencies[domain_map.get(p, 'Other')].append(delta_ms)
+                prev_time = dt
 
 def stats(vals):
     s = sorted(vals); n = len(s)

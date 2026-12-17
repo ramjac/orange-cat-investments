@@ -197,7 +197,18 @@ func HandleEmployeeOnboarded(ctx context.Context, logger *slog.Logger, notifier 
 		"Welcome to Orange Cat Investments, %s!\n\nYour employee account (%s) in %s has been provisioned.\nPlease review your onboarding checklist and workstation assignment in the Employee Portal.\n",
 		p.FirstName, p.RoleTitle, p.Department,
 	)
-	return notifier.SendEmail(ctx, recipient, subject, body)
+	if err := notifier.SendEmail(ctx, recipient, subject, body); err != nil {
+		// The onboarding itself already committed; the welcome email is a
+		// non-critical side effect, so log and ACK instead of dead-lettering
+		// the business event (which a re-queue could never redeliver).
+		logger.Error("onboarding email not delivered; event acknowledged without it",
+			"uuid", msg.UUID,
+			"recipient_redacted", redactRecipient(recipient),
+			"error", err,
+		)
+		return nil
+	}
+	return nil
 }
 
 // HandleTradeExecutedEmail sends a trade execution confirmation email to the customer.
@@ -221,7 +232,18 @@ func HandleTradeExecutedEmail(ctx context.Context, logger *slog.Logger, notifier
 		"Your %s order (%s) for %.4f shares of %s was processed at $%.2f (status: %s).\nPortfolio: %s\nExecuted At: %s\n",
 		strings.ToUpper(p.Side), p.OrderID, p.Quantity, strings.ToUpper(p.Symbol), p.Price, p.Status, p.PortfolioID, p.ExecutedAt,
 	)
-	return notifier.SendEmail(ctx, recipient, subject, body)
+	if err := notifier.SendEmail(ctx, recipient, subject, body); err != nil {
+		// The trade already executed at the broker; the confirmation email is
+		// a non-critical side effect, so log and ACK instead of dead-lettering
+		// the business event.
+		logger.Error("trade confirmation email not delivered; event acknowledged without it",
+			"uuid", msg.UUID,
+			"recipient_redacted", redactRecipient(recipient),
+			"error", err,
+		)
+		return nil
+	}
+	return nil
 }
 
 // HandleACHSettledEmail sends an ACH settlement confirmation email when an ACH settlement event arrives.
@@ -250,7 +272,18 @@ func HandleACHSettledEmail(ctx context.Context, logger *slog.Logger, notifier *S
 		"Your ACH transfer (%s) for portfolio %s has settled ($%.2f) at %s.\n",
 		p.TransferID, p.PortfolioID, p.AmountUSD, p.SettledAt.UTC().Format(time.RFC3339),
 	)
-	return notifier.SendEmail(ctx, recipient, subject, body)
+	if err := notifier.SendEmail(ctx, recipient, subject, body); err != nil {
+		// The ACH settlement already committed; the confirmation email is a
+		// non-critical side effect, so log and ACK instead of dead-lettering
+		// the business event.
+		logger.Error("ach settlement email not delivered; event acknowledged without it",
+			"uuid", msg.UUID,
+			"recipient_redacted", redactRecipient(recipient),
+			"error", err,
+		)
+		return nil
+	}
+	return nil
 }
 
 func sanitizeSMTPHeader(v string) string {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/ThreeDotsLabs/watermill/message"
@@ -85,6 +86,11 @@ type Server struct {
 	// append failed; auditRelay re-delivers them until ops-api accepts them.
 	auditRecorder *auditintent.Recorder
 	auditRelay    *auditintent.Relay
+
+	// employeeSagaSlots holds one in-flight gate per employee ID so that
+	// concurrent onboarding/offboarding runs for the same employee never
+	// interleave (see beginEmployeeSaga).
+	employeeSagaSlots sync.Map
 }
 
 // Config configures optional COTS and saga dependencies for the Internal BLL server.

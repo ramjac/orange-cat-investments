@@ -478,6 +478,8 @@ func (b *EmployeeBFF) handleGRPCError(w http.ResponseWriter, op string, err erro
 		httpStatus = http.StatusForbidden
 	case codes.Unauthenticated:
 		httpStatus = http.StatusUnauthorized
+	case codes.AlreadyExists:
+		httpStatus = http.StatusConflict
 	case codes.Unavailable:
 		httpStatus = http.StatusServiceUnavailable
 	case codes.DeadlineExceeded:

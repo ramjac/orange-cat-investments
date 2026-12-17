@@ -194,3 +194,85 @@ func TestSMTPNotifier_OnboardingAndTradeEmails_CWE532Redaction(t *testing.T) {
 	assert.Contains(t, logs, "a***@oci.local")
 	assert.Contains(t, logs, "skipping ach settled email")
 }
+
+func TestSMTPNotifier_EmailFailureAcknowledgesBusinessEvent(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	// Point the notifier at a closed port so every dial fails.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	notifier := NewSMTPNotifier(deadAddr, "noreply@oci.local", logger)
+
+	onboardEnv := envelope.NewEventEnvelope(context.Background(), "evt-onb-2", envelope.TopicEmployeeOnboarded, "emp-2", envelope.EmployeeOnboardedPayload{
+		EmployeeID:   "emp-2",
+		EmployeeType: "human",
+		FirstName:    "Dana",
+		Email:        "dana@oci.local",
+		RoleTitle:    "Ops Analyst",
+		Department:   "Operations",
+	})
+	onboardBytes, err := json.Marshal(onboardEnv)
+	require.NoError(t, err)
+
+	// A transient SMTP outage must not fail the business event: the handler
+	// ACKs (nil) so watermill does not route the already-committed domain
+	// event to the dead-letter queue.
+	require.NoError(t, HandleEmployeeOnboarded(context.Background(), logger, notifier, message.NewMessage("evt-onb-2", onboardBytes)))
+	require.NoError(t, HandleTradeExecutedEmail(context.Background(), logger, notifier, message.NewMessage("evt-trd-2", tradeEventBytes("evt-trd-2"))))
+	require.NoError(t, HandleACHSettledEmail(context.Background(), logger, notifier, message.NewMessage("evt-ach-3", achEventBytes("evt-ach-3"))))
+
+	logs := logBuf.String()
+	assert.Contains(t, logs, "onboarding email not delivered; event acknowledged without it")
+	assert.Contains(t, logs, "trade confirmation email not delivered; event acknowledged without it")
+	assert.Contains(t, logs, "ach settlement email not delivered; event acknowledged without it")
+	// CWE-532: the failure logs carry redacted recipients only.
+	assert.NotContains(t, logs, "dana@oci.local")
+	assert.NotContains(t, logs, "chloe@oci.local")
+	assert.NotContains(t, logs, "arthur@oci.local")
+}
+
+func TestSMTPNotifier_MalformedEnvelopeStillFailsHandler(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	addr, _ := startTestSMTPServer(t)
+	notifier := NewSMTPNotifier(addr, "noreply@oci.local", logger)
+
+	// Poison payloads bypass the log-and-ACK policy and must still surface
+	// as handler errors so the poison middleware dead-letters them.
+	require.Error(t, HandleEmployeeOnboarded(context.Background(), logger, notifier, message.NewMessage("evt-bad-1", []byte("not-json"))))
+	require.Error(t, HandleTradeExecutedEmail(context.Background(), logger, notifier, message.NewMessage("evt-bad-2", []byte("not-json"))))
+	require.Error(t, HandleACHSettledEmail(context.Background(), logger, notifier, message.NewMessage("evt-bad-3", []byte("not-json"))))
+}
+
+func tradeEventBytes(eventID string) []byte {
+	env := envelope.NewEventEnvelope(context.Background(), eventID, envelope.TopicTradeExecuted, "ord-2", envelope.TradeExecutedPayload{
+		OrderID:       "ord-2",
+		CustomerID:    "cust-1",
+		CustomerEmail: "chloe@oci.local",
+		PortfolioID:   "port-1",
+		Symbol:        "NVDA",
+		Side:          "buy",
+		Quantity:      10,
+		Price:         120.0,
+		Status:        "filled",
+		ExecutedAt:    time.Now().UTC().Format(time.RFC3339),
+	})
+	b, _ := json.Marshal(env)
+	return b
+}
+
+func achEventBytes(eventID string) []byte {
+	env := envelope.NewEventEnvelope(context.Background(), eventID, envelope.TopicACHSettled, "tr-3", ACHSettledPayload{
+		TransferID:    "tr-3",
+		CustomerID:    "cust-arthur",
+		CustomerEmail: "arthur@oci.local",
+		PortfolioID:   "port-2",
+		AmountUSD:     100.00,
+		Status:        "settled",
+		SettledAt:     time.Now().UTC(),
+	})
+	b, _ := json.Marshal(env)
+	return b
+}
