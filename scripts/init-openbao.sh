@@ -401,6 +401,19 @@ HCL
         echo "WARNING: no existing PgBackRest cipher pass for oci-dev; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         DEV_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
+    # oci-dev gets its OWN internal service key: reusing the oci-core key would
+    # let anyone holding the development secret authenticate production
+    # incident broadcasts through the employee portal /api/ route. Preserve an
+    # independently provisioned dev key; only monitoring's production webhook
+    # credentials need to match oci-core.
+    DEV_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/oci-dev/config" "INTERNAL_SERVICE_KEY")"
+    if [[ -z "${DEV_INTERNAL_SVC_KEY}" ]]; then
+        DEV_INTERNAL_SVC_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "INTERNAL_SERVICE_KEY" "")
+    fi
+    if [[ -z "${DEV_INTERNAL_SVC_KEY}" || "${DEV_INTERNAL_SVC_KEY}" == "${CORE_INTERNAL_SVC_KEY}" ]]; then
+        echo "Provisioning a dedicated oci-dev INTERNAL_SERVICE_KEY (separate from oci-core)."
+        DEV_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
 
     kv_merge_put secret/oci-dev/config \
         DATABASE_URL="postgres://${DEV_PG_USER}:${DEV_PG_PASS}@postgres-dev-service.oci-dev.svc.cluster.local:5432/${DEV_PG_DB}?sslmode=disable" \
@@ -425,7 +438,7 @@ HCL
         PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" \
-        INTERNAL_SERVICE_KEY="${CORE_INTERNAL_SVC_KEY}"
+        INTERNAL_SERVICE_KEY="${DEV_INTERNAL_SVC_KEY}"
 
     kv_merge_put secret/external-sim/dev \
         RABBITMQ_URL="amqp://${DEV_RMQ_USER}:${DEV_RMQ_PASS}@rabbitmq-service.oci-dev.svc.cluster.local:5672/" \
