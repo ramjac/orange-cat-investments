@@ -17,6 +17,13 @@ class OTAJob {
     this.completedAt,
   });
 
+  static DateTime? _parseTimestamp(dynamic raw) {
+    if (raw is String && raw.trim().isNotEmpty) {
+      return DateTime.parse(raw.trim());
+    }
+    return null;
+  }
+
   factory OTAJob.fromJson(Map<String, dynamic> json) {
     return OTAJob(
       jobId: json['job_id'] as String,
@@ -24,8 +31,9 @@ class OTAJob {
       releaseId: json['release_id'] as String,
       status: json['status'] as String,
       errorMessage: json['error_message'] as String?,
-      scheduledAt: DateTime.parse(json['scheduled_at'] as String),
-      completedAt: json['completed_at'] != null ? DateTime.parse(json['completed_at'] as String) : null,
+      scheduledAt: _parseTimestamp(json['scheduled_at']) ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      completedAt: _parseTimestamp(json['completed_at']),
     );
   }
 }

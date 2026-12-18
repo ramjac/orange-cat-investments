@@ -22,6 +22,9 @@ type AuthHandler struct {
 	isProd      bool
 	oauthCfg    ForgejoOAuthConfig
 	oauthStates forgejoStateStore
+	// directory resolves Forgejo identities to workforce employees so the
+	// session carries the system-of-record role/department (nil = disabled).
+	directory employeeDirectory
 }
 
 func NewAuthHandler(store SessionStore, forgejoURL string, isProd bool) *AuthHandler {
@@ -153,18 +156,40 @@ func (h *AuthHandler) HandleForgejoLogin(w http.ResponseWriter, r *http.Request)
 // authenticated Forgejo identity, sets the opaque session cookies, and seeds
 // the double-submit CSRF cookie.
 func (h *AuthHandler) establishForgejoSession(w http.ResponseWriter, r *http.Request, profile *forgejoUserProfile) (*EmployeeSession, string, error) {
+	// Forgejo's canonical field is `login`; older releases mirror it in
+	// `username`. Normalize so credential and OAuth logins agree.
+	if profile.UserName == "" {
+		profile.UserName = profile.Login
+	}
+
+	employeeID := fmt.Sprintf("emp-%s", profile.UserName)
 	role := "engineering"
 	dept := "Engineering & Operations"
-	if profile.IsAdmin {
-		role = "admin"
-		dept = "Executive Leadership"
-	}
 	name := profile.FullName
 	if name == "" {
 		name = profile.UserName
 	}
 
-	session, err := h.store.Create(fmt.Sprintf("emp-%s", profile.UserName), profile.Email, name, role, dept)
+	// The workforce directory is the system of record for employee roles.
+	if ident, ok := lookupWorkforceIdentity(r.Context(), h.directory, profile.Email); ok {
+		employeeID = ident.EmployeeID
+		role = ident.Role
+		if ident.Department != "" {
+			dept = ident.Department
+		}
+		if profile.FullName == "" && ident.Name != "" {
+			name = ident.Name
+		}
+	}
+	// Forgejo site administrators are platform administrators.
+	if profile.IsAdmin {
+		role = "admin"
+		if dept == "Engineering & Operations" {
+			dept = "Executive Leadership"
+		}
+	}
+
+	session, err := h.store.Create(employeeID, profile.Email, name, role, dept)
 	if err != nil {
 		return nil, "", err
 	}

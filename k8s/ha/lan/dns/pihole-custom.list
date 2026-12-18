@@ -1,17 +1,54 @@
 # ==============================================================================
 # Orange Cat Investments (OCI) - Pi-hole Local DNS Host Mappings (/etc/pihole/custom.list)
-# Cluster Virtual IP (VIP): 192.168.1.250
+# Cluster Virtual IP (VIP): 192.168.1.250 (or single-node host IP)
 # ==============================================================================
+
+# Production Core (oci-core)
+192.168.1.250 oci.local
+192.168.1.250 www.oci.local
+192.168.1.250 api.oci.local
+192.168.1.250 customer.oci.local
+192.168.1.250 customer-bff.oci.local
 192.168.1.250 employee.oci.local
 192.168.1.250 employee-bff.oci.local
-192.168.1.250 api.oci.local
-192.168.1.250 auth.oci.local
 192.168.1.250 pebble-proxy.oci.local
+192.168.1.250 auth.oci.local
+192.168.1.250 s3.oci.local
+192.168.1.250 turn.oci.local
+
+# Internal Business COTS & Registry (oci-internal / registry)
 192.168.1.250 forgejo.oci.local
 192.168.1.250 nextcloud.oci.local
 192.168.1.250 erpnext.oci.local
 192.168.1.250 hr.oci.local
 192.168.1.250 snipeit.oci.local
+192.168.1.250 mail.oci.local
+192.168.1.250 registry.oci.local
+
+# Observability & Storage UI (monitoring / longhorn-system)
+192.168.1.250 grafana.oci.local
+192.168.1.250 status.oci.local
 192.168.1.250 longhorn.oci.local
-192.168.1.250 monitoring.oci.local
-192.168.1.250 logs.oci.local
+
+# Development Staging (oci-dev)
+192.168.1.250 dev.oci.local
+192.168.1.250 dev.api.oci.local
+192.168.1.250 dev.customer.oci.local
+192.168.1.250 dev.customer-bff.oci.local
+192.168.1.250 dev.employee.oci.local
+192.168.1.250 dev.employee-bff.oci.local
+192.168.1.250 dev.pebble-proxy.oci.local
+192.168.1.250 dev.auth.oci.local
+192.168.1.250 dev.s3.oci.local
+192.168.1.250 dev.turn.oci.local
+192.168.1.250 dev.mail.oci.local
+
+# External Simulation Mocks (external-sim)
+192.168.1.250 broker-api.sim.oci.local
+192.168.1.250 data-api.sim.oci.local
+192.168.1.250 bank-api.sim.oci.local
+192.168.1.250 plaid-api.sim.oci.local
+192.168.1.250 broker-api-dev.sim.oci.local
+192.168.1.250 data-api-dev.sim.oci.local
+192.168.1.250 bank-api-dev.sim.oci.local
+192.168.1.250 plaid-api-dev.sim.oci.local

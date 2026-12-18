@@ -15,14 +15,23 @@ class FirmwareOTAScreen extends StatefulWidget {
 }
 
 class _FirmwareOTAScreenState extends State<FirmwareOTAScreen> {
-  final TextEditingController _assetIdController = TextEditingController(text: 'asset-uuid-001');
+  final TextEditingController _assetIdController = TextEditingController();
   List<OTAJob> _jobs = [];
   bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _fetchJobs();
+    _loadDefaultAssetAndJobs();
+  }
+
+  Future<void> _loadDefaultAssetAndJobs() async {
+    final assets = await widget.apiService.fetchHardwareAssets();
+    if (!mounted) return;
+    if (assets.isNotEmpty && _assetIdController.text.trim().isEmpty) {
+      _assetIdController.text = assets.first.assetId;
+      await _fetchJobs();
+    }
   }
 
   @override
@@ -37,6 +46,7 @@ class _FirmwareOTAScreenState extends State<FirmwareOTAScreen> {
 
     setState(() => _isLoading = true);
     final jobs = await widget.apiService.fetchOTAJobs(assetId);
+    if (!mounted) return;
     setState(() {
       _jobs = jobs;
       _isLoading = false;

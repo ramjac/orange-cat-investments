@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+import '../models/hardware_asset.dart';
 import '../models/maintenance_log.dart';
 import '../services/sync_engine.dart';
 import 'qr_scanner_screen.dart';
@@ -29,15 +30,37 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
   late TextEditingController _notesController;
 
   bool _isSaving = false;
+  List<HardwareAsset> _assets = [];
 
   @override
   void initState() {
     super.initState();
-    _qrCodeController = TextEditingController(text: widget.initialQrCode ?? 'QR-CAM-ORANGE-01');
-    _assetIdController = TextEditingController(text: 'asset-uuid-001');
+    _qrCodeController = TextEditingController(text: widget.initialQrCode ?? '');
+    _assetIdController = TextEditingController();
     _ticketIdController = TextEditingController();
     _actionTakenController = TextEditingController(text: 'Routine lens cleaning and sensor calibration');
     _notesController = TextEditingController();
+    _loadAssets();
+  }
+
+  Future<void> _loadAssets() async {
+    final assets = await widget.syncEngine.apiService.fetchHardwareAssets();
+    if (!mounted) return;
+    setState(() {
+      _assets = assets;
+      _resolveAssetIdForQr(_qrCodeController.text);
+    });
+  }
+
+  void _resolveAssetIdForQr(String qrCode) {
+    final trimmed = qrCode.trim();
+    if (trimmed.isEmpty || _assets.isEmpty) return;
+    for (final asset in _assets) {
+      if (asset.serialNumber.toLowerCase() == trimmed.toLowerCase()) {
+        _assetIdController.text = asset.assetId;
+        return;
+      }
+    }
   }
 
   @override
@@ -55,8 +78,10 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
       MaterialPageRoute(builder: (_) => const QRScannerScreen()),
     );
     if (result != null && result.isNotEmpty) {
+      if (!mounted) return;
       setState(() {
         _qrCodeController.text = result;
+        _resolveAssetIdForQr(result);
       });
     }
   }
@@ -70,7 +95,6 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
       id: _uuid.v4(),
       assetId: _assetIdController.text.trim(),
       ticketId: _ticketIdController.text.trim().isEmpty ? null : _ticketIdController.text.trim(),
-      technicianId: 'emp-human-bob',
       qrCodeScanned: _qrCodeController.text.trim(),
       actionTaken: _actionTakenController.text.trim(),
       notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),

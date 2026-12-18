@@ -7,11 +7,29 @@ import '../models/ota_job.dart';
 class ApiService {
   final String baseUrl;
   final http.Client client;
+  String? cookieHeader;
+  String? csrfToken;
 
   ApiService({
     this.baseUrl = 'https://employee.oci.local/api/v1',
     http.Client? client,
+    this.cookieHeader,
+    this.csrfToken,
   }) : client = client ?? http.Client();
+
+  Map<String, String> _headers({bool jsonBody = false, bool mutating = false}) {
+    final headers = <String, String>{};
+    if (jsonBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (cookieHeader != null && cookieHeader!.isNotEmpty) {
+      headers['Cookie'] = cookieHeader!;
+    }
+    if (mutating && csrfToken != null && csrfToken!.isNotEmpty) {
+      headers['X-CSRF-Token'] = csrfToken!;
+    }
+    return headers;
+  }
 
   Future<bool> syncMaintenanceLogs(List<MaintenanceLog> logs) async {
     if (logs.isEmpty) return true;
@@ -19,10 +37,7 @@ class ApiService {
       final body = jsonEncode(logs.map((l) => l.toJson()).toList());
       final response = await client.post(
         Uri.parse('$baseUrl/facilities/sync/maintenance-logs'),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': 'mobile-field-app-csrf',
-        },
+        headers: _headers(jsonBody: true, mutating: true),
         body: body,
       );
       return response.statusCode == 200 || response.statusCode == 201;
@@ -35,24 +50,39 @@ class ApiService {
     try {
       final response = await client.get(
         Uri.parse('$baseUrl/facilities/assets'),
+        headers: _headers(),
       );
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final List items = data['items'] ?? [];
-        return items.map((item) => HardwareAsset.fromJson(item)).toList();
+        final dynamic decoded = jsonDecode(response.body);
+        final List<dynamic> items = decoded is Map<String, dynamic>
+            ? (decoded['items'] as List<dynamic>? ?? const [])
+            : (decoded is List<dynamic> ? decoded : const []);
+        return items
+            .whereType<Map<String, dynamic>>()
+            .map(HardwareAsset.fromJson)
+            .toList();
       }
     } catch (_) {}
     return [];
   }
 
   Future<List<OTAJob>> fetchOTAJobs(String assetId) async {
+    if (assetId.trim().isEmpty) return [];
     try {
+      final query = Uri.encodeQueryComponent(assetId.trim());
       final response = await client.get(
-        Uri.parse('$baseUrl/facilities/firmware/ota-jobs?asset_id=$assetId'),
+        Uri.parse('$baseUrl/facilities/ota/jobs?asset_id=$query'),
+        headers: _headers(),
       );
       if (response.statusCode == 200) {
-        final List data = jsonDecode(response.body);
-        return data.map((item) => OTAJob.fromJson(item)).toList();
+        final dynamic decoded = jsonDecode(response.body);
+        final List<dynamic> items = decoded is Map<String, dynamic>
+            ? (decoded['items'] as List<dynamic>? ?? const [])
+            : (decoded is List<dynamic> ? decoded : const []);
+        return items
+            .whereType<Map<String, dynamic>>()
+            .map(OTAJob.fromJson)
+            .toList();
       }
     } catch (_) {}
     return [];

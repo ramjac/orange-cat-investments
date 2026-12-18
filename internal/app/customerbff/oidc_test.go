@@ -648,3 +648,46 @@ func TestResolveOIDCCustomerIDPrefersUsername(t *testing.T) {
 		PreferredUsername: "  ",
 	}))
 }
+
+func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
+	const custUUID = "11111111-1111-7111-8111-111111111111"
+	const subUUID = "22222222-2222-7222-8222-222222222222"
+
+	cases := []struct {
+		name   string
+		claims oidcUserInfo
+		want   string
+	}{
+		{
+			name:   "bare UUID preferred_username",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID},
+			want:   custUUID,
+		},
+		{
+			name:   "UUID preferred_username with ZITADEL org domain suffix",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
+			want:   custUUID,
+		},
+		{
+			name:   "email preferred_username falls back to UUID subject",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: "investor@example.test"},
+			want:   subUUID,
+		},
+		{
+			name:   "non-UUID preferred_username with non-UUID subject keeps preferred_username",
+			claims: oidcUserInfo{Subject: "non-uuid-sub", PreferredUsername: "investor@example.test"},
+			want:   "investor@example.test",
+		},
+		{
+			name:   "empty preferred_username falls back to subject",
+			claims: oidcUserInfo{Subject: " " + subUUID + " ", PreferredUsername: ""},
+			want:   subUUID,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, resolveOIDCCustomerID(&tc.claims))
+		})
+	}
+}

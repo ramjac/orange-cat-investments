@@ -230,7 +230,7 @@ spec:
       kind: Gateway
       name: oci-edge-gateway
       namespace: oci-core
-      sectionName: grpc-tls
+      sectionName: grpc-dev-tls
   hostnames:
     - dev.auth.oci.local
   rules:

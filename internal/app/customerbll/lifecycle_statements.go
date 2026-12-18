@@ -11,8 +11,8 @@ import (
 	"github.com/ThreeDotsLabs/watermill"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	customerbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/customer_bll/v1"
-	"github.com/orange-cat-investments/oci/pkg/identity/zitadel"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
+	"github.com/orange-cat-investments/oci/pkg/identity/zitadel"
 	"github.com/orange-cat-investments/oci/pkg/reporting"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -323,7 +323,7 @@ func (s *Server) GenerateStatement(ctx context.Context, in *customerbllv1.Genera
 	}
 
 	if s.ciClient != nil {
-		if in.Type == "form_1099b" {
+		if in.Type == "form_1099b" || in.Type == "1099_b" || in.Type == "1099b" {
 			res, err := s.ciClient.GenerateForm1099B(ctx, &coreinvestv1.GenerateForm1099BRequest{
 				CustomerID:  in.CustomerID,
 				PortfolioID: in.PortfolioID,

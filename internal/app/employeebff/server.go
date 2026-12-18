@@ -45,6 +45,9 @@ func NewEmployeeBFF(bllClient internalbllv1.InternalBLLServiceClient, logger *sl
 	}
 
 	b.authHandler = NewAuthHandler(b.sessionStore, "", false)
+	if bllClient != nil {
+		b.authHandler.directory = bllClient
+	}
 	b.wfHandler = handler.NewWorkforceHandlerWithBLL(bllClient)
 	b.wfHandler.EnableFelineWorkforce = true
 	b.opsHandler = opshandler.NewHandlerWithBLL(bllClient)

@@ -157,7 +157,7 @@ func TestInternalBLLCreateIncidentAndOTA(t *testing.T) {
 	// 1. Create incident & verify event publication
 	incResp, err := client.CreateIncident(context.Background(), &workforcev1.CreateIncidentRequest{
 		Title:       "Unauthorized Perch",
-		Category:    "unauthorized_perch",
+		Category:    "perch_dispute",
 		Severity:    "high",
 		Description: "Biscuit climbed server rack",
 	})

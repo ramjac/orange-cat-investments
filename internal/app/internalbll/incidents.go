@@ -13,11 +13,10 @@ import (
 )
 
 var validIncidentCategories = map[string]bool{
-	"scratching":          true,
-	"unauthorized_perch":  true,
-	"hairball_emergency":  true,
-	"habitat_disruption":  true,
-	"medical_hold_breach": true,
+	"perch_dispute":      true,
+	"spillage":           true,
+	"unauthorized_treat": true,
+	"habitat_disruption": true,
 }
 
 func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncidentRequest) (*workforcev1.CreateIncidentResponse, error) {
@@ -28,7 +27,7 @@ func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncid
 	if category == "" {
 		category = "habitat_disruption"
 	} else if !validIncidentCategories[category] {
-		return nil, status.Error(codes.InvalidArgument, "invalid incident category: must be scratching, unauthorized_perch, hairball_emergency, habitat_disruption, or medical_hold_breach")
+		return nil, status.Error(codes.InvalidArgument, "invalid incident category: must be perch_dispute, spillage, unauthorized_treat, or habitat_disruption")
 	}
 	severity := in.Severity
 	if severity == "" {

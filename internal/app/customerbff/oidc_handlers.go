@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/orange-cat-investments/oci/pkg/httputil"
 	"github.com/orange-cat-investments/oci/pkg/session"
 )
@@ -273,13 +274,26 @@ func (b *CustomerBFF) fetchOIDCUserInfo(ctx context.Context, cfg OIDCConfig, acc
 // platform customer ID. The bootstrap seeds investor accounts with their
 // canonical platform customer ID as the ZITADEL username (exposed as the
 // OIDC preferred_username claim), so seeded investors keep their portfolios;
-// accounts without a seeded username fall back to the ZITADEL subject, which
-// is the external customer identity column in core_invest.
+// when ZITADEL appends an @<org-domain> suffix to a UUID username, the UUID
+// local part is extracted; accounts with a non-UUID email username fall back
+// to a UUID subject when available, and otherwise preserve the username/subject.
 func resolveOIDCCustomerID(claims *oidcUserInfo) string {
+	sub := strings.TrimSpace(claims.Subject)
 	if u := strings.TrimSpace(claims.PreferredUsername); u != "" {
+		if _, err := uuid.Parse(u); err == nil {
+			return u
+		}
+		if local, _, ok := strings.Cut(u, "@"); ok {
+			if _, err := uuid.Parse(local); err == nil {
+				return local
+			}
+		}
+		if _, err := uuid.Parse(sub); err == nil {
+			return sub
+		}
 		return u
 	}
-	return claims.Subject
+	return sub
 }
 
 func (b *CustomerBFF) redirectWithAuthError(w http.ResponseWriter, r *http.Request, reason string) {

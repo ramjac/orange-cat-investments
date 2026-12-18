@@ -76,7 +76,7 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	bResp, err := s.BroadcastPebbleIncidentAlert(ctx, &internalbllv1.BroadcastPebbleIncidentAlertRequest{
 		IncidentID:  "inc-meili-002",
 		Title:       "Scratching post collapse",
-		Category:    "scratching",
+		Category:    "perch_dispute",
 		Severity:    "high",
 		Description: "Post in cat lounge 3 fell over",
 	})
@@ -87,4 +87,31 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, searchRes2.Hits)
 	assert.Equal(t, "inc-meili-002", searchRes2.Hits[0]["id"])
+}
+
+func TestCreateIncident_ValidatesDBCategories(t *testing.T) {
+	s := NewServer(&mockWFForIncident{}, nil, &mockOpsForIncident{}, &dummyPub{}, nil, Config{})
+	ctx := context.Background()
+
+	for _, cat := range []string{"perch_dispute", "spillage", "unauthorized_treat", "habitat_disruption"} {
+		t.Run("accepts_"+cat, func(t *testing.T) {
+			resp, err := s.CreateIncident(ctx, &workforcev1.CreateIncidentRequest{
+				Title:       "Test incident " + cat,
+				Description: "Description for " + cat,
+				Category:    cat,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, cat, resp.Incident.Category)
+		})
+	}
+
+	t.Run("rejects_unknown_category", func(t *testing.T) {
+		_, err := s.CreateIncident(ctx, &workforcev1.CreateIncidentRequest{
+			Title:       "Invalid category incident",
+			Description: "Should be rejected",
+			Category:    "unknown_category",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid incident category")
+	})
 }

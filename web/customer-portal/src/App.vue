@@ -751,12 +751,12 @@
             <tbody>
               <tr v-for="stmt in statements" :key="stmt.statement_id">
                 <td>
-                  <span :class="['badge', stmt.statement_type === '1099_b' ? 'badge-ack' : 'badge-open']">
-                    {{ stmt.statement_type === '1099_b' ? 'FORM 1099-B' : 'MONTHLY' }}
+                  <span :class="['badge', (stmt.statement_type === 'form_1099b' || stmt.statement_type === '1099_b') ? 'badge-ack' : 'badge-open']">
+                    {{ (stmt.statement_type === 'form_1099b' || stmt.statement_type === '1099_b') ? 'FORM 1099-B' : 'MONTHLY' }}
                   </span>
                 </td>
-                <td><strong>{{ stmt.period_label }}</strong></td>
-                <td style="color: #94a3b8; font-size: 0.75rem;">{{ formatDate(stmt.created_at) }}</td>
+                <td><strong>{{ stmt.period || stmt.period_label }}</strong></td>
+                <td style="color: #94a3b8; font-size: 0.75rem;">{{ formatDate(stmt.generated_at || stmt.created_at) }}</td>
                 <td style="color: #94a3b8; font-size: 0.75rem;">{{ stmt.file_size_bytes ? (stmt.file_size_bytes / 1024).toFixed(1) + ' KB' : 'N/A' }}</td>
                 <td style="text-align: right;">
                   <button
@@ -877,11 +877,11 @@
           </div>
           <div style="display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.8rem;">
             <div>Certificate ID: <code class="code-font">{{ erasureCertificate.certificate_id }}</code></div>
-            <div>Issued At: <strong>{{ formatDate(erasureCertificate.issued_at) }}</strong></div>
-            <div>Scrubbed Entities: <span class="activity-chip">{{ erasureCertificate.entities_affected?.join(', ') }}</span></div>
+            <div>Issued At: <strong>{{ formatDate(erasureCertificate.erasure_timestamp || erasureCertificate.issued_at) }}</strong></div>
+            <div>Scrubbed Entities: <span class="activity-chip">{{ (erasureCertificate.tables_scrubbed || erasureCertificate.entities_affected || []).join(', ') }}</span></div>
             <div>Cryptographic Signature:</div>
             <code class="code-font" style="font-size: 0.75rem; color: #6ee7b7; word-break: break-all; background: #020617; padding: 0.4rem; border-radius: 0.25rem;">
-              {{ erasureCertificate.hmac_signature }}
+              {{ erasureCertificate.digital_signature || erasureCertificate.hmac_signature }}
             </code>
           </div>
           <div style="margin-top: 1rem; display: flex; justify-content: flex-end;">
@@ -2005,10 +2005,10 @@ async function submitTicketComment() {
 
 async function fetchStatements() {
   try {
-    const res = await fetch('/api/v1/customer/statements');
+    const res = await fetch('/api/v1/customer/statements', { credentials: 'same-origin' });
     if (res.ok) {
       const data = await res.json();
-      statements.value = data.items || [];
+      statements.value = Array.isArray(data) ? data : (data.items || []);
     }
   } catch (e) {}
 }
@@ -2018,14 +2018,15 @@ async function generateMonthlyStatementWorkflow() {
   try {
     const res = await fetch('/api/v1/customer/statements/generate', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken.value
       },
       body: JSON.stringify({
-        type: 'monthly',
-        period_month: parseInt(statementMonth.value),
-        period_year: parseInt(statementYear.value)
+        type: 'monthly_summary',
+        month: parseInt(statementMonth.value),
+        year: parseInt(statementYear.value)
       })
     });
     if (res.ok) {
@@ -2048,13 +2049,14 @@ async function generateForm1099BWorkflow() {
   try {
     const res = await fetch('/api/v1/customer/statements/generate', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken.value
       },
       body: JSON.stringify({
-        type: '1099_b',
-        tax_year: parseInt(taxYear.value)
+        type: 'form_1099b',
+        year: parseInt(taxYear.value)
       })
     });
     if (res.ok) {
@@ -2205,7 +2207,7 @@ async function handleGDPRErasureWorkflow() {
     });
     if (res.ok) {
       const data = await res.json();
-      erasureCertificate.value = data;
+      erasureCertificate.value = data.certificate || data;
       showGDPRModal.value = false;
       gdprConfirmText.value = '';
       showToast('GDPR Erasure completed. Personal data permanently scrubbed.');

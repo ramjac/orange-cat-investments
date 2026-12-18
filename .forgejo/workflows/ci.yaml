@@ -129,6 +129,22 @@ jobs:
           (cd web/customer-portal && npm ci && npm test)
           (cd web/employee-portal && npm ci && npm test)
 
+      - name: Run Pebble Companion Unit Tests
+        run: |
+          (cd embedded/pebble && npm test)
+
+      - name: Run Flutter Mobile Static Analysis & Unit Tests
+        run: |
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqlite3-0 libsqlite3-dev xz-utils
+          cleanup_flutter() { rm -rf /tmp/flutter "${HOME}/.pub-cache" "${HOME}/.flutter" "${HOME}/.flutter_settings" /root/.pub-cache; }
+          trap cleanup_flutter EXIT
+          FLUTTER_URL="$(python3 -c 'import json, urllib.request; d = json.load(urllib.request.urlopen("https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json")); h = d["current_release"]["stable"]; rel = next(r for r in d["releases"] if r["hash"] == h); print(d["base_url"] + "/" + rel["archive"])')"
+          curl -fsSL "${FLUTTER_URL}" | tar -xJ -C /tmp
+          git config --global --add safe.directory /tmp/flutter
+          export PATH="/tmp/flutter/bin:${PATH}"
+          (cd mobile/flutter_app && flutter pub get && flutter analyze && flutter test)
+
   deploy-oci-dev:
     name: Deploy Staging Build to oci-dev
     needs: validate-and-test
@@ -259,6 +275,7 @@ jobs:
           kubectl apply -f k8s/external-sim/network-policies.yaml
           kubectl apply -f k8s/external-sim/http-routes.yaml
           kubectl apply -f k8s/external-sim/cosign-pub-configmap.yaml
+          kubectl apply -f k8s/external-sim/cosign-pub-dev-configmap.yaml
           kubectl apply -f k8s/external-sim/mock-hardware-dev.yaml
           kubectl set image deployment/mock-hardware-dev mock-hardware-dev=localhost:32000/mock-hardware:sha-${COMMIT_SHA} -n external-sim
           kubectl rollout status deployment/mock-hardware-dev -n external-sim --timeout=120s

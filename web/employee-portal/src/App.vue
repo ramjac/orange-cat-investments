@@ -3044,27 +3044,8 @@ async function submitOffboardingEngine() {
   }
 }
 
-const selectedFelineId = ref('emp-feline-garfield');
-const schedules = ref({
-  'emp-feline-garfield': {
-    schedule_id: 'cs-garfield-01',
-    feline_id: 'emp-feline-garfield',
-    dietary_plan: 'High-protein salmon pate & prescription kibble',
-    feeding_times: ['08:00 AM', '12:00 PM', '06:00 PM'],
-    special_medical_needs: 'Daily joint vitamin supplement with morning feeding',
-    preferred_perch_zone: 'Alpha Perch Suite - Zone 1',
-    emergency_medical_hold: false
-  },
-  'emp-feline-barneby': {
-    schedule_id: 'cs-barneby-01',
-    feline_id: 'emp-feline-barneby',
-    dietary_plan: 'Grain-free organic turkey pate',
-    feeding_times: ['07:30 AM', '05:30 PM'],
-    special_medical_needs: 'Hydration fountain monitoring',
-    preferred_perch_zone: 'Perch Zone B - West Tower',
-    emergency_medical_hold: false
-  }
-});
+const selectedFelineId = ref('');
+const schedules = ref({});
 
 const newTimeInput = ref('');
 const toastMessage = ref('');
@@ -3433,8 +3414,39 @@ function showToast(msg) {
   setTimeout(() => { toastMessage.value = ''; }, 3500);
 }
 
+function normalizeCareSchedule(felineId, data = {}) {
+  return {
+    schedule_id: data.schedule_id || '',
+    feline_id: data.feline_id || felineId,
+    dietary_plan: data.dietary_plan || '',
+    feeding_times: Array.isArray(data.feeding_times) ? [...data.feeding_times] : [],
+    special_medical_needs: data.special_medical_needs || '',
+    preferred_perch_zone: data.preferred_perch_zone || '',
+    emergency_medical_hold: Boolean(data.emergency_medical_hold),
+    caretaker_id: data.caretaker_id || ''
+  };
+}
+
+async function fetchCareSchedule(felineId) {
+  if (!felineId) return;
+  try {
+    const res = await apiFetch(`/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}`);
+    if (res.ok) {
+      const data = await res.json();
+      schedules.value[felineId] = normalizeCareSchedule(felineId, data);
+      return;
+    }
+  } catch (e) {
+    // Fall through to empty editable schedule
+  }
+  if (!schedules.value[felineId]) {
+    schedules.value[felineId] = normalizeCareSchedule(felineId);
+  }
+}
+
 function selectFeline(id) {
   selectedFelineId.value = id;
+  fetchCareSchedule(id);
 }
 
 function getStaffName(empId) {
@@ -3519,13 +3531,67 @@ function removeFeedingTime(idx) {
 }
 
 async function toggleMedicalHold() {
+  if (!selectedFelineId.value || !currentSchedule.value) return;
   const newState = !currentSchedule.value.emergency_medical_hold;
-  currentSchedule.value.emergency_medical_hold = newState;
-  showToast(`Emergency Medical Hold ${newState ? 'ACTIVATED' : 'CLEARED'} for ${selectedFeline.value.name}`);
+  try {
+    const res = await apiFetch(
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(selectedFelineId.value)}/medical-hold`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ emergency_medical_hold: newState })
+      }
+    );
+    if (res.ok) {
+      const updated = await res.json().catch(() => null);
+      if (updated && typeof updated === 'object') {
+        schedules.value[selectedFelineId.value] = normalizeCareSchedule(selectedFelineId.value, updated);
+      } else {
+        currentSchedule.value.emergency_medical_hold = newState;
+      }
+      const effectiveState = currentSchedule.value.emergency_medical_hold;
+      showToast(`Emergency Medical Hold ${effectiveState ? 'ACTIVATED' : 'CLEARED'} for ${selectedFeline.value?.name || selectedFelineId.value}`);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Failed to update Emergency Medical Hold (HTTP ${res.status})`);
+    }
+  } catch (e) {
+    showToast('Unable to reach workforce service to update Emergency Medical Hold.');
+  }
 }
 
 async function saveSchedule() {
-  showToast(`Care Schedule saved for ${selectedFeline.value.name}`);
+  if (!selectedFelineId.value || !currentSchedule.value) return;
+  const payload = {
+    dietary_plan: currentSchedule.value.dietary_plan,
+    feeding_times: Array.isArray(currentSchedule.value.feeding_times) ? currentSchedule.value.feeding_times : [],
+    special_medical_needs: currentSchedule.value.special_medical_needs || '',
+    preferred_perch_zone: currentSchedule.value.preferred_perch_zone || '',
+    emergency_medical_hold: Boolean(currentSchedule.value.emergency_medical_hold)
+  };
+  if (currentSchedule.value.caretaker_id) {
+    payload.caretaker_id = currentSchedule.value.caretaker_id;
+  }
+  try {
+    const res = await apiFetch(
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(selectedFelineId.value)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }
+    );
+    if (res.ok) {
+      const updated = await res.json().catch(() => null);
+      if (updated && typeof updated === 'object') {
+        schedules.value[selectedFelineId.value] = normalizeCareSchedule(selectedFelineId.value, updated);
+      }
+      showToast(`Care Schedule saved for ${selectedFeline.value?.name || selectedFelineId.value}`);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Failed to save Care Schedule (HTTP ${res.status})`);
+    }
+  } catch (e) {
+    showToast('Unable to reach workforce service to save Care Schedule.');
+  }
 }
 
 async function fetchEmployees() {
@@ -3574,7 +3640,19 @@ async function fetchEmployees() {
             icon: icon
           });
         }
-        if (fetchedFelines.length > 0) felineRoster.value = fetchedFelines;
+        if (fetchedFelines.length > 0) {
+          felineRoster.value = fetchedFelines;
+          if (!selectedFelineId.value || !fetchedFelines.some(f => f.id === selectedFelineId.value)) {
+            selectedFelineId.value = fetchedFelines[0].id;
+          }
+          if (!vhrForm.value.feline_id || !fetchedFelines.some(f => f.id === vhrForm.value.feline_id)) {
+            vhrForm.value.feline_id = fetchedFelines[0].id;
+          }
+          if (incidentForm.value.involved_feline_id && !fetchedFelines.some(f => f.id === incidentForm.value.involved_feline_id)) {
+            incidentForm.value.involved_feline_id = fetchedFelines[0].id;
+          }
+          await fetchCareSchedule(selectedFelineId.value);
+        }
         if (fetchedStaff.length > 0) staffList.value = fetchedStaff;
       }
     }

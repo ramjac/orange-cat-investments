@@ -722,60 +722,80 @@ go run ./simulation/cmd/simulator \
   -broker-url http://localhost:8089 \
   -bank-url http://localhost:8088
 ```
-```
 
 ---
 
 ### 6.7 Functional Verification & Health Checks
 
-Once services are running, verify system operation using `curl`:
+Once services are running behind Envoy Gateway (with `k8s/ha/lan/tls/oci-lan-root-ca.crt` trusted or passed via `--cacert`), verify system operation using `curl`:
 
 **1. Health Check:**
 ```bash
-curl -i http://localhost:8081/healthz
+curl -i --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt https://employee.oci.local/healthz
 # Response: HTTP/200 {"status":"ok"}
 ```
 
-**2. List Hardware Assets (Keyset Pagination):**
+**2. Authenticate via Forgejo & Capture Session + Double-Submit CSRF Token:**
 ```bash
-curl -s http://localhost:8081/facilities/assets | jq .
+CSRF_TOKEN=$(curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt \
+  -c cookies.txt -X POST https://employee.oci.local/api/v1/employee/auth/forgejo/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"oci-admin","password":"<YOUR_FORGEJO_PASSWORD>"}' | jq -r .csrf_token)
 ```
 
-**3. Submit Offline Maintenance Logs (Field Sync):**
+**3. List Hardware Assets (Keyset Pagination):**
 ```bash
-curl -s -X POST http://localhost:8081/facilities/sync/maintenance-logs \
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
+  https://employee.oci.local/api/v1/facilities/assets | jq .
+```
+
+**4. Submit Offline Maintenance Logs (Field Sync):**
+```bash
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
+  -X POST https://employee.oci.local/api/v1/facilities/sync/maintenance-logs \
   -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   -d '[{
+    "client_log_id": "018e0000-0000-7000-8000-000000000099",
     "asset_id": "018e0000-0000-7000-8000-000000000001",
     "qr_code_scanned": "QR-CAM-ORANGE-01",
     "action_taken": "Cleaned optical lens and recalibrated zoom sensor"
   }]' | jq .
 ```
 
-**4. Trigger Edge Device Firmware OTA Update:**
+**5. Trigger & Inspect Edge Device Firmware OTA Update:**
 ```bash
-curl -s -X POST http://localhost:8081/facilities/firmware/ota-jobs \
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
+  -X POST https://employee.oci.local/api/v1/facilities/ota/trigger \
   -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   -d '{
     "asset_ids": ["018e0000-0000-7000-8000-000000000001"],
     "release_id": "018e0000-0000-7000-8000-000000000002"
   }' | jq .
+
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
+  "https://employee.oci.local/api/v1/facilities/ota/jobs?asset_id=018e0000-0000-7000-8000-000000000001" | jq .
 ```
 
-**5. Toggle Feline Emergency Medical Hold:**
+**6. Toggle Feline Emergency Medical Hold:**
 ```bash
-curl -s -X POST http://localhost:8081/api/v1/workforce/care-schedules/emp-feline-garfield/medical-hold \
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
+  -X POST https://employee.oci.local/api/v1/workforce/care-schedules/emp-feline-garfield/medical-hold \
   -H "Content-Type: application/json" \
+  -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   -d '{"emergency_medical_hold": true}' | jq .
 ```
 
-**6. Pebble Watch Companion Gateway Alert & ACK:**
+**7. Pebble Watch Companion Gateway Alert & ACK:**
 ```bash
 # Check pending watch alerts:
-curl -s http://localhost:8082/ops/pebble/alerts | jq .
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt \
+  https://pebble-proxy.oci.local/api/v1/ops/pebble/alerts | jq .
 
 # Submit Pebble watch physical button ACK:
-curl -s -X POST http://localhost:8082/ops/pebble/ack \
+curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt \
+  -X POST https://pebble-proxy.oci.local/api/v1/ops/pebble/ack \
   -H "Content-Type: application/json" \
   -d '{
     "ticket_id": "018e0000-0000-7000-8000-000000000003",
@@ -784,7 +804,7 @@ curl -s -X POST http://localhost:8082/ops/pebble/ack \
   }' | jq .
 ```
 
-**7. Run All Verification Tests:**
+**8. Run All Verification Tests:**
 ```bash
 go test -v -race ./...
 ```

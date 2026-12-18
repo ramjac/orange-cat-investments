@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -238,6 +239,9 @@ func (b *CustomerBFF) handleGenerateStatement(w http.ResponseWriter, r *http.Req
 		PortfolioID string `json:"portfolio_id"`
 		Year        int    `json:"year"`
 		Month       int    `json:"month"`
+		PeriodYear  int    `json:"period_year"`
+		PeriodMonth int    `json:"period_month"`
+		TaxYear     int    `json:"tax_year"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid request body")
@@ -245,10 +249,22 @@ func (b *CustomerBFF) handleGenerateStatement(w http.ResponseWriter, r *http.Req
 	}
 
 	if req.Year == 0 {
-		req.Year = time.Now().Year()
+		if req.PeriodYear != 0 {
+			req.Year = req.PeriodYear
+		} else if req.TaxYear != 0 {
+			req.Year = req.TaxYear
+		} else {
+			req.Year = time.Now().Year()
+		}
 	}
-	if req.Type == "" {
+	if req.Month == 0 && req.PeriodMonth != 0 {
+		req.Month = req.PeriodMonth
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Type)) {
+	case "", "monthly", "monthly_summary":
 		req.Type = "monthly_summary"
+	case "1099_b", "1099b", "form_1099b":
+		req.Type = "form_1099b"
 	}
 	if req.Month == 0 && req.Type == "monthly_summary" {
 		req.Month = int(time.Now().Month())
