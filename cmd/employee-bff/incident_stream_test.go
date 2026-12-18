@@ -136,7 +136,7 @@ func TestIncidentBroker_AlertmanagerV4Webhook(t *testing.T) {
 
 	require.Eventually(t, func() bool { return broker.ClientCount() == 1 }, time.Second, 10*time.Millisecond)
 
-	// 1. Firing Alertmanager v4 payload translates into OCI SSE incident event
+	// 1. Firing Alertmanager v4 payload translates into a dedicated infrastructure_alert SSE event
 	firingPayload := `{
 		"version": "4",
 		"status": "firing",
@@ -156,12 +156,14 @@ func TestIncidentBroker_AlertmanagerV4Webhook(t *testing.T) {
 	require.NoError(t, err)
 	dataLine, err := reader.ReadString('\n')
 	require.NoError(t, err)
-	assert.Contains(t, evLine, "event: incident")
+	assert.Contains(t, evLine, "event: infrastructure_alert")
 	assert.Contains(t, dataLine, `"incident_id":"am-waf942100abc"`)
 	assert.Contains(t, dataLine, `"title":"Coraza WAF blocked attack burst"`)
 	assert.Contains(t, dataLine, `"severity":"critical"`)
+	assert.Contains(t, dataLine, `"status":"firing"`)
+	_, _ = reader.ReadString('\n')
 
-	// 2. Resolved-only Alertmanager v4 payload returns 200 OK with alerts_processed=0
+	// 2. Resolved Alertmanager v4 payload is forwarded as infrastructure_alert with resolved status
 	resolvedPayload := `{"version":"4","status":"resolved","alerts":[{"status":"resolved","fingerprint":"waf942100abc","labels":{"alertname":"CorazaWAFAttackSpike"}}]}`
 	resResp, err := http.Post(server.URL+"/api/v1/employee/incidents/broadcast", "application/json", bytes.NewBufferString(resolvedPayload))
 	require.NoError(t, err)
@@ -169,5 +171,13 @@ func TestIncidentBroker_AlertmanagerV4Webhook(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resResp.StatusCode)
 	var body map[string]any
 	require.NoError(t, json.NewDecoder(resResp.Body).Decode(&body))
-	assert.Equal(t, float64(0), body["alerts_processed"])
+	assert.Equal(t, float64(1), body["alerts_processed"])
+
+	resEvLine, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	resDataLine, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, resEvLine, "event: infrastructure_alert")
+	assert.Contains(t, resDataLine, `"incident_id":"am-waf942100abc"`)
+	assert.Contains(t, resDataLine, `"status":"resolved"`)
 }

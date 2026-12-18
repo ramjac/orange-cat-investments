@@ -417,6 +417,39 @@
         </form>
       </div>
 
+      <div v-if="infrastructureAlerts.length" class="card">
+        <div class="card-header">
+          <h2>Infrastructure Alerts</h2>
+          <span class="feline-id-badge">Total: {{ infrastructureAlerts.length }}</span>
+        </div>
+        <p class="subtext">Automated Alertmanager notifications. These are platform alerts, not workplace incidents, and are acknowledged locally.</p>
+        <div class="backtest-table-container">
+          <table class="backtest-table">
+            <thead>
+              <tr>
+                <th>Alert</th>
+                <th>Zone</th>
+                <th>Severity</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="alert in infrastructureAlerts" :key="alert.incident_id">
+                <td><strong>{{ alert.title }}</strong></td>
+                <td>{{ alert.room_zone }}</td>
+                <td><span :class="['severity-badge', alert.severity]">{{ (alert.severity || 'CRITICAL').toUpperCase() }}</span></td>
+                <td><span :class="['status-badge', alert.status]">{{ (alert.status || 'FIRING').toUpperCase() }}</span></td>
+                <td>
+                  <button v-if="alert.status === 'firing'" class="btn-approve" @click="acknowledgeInfraAlert(alert)">✓ Acknowledge</button>
+                  <button v-else class="btn-approve" @click="dismissInfraAlert(alert)">✕ Dismiss</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <h2>Incident Registry</h2>
@@ -441,7 +474,7 @@
                 <td><span class="activity-chip">{{ inc.category }}</span></td>
                 <td>{{ getStaffName(inc.involved_feline_id) }}</td>
                 <td><span :class="['severity-badge', inc.severity]">{{ inc.severity.toUpperCase() }}</span></td>
-                <td><span :class="['status-badge', inc.status]">{{ inc.status.toUpperCase() }}</span></td>
+                <td><span :class="['status-badge', inc.status]">{{ (inc.status || 'OPEN').toUpperCase() }}</span></td>
                 <td>
                   <button v-if="inc.status !== 'resolved'" class="btn-approve" @click="resolveIncident(inc.incident_id)">✓ Resolve</button>
                   <span v-else class="text-muted-small">Resolved</span>
@@ -3168,6 +3201,7 @@ const incidentForm = ref({
 });
 
 const incidentLogs = ref([]);
+const infrastructureAlerts = ref([]);
 
 async function fetchVHRRecords() {
   try {
@@ -3292,6 +3326,15 @@ async function resolveIncident(id) {
   return success;
 }
 
+function acknowledgeInfraAlert(alert) {
+  alert.status = 'acknowledged';
+  showToast('Infrastructure alert acknowledged.');
+}
+
+function dismissInfraAlert(alert) {
+  infrastructureAlerts.value = infrastructureAlerts.value.filter(a => a.incident_id !== alert.incident_id);
+}
+
 const activeEmergencyAlert = ref(null);
 let incidentEventSource = null;
 
@@ -3330,6 +3373,23 @@ function initIncidentSSE() {
         showToast(`🚨 Emergency Alert: ${payload.title}`);
       } catch (e) {
         console.error('Failed to parse incident SSE event', e);
+      }
+    });
+    incidentEventSource.addEventListener('infrastructure_alert', (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (!payload.incident_id) return;
+        const idx = infrastructureAlerts.value.findIndex(a => a.incident_id === payload.incident_id);
+        if (idx !== -1) {
+          infrastructureAlerts.value[idx] = { ...infrastructureAlerts.value[idx], ...payload };
+        } else {
+          infrastructureAlerts.value.unshift(payload);
+        }
+        showToast(payload.status === 'resolved'
+          ? `✅ Infrastructure alert resolved: ${payload.title}`
+          : `🔔 Infrastructure alert: ${payload.title}`);
+      } catch (e) {
+        console.error('Failed to parse infrastructure_alert SSE event', e);
       }
     });
     incidentEventSource.onerror = () => {
@@ -4574,6 +4634,9 @@ textarea.form-control { min-height: 80px; resize: vertical; }
 .status-badge.pending { background: rgba(234, 179, 8, 0.2); color: #facc15; }
 .status-badge.rejected { background: rgba(239, 68, 68, 0.2); color: #f87171; }
 .status-badge.cancelled { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+.status-badge.firing { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.status-badge.acknowledged { background: rgba(234, 179, 8, 0.2); color: #facc15; }
+.status-badge.resolved { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
 .severity-badge { padding: 0.15rem 0.4rem; border-radius: 0.2rem; font-size: 0.75rem; font-weight: bold; }
 .severity-badge.low { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
 .severity-badge.medium { background: rgba(234, 179, 8, 0.2); color: #facc15; }

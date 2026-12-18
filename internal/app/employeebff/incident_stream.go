@@ -32,10 +32,17 @@ func firstNonEmptyIncidentField(vals ...string) string {
 	return ""
 }
 
+// sseEvent couples an SSE event type with its JSON payload so the broker can
+// fan out distinct event streams (workplace incidents vs. infrastructure alerts).
+type sseEvent struct {
+	EventType string
+	Payload   []byte
+}
+
 // IncidentBroker manages active SSE client connections and fans out incident events.
 type IncidentBroker struct {
 	mu      sync.RWMutex
-	clients map[chan []byte]bool
+	clients map[chan sseEvent]bool
 	logger  *slog.Logger
 }
 
@@ -45,20 +52,20 @@ func NewIncidentBroker(logger *slog.Logger) *IncidentBroker {
 		logger = slog.Default()
 	}
 	return &IncidentBroker{
-		clients: make(map[chan []byte]bool),
+		clients: make(map[chan sseEvent]bool),
 		logger:  logger,
 	}
 }
 
 // AddClient registers a new SSE client channel.
-func (b *IncidentBroker) AddClient(ch chan []byte) {
+func (b *IncidentBroker) AddClient(ch chan sseEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.clients[ch] = true
 }
 
 // RemoveClient unregisters and closes an SSE client channel.
-func (b *IncidentBroker) RemoveClient(ch chan []byte) {
+func (b *IncidentBroker) RemoveClient(ch chan sseEvent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.clients[ch]; ok {
@@ -74,13 +81,24 @@ func (b *IncidentBroker) ClientCount() int {
 	return len(b.clients)
 }
 
-// Broadcast sends raw incident JSON data to all active SSE subscribers.
+// Broadcast sends raw workplace incident JSON data to all active SSE subscribers.
 func (b *IncidentBroker) Broadcast(msg []byte) {
+	b.broadcast(sseEvent{EventType: "incident", Payload: msg})
+}
+
+// BroadcastInfraAlert sends an infrastructure alert payload to all active SSE
+// subscribers as a distinct event type, keeping Alertmanager notifications out
+// of the workplace incident stream.
+func (b *IncidentBroker) BroadcastInfraAlert(payload []byte) {
+	b.broadcast(sseEvent{EventType: "infrastructure_alert", Payload: payload})
+}
+
+func (b *IncidentBroker) broadcast(ev sseEvent) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for ch := range b.clients {
 		select {
-		case ch <- msg:
+		case ch <- ev:
 		default:
 			b.logger.Warn("dropping incident event for slow SSE client")
 		}
@@ -103,7 +121,7 @@ func (b *IncidentBroker) HandleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	clientChan := make(chan []byte, 16)
+	clientChan := make(chan sseEvent, 16)
 	b.AddClient(clientChan)
 	defer b.RemoveClient(clientChan)
 
@@ -120,11 +138,11 @@ func (b *IncidentBroker) HandleStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case msg, ok := <-clientChan:
+		case ev, ok := <-clientChan:
 			if !ok {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "event: incident\ndata: %s\n\n", msg); err != nil {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.EventType, ev.Payload); err != nil {
 				return
 			}
 			if err := rc.Flush(); err != nil {
@@ -160,7 +178,8 @@ func (b *IncidentBroker) HandleBroadcast(w http.ResponseWriter, r *http.Request)
 	if err := json.Unmarshal(body, &amPayload); err == nil && (len(amPayload.Alerts) > 0 || (amPayload.Version != "" && amPayload.Alerts != nil)) {
 		processed := 0
 		for _, a := range amPayload.Alerts {
-			if strings.ToLower(strings.TrimSpace(a.Status)) != "firing" {
+			alertStatus := strings.ToLower(strings.TrimSpace(a.Status))
+			if alertStatus != "firing" && alertStatus != "resolved" {
 				continue
 			}
 			incidentID := "am-" + firstNonEmptyIncidentField(a.Fingerprint, a.Labels["alertname"], fmt.Sprintf("%d", time.Now().UnixNano()))
@@ -170,10 +189,11 @@ func (b *IncidentBroker) HandleBroadcast(w http.ResponseWriter, r *http.Request)
 				"category":    "infrastructure_alert",
 				"severity":    firstNonEmptyIncidentField(a.Labels["severity"], "critical"),
 				"room_zone":   firstNonEmptyIncidentField(a.Labels["namespace"], a.Labels["tier"], "monitoring"),
+				"status":      alertStatus,
 				"description": firstNonEmptyIncidentField(a.Annotations["description"], a.Annotations["summary"], "Automated Alertmanager alert"),
 			}
 			if encoded, mErr := json.Marshal(incident); mErr == nil {
-				b.Broadcast(encoded)
+				b.BroadcastInfraAlert(encoded)
 				processed++
 			}
 		}
