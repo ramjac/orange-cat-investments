@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -205,6 +206,21 @@ func firstNonEmptyAlertField(vals ...string) string {
 }
 
 func (h *GatewayHandler) createIncidentAlertAndTicket(r *http.Request, req incidentBroadcastRequest) (*opsv1.ITTicket, error) {
+	// Repeated deliveries of the same alert occurrence (Alertmanager group
+	// updates, webhook retries, repeat-interval re-fires) must reuse the
+	// original ticket instead of opening another urgent one.
+	if req.IncidentID != "" {
+		if existing, ok := h.lookupDedupTicket(req.IncidentID); ok {
+			h.logger.Info("reusing existing ticket for repeated alert occurrence delivery", "incident_id", req.IncidentID, "ticket_id", existing.TicketID)
+			return existing, nil
+		}
+		if recovered, ok := h.findExistingTicketForOccurrence(r.Context(), req.IncidentID); ok {
+			h.recordDedupTicket(req.IncidentID, recovered)
+			h.logger.Info("recovered alert occurrence ticket mapping from persistent ticket store", "incident_id", req.IncidentID, "ticket_id", recovered.TicketID)
+			return recovered, nil
+		}
+	}
+
 	ticketID := req.IncidentID
 	if ticketID == "" {
 		ticketID = fmt.Sprintf("inc-%d", time.Now().UnixNano())
@@ -274,8 +290,33 @@ func (h *GatewayHandler) createIncidentAlertAndTicket(r *http.Request, req incid
 		created.TicketID = ticketID
 	}
 
+	h.recordDedupTicket(req.IncidentID, created)
 	h.logger.Info("registered workplace incident alert for Pebble wearable push", "ticket_id", created.TicketID, "severity", severity)
 	return created, nil
+}
+
+// findExistingTicketForOccurrence is the persistent fallback for the in-process
+// occurrence -> ticket mapping (for example after a gateway restart). It scans
+// recent system-created tickets for the occurrence marker embedded in the
+// ticket body and returns the first match.
+func (h *GatewayHandler) findExistingTicketForOccurrence(ctx context.Context, occurrenceID string) (*opsv1.ITTicket, bool) {
+	if h.bllClient == nil {
+		return nil, false
+	}
+	res, err := h.bllClient.ListTickets(ctx, &opsv1.ListTicketsRequest{Source: "system", Limit: 100})
+	if err != nil || res == nil {
+		if err != nil {
+			h.logger.Warn("persistent alert occurrence lookup failed", "incident_id", occurrenceID, "error", err)
+		}
+		return nil, false
+	}
+	marker := fmt.Sprintf("[Workforce Incident ID: %s]", occurrenceID)
+	for _, t := range res.Tickets {
+		if t != nil && t.Body != "" && strings.Contains(t.Body, marker) {
+			return t, true
+		}
+	}
+	return nil, false
 }
 
 func (h *GatewayHandler) HandleIncidentBroadcast(w http.ResponseWriter, r *http.Request) {
