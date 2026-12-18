@@ -684,14 +684,14 @@ data:
               summary: "PgBouncer has waiting client connections in {{ $labels.namespace }}"
               description: "PgBouncer instance {{ $labels.instance }} in {{ $labels.namespace }} has {{ $value }} clients waiting for a backend database connection."
           - alert: PgBouncerPoolSaturation
-            expr: (sum by (namespace, instance) (pgbouncer_pools_client_active_connections) / 500) > 0.85
+            expr: (sum by (namespace, instance) (pgbouncer_pools_client_active_connections + pgbouncer_pools_client_waiting_connections) / 500) > 0.85
             for: 3m
             labels:
               severity: critical
               tier: database
             annotations:
               summary: "PgBouncer client connection pool exceeds 85% saturation in {{ $labels.namespace }}"
-              description: "PgBouncer instance {{ $labels.instance }} in {{ $labels.namespace }} is above 85% of max_client_conn (500)."
+              description: "PgBouncer instance {{ $labels.instance }} in {{ $labels.namespace }} has active plus waiting client connections above 85% of max_client_conn (500)."
 
       - name: garage_s3_alerts
         rules:
