@@ -705,7 +705,7 @@ data:
               summary: "Garage S3 object storage is down or unhealthy ({{ $labels.namespace }})"
               description: "Garage S3 admin/metrics endpoint is unreachable or StatefulSet has 0 ready replicas. Statements, firmware, and PgBackRest WAL uploads are impacted."
           - alert: GarageS3APIErrorSpike
-            expr: sum by (namespace, instance) (rate(garage_api_s3_error_counter[5m])) > 0.05
+            expr: sum by (namespace, instance) (rate(api_s3_error_counter[5m])) > 0.05
             for: 2m
             labels:
               severity: warning

@@ -17,9 +17,9 @@ This runbook documents the Prometheus alerting rules for OCI's stateful data sto
 | `MeilisearchDown` | `meilisearch_alerts` | `critical` | `search` | `up{job="meilisearch"} == 0` | `1m` |
 | `MeilisearchDiskUsageHigh` | `meilisearch_alerts` | `warning` | `search` | `meilisearch-data-pvc` used / capacity `> 0.80` | `5m` |
 | `PgBouncerClientWaitingQueue` | `pgbouncer_alerts` | `warning` | `database` | `pgbouncer_pools_client_waiting_connections > 5` | `2m` |
-| `PgBouncerPoolSaturation` | `pgbouncer_alerts` | `critical` | `database` | `pgbouncer_pools_client_active_connections / 500 > 0.85` | `3m` |
+| `PgBouncerPoolSaturation` | `pgbouncer_alerts` | `critical` | `database` | `(client_active_connections + client_waiting_connections) / 500 > 0.85` | `3m` |
 | `GarageS3DownOrUnhealthy` | `garage_s3_alerts` | `critical` | `storage` | `up{job="garage"} == 0` or `replicas_ready == 0` | `1m` |
-| `GarageS3APIErrorSpike` | `garage_s3_alerts` | `warning` | `storage` | `rate(garage_api_s3_error_counter[5m]) > 0.05` | `2m` |
+| `GarageS3APIErrorSpike` | `garage_s3_alerts` | `warning` | `storage` | `rate(api_s3_error_counter[5m]) > 0.05` | `2m` |
 | `OpenBaoSealedOrUnavailable` | `secrets_and_openbao_alerts` | `critical` | `security` | `up{job="openbao"} == 0` or `vault_core_unsealed == 0` | `1m` |
 | `ExternalSecretSyncFailure` | `secrets_and_openbao_alerts` | `critical` | `security` | `externalsecret_status_condition{condition="Ready",status="False"} == 1` | `2m` |
 | `EnvoyGatewayHigh5xxRate` | `envoy_gateway_alerts` | `warning` | `edge` | `rate(envoy_http_downstream_rq_xx{envoy_response_code_class="5"}[2m]) > 0.1` | `1m` |

@@ -144,12 +144,12 @@ data:
             },
             {
               "refId": "B",
-              "expr": "sum by (namespace, api_endpoint) (rate(garage_api_s3_request_counter[5m]))",
+              "expr": "sum by (namespace, api_endpoint) (rate(api_s3_request_counter[5m]))",
               "legendFormat": "{{namespace}} {{api_endpoint}} req/s"
             },
             {
               "refId": "C",
-              "expr": "sum by (namespace, api_endpoint) (rate(garage_api_s3_error_counter[5m]))",
+              "expr": "sum by (namespace, api_endpoint) (rate(api_s3_error_counter[5m]))",
               "legendFormat": "{{namespace}} {{api_endpoint}} err/s"
             },
             {
