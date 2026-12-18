@@ -339,8 +339,8 @@ func TestHandleForgejoOAuthCallbackHappyPath(t *testing.T) {
 	if sessionCookie == nil || sessionCookie.Value == "" {
 		t.Fatal("missing employee_session cookie")
 	}
-	if sessionCookie.Secure {
-		t.Fatal("employee_session dev cookie should not be Secure")
+	if !sessionCookie.Secure {
+		t.Fatal("employee_session cookie must be Secure in production")
 	}
 	if csrfCookie == nil || csrfCookie.Value == "" {
 		t.Fatal("missing employee_csrf_token cookie")
@@ -759,5 +759,96 @@ func TestRegisterAuthRoutesIncludesOAuthEndpoints(t *testing.T) {
 		if rec.Code == http.StatusNotFound {
 			t.Fatalf("route %s not registered", path)
 		}
+	}
+}
+
+func TestEstablishForgejoSessionProdCookiesAreSecure(t *testing.T) {
+	store := NewSessionStore()
+	handler := NewAuthHandler(store, "https://forgejo.oci.local", true)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/employee/auth/forgejo/login", nil)
+	_, _, err := handler.establishForgejoSession(rec, req, &forgejoUserProfile{
+		UserName: "elise",
+		Email:    "elise@oci.local",
+		FullName: "Elise Dev",
+	})
+	if err != nil {
+		t.Fatalf("establishForgejoSession failed: %v", err)
+	}
+
+	var devCookie, hostCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		switch c.Name {
+		case "employee_session":
+			devCookie = c
+		case "__Host-employee-session":
+			hostCookie = c
+		}
+	}
+	if devCookie == nil || !devCookie.Secure {
+		t.Fatalf("employee_session cookie must be Secure in production, got %+v", devCookie)
+	}
+	if hostCookie == nil || !hostCookie.Secure {
+		t.Fatalf("__Host-employee-session cookie must be Secure, got %+v", hostCookie)
+	}
+
+	// Self-asserted login must not be registered in production.
+	mux := http.NewServeMux()
+	handler.RegisterAuthRoutes(mux)
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, httptest.NewRequest("POST", "/api/v1/employee/auth/login", nil))
+	if loginRec.Code == http.StatusOK {
+		t.Fatalf("self-asserted login must not succeed in production, got %d", loginRec.Code)
+	}
+}
+
+func TestLogoutRequiresCSRFAndClearsSecureCookies(t *testing.T) {
+	store := NewSessionStore()
+	sess, err := store.Create("emp-elise", "elise@oci.local", "Elise Dev", "engineering", "Engineering")
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	handler := NewAuthHandler(store, "https://forgejo.oci.local", true)
+	mux := http.NewServeMux()
+	handler.RegisterAuthRoutes(mux)
+
+	// Without CSRF header -> 403 and session remains active.
+	reqNoCSRF := httptest.NewRequest("POST", "/api/v1/employee/auth/logout", nil)
+	reqNoCSRF.AddCookie(&http.Cookie{Name: "__Host-employee-session", Value: sess.SessionID})
+	recNoCSRF := httptest.NewRecorder()
+	mux.ServeHTTP(recNoCSRF, reqNoCSRF)
+	if recNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("logout without CSRF = %d, want 403", recNoCSRF.Code)
+	}
+	if _, ok := store.Get(sess.SessionID); !ok {
+		t.Fatal("session should not be deleted when CSRF check fails")
+	}
+
+	// With matching double-submit CSRF -> 200, session deleted, Secure clear cookies emitted.
+	req := httptest.NewRequest("POST", "/api/v1/employee/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-employee-session", Value: sess.SessionID})
+	req.AddCookie(&http.Cookie{Name: "employee_csrf_token", Value: "logout-csrf-token"})
+	req.Header.Set("X-CSRF-Token", "logout-csrf-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout with CSRF = %d, want 200", rec.Code)
+	}
+	if _, ok := store.Get(sess.SessionID); ok {
+		t.Fatal("session should be deleted after logout")
+	}
+
+	var clearedHost, clearedLegacy bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-employee-session" && c.MaxAge == -1 && c.Secure {
+			clearedHost = true
+		}
+		if c.Name == "employee_session" && c.MaxAge == -1 && c.Secure {
+			clearedLegacy = true
+		}
+	}
+	if !clearedHost || !clearedLegacy {
+		t.Fatalf("expected Secure MaxAge=-1 clear cookies for both session cookies (host=%v legacy=%v)", clearedHost, clearedLegacy)
 	}
 }

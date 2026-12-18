@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/orange-cat-investments/oci/pkg/telemetry"
 )
 
 // DynamicCertReloader dynamically reloads X.509 certificates from disk
@@ -79,12 +81,14 @@ func (r *DynamicCertReloader) ReloadIfNeeded() (*tls.Certificate, error) {
 
 	cert, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
 	if err != nil {
+		telemetry.RecordSPIFFEReload(context.Background(), "svid", "error")
 		return nil, fmt.Errorf("load keypair (%s, %s): %w", r.certFile, r.keyFile, err)
 	}
 
 	r.cachedCert = &cert
 	r.lastCertMod = certStat.ModTime()
 	r.lastKeyMod = keyStat.ModTime()
+	telemetry.RecordSPIFFEReload(context.Background(), "svid", "success")
 
 	return r.cachedCert, nil
 }
@@ -151,16 +155,19 @@ func (r *DynamicCAPoolReloader) ReloadIfNeeded() (*x509.CertPool, error) {
 
 	caCertPEM, err := os.ReadFile(r.caFile)
 	if err != nil {
+		telemetry.RecordSPIFFEReload(context.Background(), "ca_bundle", "error")
 		return nil, fmt.Errorf("read ca file %s: %w", r.caFile, err)
 	}
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caCertPEM) {
+		telemetry.RecordSPIFFEReload(context.Background(), "ca_bundle", "error")
 		return nil, fmt.Errorf("failed to parse valid CA certificates from PEM in %s", r.caFile)
 	}
 
 	r.cachedPool = pool
 	r.lastMod = caStat.ModTime()
+	telemetry.RecordSPIFFEReload(context.Background(), "ca_bundle", "success")
 
 	return r.cachedPool, nil
 }

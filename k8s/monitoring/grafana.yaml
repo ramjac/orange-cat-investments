@@ -41,6 +41,26 @@ data:
               - name: 'Latency query'
                 query: 'sum(rate(traces_spanmetrics_latency_bucket{$${__tags}}[5m]))'
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: monitoring
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: 'oci-provisioned-dashboards'
+        orgId: 1
+        folder: 'OCI Platform Showcase'
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/grafana/dashboards
+          foldersFromFilesStructure: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -72,9 +92,40 @@ spec:
                 secretKeyRef:
                   name: grafana-secrets
                   key: GF_SECURITY_ADMIN_PASSWORD
+            - name: GF_SERVER_DOMAIN
+              value: grafana.oci.local
+            - name: GF_SERVER_ROOT_URL
+              value: https://grafana.oci.local
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 15
           volumeMounts:
             - name: datasource-volume
               mountPath: /etc/grafana/provisioning/datasources
+            - name: dashboard-provider-volume
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboard-red-volume
+              mountPath: /var/lib/grafana/dashboards/red
+              readOnly: true
+            - name: dashboard-security-volume
+              mountPath: /var/lib/grafana/dashboards/security
+              readOnly: true
+            - name: dashboard-quant-volume
+              mountPath: /var/lib/grafana/dashboards/quant
+              readOnly: true
+            - name: dashboard-data-volume
+              mountPath: /var/lib/grafana/dashboards/data
+              readOnly: true
           resources:
             requests:
               cpu: 100m
@@ -86,6 +137,21 @@ spec:
         - name: datasource-volume
           configMap:
             name: grafana-datasources
+        - name: dashboard-provider-volume
+          configMap:
+            name: grafana-dashboard-provider
+        - name: dashboard-red-volume
+          configMap:
+            name: grafana-dashboard-red-latency
+        - name: dashboard-security-volume
+          configMap:
+            name: grafana-dashboard-zero-trust-waf
+        - name: dashboard-quant-volume
+          configMap:
+            name: grafana-dashboard-quant-feline
+        - name: dashboard-data-volume
+          configMap:
+            name: grafana-dashboard-stateful-data
 ---
 apiVersion: v1
 kind: Service
@@ -101,3 +167,28 @@ spec:
       name: http
   selector:
     app: grafana
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: grafana-http-route
+  namespace: monitoring
+  labels:
+    owner: emp-human-frank
+    app.kubernetes.io/part-of: oci-gateway-api
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: oci-edge-gateway
+      namespace: oci-core
+  hostnames:
+    - grafana.oci.local
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: grafana-service
+          port: 3000

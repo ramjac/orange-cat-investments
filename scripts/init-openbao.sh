@@ -297,6 +297,13 @@ HCL
     if [[ -z "${CORE_GARAGE_RPC}" ]]; then
         CORE_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
+    CORE_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/oci-core/config" "INTERNAL_SERVICE_KEY")"
+    if [[ -z "${CORE_INTERNAL_SVC_KEY}" ]]; then
+        CORE_INTERNAL_SVC_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "INTERNAL_SERVICE_KEY" "")
+    fi
+    if [[ -z "${CORE_INTERNAL_SVC_KEY}" ]]; then
+        CORE_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
     CORE_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-core/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
         CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
@@ -346,7 +353,8 @@ HCL
         BACKUP_S3_ACCESS_KEY="${INT_BACKUP_S3_KEY}" \
         BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
-        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
+        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" \
+        INTERNAL_SERVICE_KEY="${CORE_INTERNAL_SVC_KEY}"
 
     # Dedicated narrow KV for the external-sim mock credentials: the
     # eso-sim-reader role is scoped to secret/external-sim/* only, so the
@@ -393,6 +401,19 @@ HCL
         echo "WARNING: no existing PgBackRest cipher pass for oci-dev; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         DEV_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
+    # oci-dev gets its OWN internal service key: reusing the oci-core key would
+    # let anyone holding the development secret authenticate production
+    # incident broadcasts through the employee portal /api/ route. Preserve an
+    # independently provisioned dev key; only monitoring's production webhook
+    # credentials need to match oci-core.
+    DEV_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/oci-dev/config" "INTERNAL_SERVICE_KEY")"
+    if [[ -z "${DEV_INTERNAL_SVC_KEY}" ]]; then
+        DEV_INTERNAL_SVC_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "INTERNAL_SERVICE_KEY" "")
+    fi
+    if [[ -z "${DEV_INTERNAL_SVC_KEY}" || "${DEV_INTERNAL_SVC_KEY}" == "${CORE_INTERNAL_SVC_KEY}" ]]; then
+        echo "Provisioning a dedicated oci-dev INTERNAL_SERVICE_KEY (separate from oci-core)."
+        DEV_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
 
     kv_merge_put secret/oci-dev/config \
         DATABASE_URL="postgres://${DEV_PG_USER}:${DEV_PG_PASS}@postgres-dev-service.oci-dev.svc.cluster.local:5432/${DEV_PG_DB}?sslmode=disable" \
@@ -416,7 +437,8 @@ HCL
         GARAGE_RPC_SECRET="${DEV_GARAGE_RPC}" \
         PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
-        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}"
+        NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" \
+        INTERNAL_SERVICE_KEY="${DEV_INTERNAL_SVC_KEY}"
 
     kv_merge_put secret/external-sim/dev \
         RABBITMQ_URL="amqp://${DEV_RMQ_USER}:${DEV_RMQ_PASS}@rabbitmq-service.oci-dev.svc.cluster.local:5672/" \
@@ -467,6 +489,10 @@ HCL
     if [[ -z "${MON_MEILI_KEY}" ]]; then
         MON_MEILI_KEY="${CORE_MEILI_KEY}"
     fi
+    MON_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/monitoring/config" "INTERNAL_SERVICE_KEY")"
+    if [[ -z "${MON_INTERNAL_SVC_KEY}" ]]; then
+        MON_INTERNAL_SVC_KEY="${CORE_INTERNAL_SVC_KEY}"
+    fi
     # On a fresh install secret/monitoring/config does not exist yet and
     # `bao kv get` exits 2 ("No value found"); treat that expected not-found
     # as an empty document, but reject any other read failure so a broken
@@ -481,7 +507,7 @@ HCL
     fi
     rm -f "${MON_ERRF}"
     MON_MERGED="$(printf '%s' "${MON_CURRENT}" | \
-        MON_GRAFANA_PW="${MON_GRAFANA_PW}" MON_MEILI_KEY="${MON_MEILI_KEY}" python3 -c '
+        MON_GRAFANA_PW="${MON_GRAFANA_PW}" MON_MEILI_KEY="${MON_MEILI_KEY}" MON_INTERNAL_SVC_KEY="${MON_INTERNAL_SVC_KEY}" python3 -c '
 import json, os, sys
 try:
     doc = json.load(sys.stdin)
@@ -494,6 +520,7 @@ else:
     data = {}
 data["GF_SECURITY_ADMIN_PASSWORD"] = os.environ["MON_GRAFANA_PW"]
 data["MEILI_METRICS_KEY"] = os.environ["MON_MEILI_KEY"]
+data["INTERNAL_SERVICE_KEY"] = os.environ["MON_INTERNAL_SVC_KEY"]
 print(json.dumps(data))
 ')"
     printf '%s' "${MON_MERGED}" | bao_authed bao kv put secret/monitoring/config - >/dev/null

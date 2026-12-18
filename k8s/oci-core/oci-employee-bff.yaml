@@ -47,6 +47,10 @@ spec:
           env:
             - name: PORT
               value: "8081"
+            - name: ENV
+              value: "production"
+            - name: SEED_DEV_SESSIONS
+              value: "false"
             - name: VALKEY_ADDR
               value: "valkey-service.oci-core.svc.cluster.local:6379"
             - name: INTERNAL_BLL_URL
@@ -81,6 +85,12 @@ spec:
                 secretKeyRef:
                   name: oci-core-secrets
                   key: FORGEJO_OAUTH_CLIENT_SECRET
+                  optional: true
+            - name: INTERNAL_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: INTERNAL_SERVICE_KEY
                   optional: true
             - name: TLS_CERT_FILE
               value: "/etc/tls/certs/tls.crt"

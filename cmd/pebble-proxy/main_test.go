@@ -443,3 +443,118 @@ func TestAlertCreatedAtCacheBoundingAndPruning(t *testing.T) {
 	assert.True(t, hasActive)
 	handler.alertCreatedAtMu.RUnlock()
 }
+
+func TestPebbleProxy_AlertmanagerV4Webhook(t *testing.T) {
+	t.Setenv("INTERNAL_SERVICE_KEY", "am-test-secret-key")
+	server, mockClient := setupTestPebbleProxyServer(t)
+
+	firingPayload := `{
+		"version": "4",
+		"status": "firing",
+		"alerts": [{
+			"status": "firing",
+			"fingerprint": "amfp12345",
+			"labels": {"alertname": "CorazaWAFAttackSpike", "severity": "critical", "namespace": "oci-dev", "tier": "security"},
+			"annotations": {"summary": "Coraza WAF attack spike", "description": "Blocked >= 5 SQLi/XSS probes"}
+		}]
+	}`
+
+	postFiring := func() *http.Response {
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/ops/pebble/incidents/broadcast", bytes.NewBufferString(firingPayload))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer am-test-secret-key")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return resp
+	}
+
+	countTickets := func() int {
+		mockClient.mu.Lock()
+		defer mockClient.mu.Unlock()
+		return len(mockClient.tickets)
+	}
+
+	// 1. Firing webhook authenticated with Bearer INTERNAL_SERVICE_KEY -> 201 Created
+	resp := postFiring()
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	require.Equal(t, 1, countTickets())
+
+	// Verify alert is now pending on /ops/pebble/alerts
+	alertsResp, err := http.Get(server.URL + "/ops/pebble/alerts")
+	require.NoError(t, err)
+	defer alertsResp.Body.Close()
+	var alerts []*pebble.PebbleAlertPayload
+	require.NoError(t, json.NewDecoder(alertsResp.Body).Decode(&alerts))
+	found := false
+	for _, a := range alerts {
+		if a.TicketID == "am-amfp12345" {
+			found = true
+			assert.Contains(t, a.Title, "Coraza WAF attack spike")
+			assert.Equal(t, "CRITICAL", a.Priority)
+		}
+	}
+	assert.True(t, found, "expected Alertmanager firing alert am-amfp12345 on Pebble watch alerts endpoint")
+
+	// 2. Repeated delivery of the same firing alert (group update / retry /
+	// repeat-interval re-fire) must reuse the existing ticket, not create a
+	// new urgent one.
+	repeatResp := postFiring()
+	defer repeatResp.Body.Close()
+	assert.Equal(t, http.StatusCreated, repeatResp.StatusCode)
+	assert.Equal(t, 1, countTickets(), "repeated firing delivery must not create a duplicate ticket")
+
+	// 3. Resolved-only webhook -> 200 OK without creating duplicate alert
+	resolvedPayload := `{"version":"4","status":"resolved","alerts":[{"status":"resolved","fingerprint":"amfp12345","labels":{"alertname":"CorazaWAFAttackSpike"}}]}`
+	resReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/ops/pebble/incidents/broadcast", bytes.NewBufferString(resolvedPayload))
+	require.NoError(t, err)
+	resReq.Header.Set("Content-Type", "application/json")
+	resReq.Header.Set("Authorization", "Bearer am-test-secret-key")
+	resResp, err := http.DefaultClient.Do(resReq)
+	require.NoError(t, err)
+	defer resResp.Body.Close()
+	assert.Equal(t, http.StatusOK, resResp.StatusCode)
+	assert.Equal(t, 1, countTickets(), "resolved delivery must not create a ticket")
+}
+
+func TestPebbleProxy_AlertmanagerWebhookDedupSurvivesRestart(t *testing.T) {
+	t.Setenv("INTERNAL_SERVICE_KEY", "am-test-secret-key")
+	mockClient := newMockInternalBLLClient()
+
+	firingPayload := `{"version":"4","status":"firing","alerts":[{"status":"firing","fingerprint":"amfp12345","labels":{"alertname":"CorazaWAFAttackSpike","severity":"critical","namespace":"oci-dev"},"annotations":{"summary":"Coraza WAF attack spike","description":"Blocked >= 5 SQLi/XSS probes"}}]}`
+
+	postFiring := func(srv *httptest.Server) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ops/pebble/incidents/broadcast", bytes.NewBufferString(firingPayload))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer am-test-secret-key")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return resp
+	}
+
+	countTickets := func() int {
+		mockClient.mu.Lock()
+		defer mockClient.mu.Unlock()
+		return len(mockClient.tickets)
+	}
+
+	// First process lifetime: firing delivery creates exactly one ticket.
+	server1 := httptest.NewServer(NewRouter(mockClient, nil))
+	t.Cleanup(server1.Close)
+	resp1 := postFiring(server1)
+	defer resp1.Body.Close()
+	assert.Equal(t, http.StatusCreated, resp1.StatusCode)
+	require.Equal(t, 1, countTickets())
+
+	// Simulated gateway restart: fresh handler with an empty in-memory dedup
+	// map, same persistent ticket store. The repeated firing delivery must be
+	// recovered from the ticket store and must not create a duplicate.
+	server2 := httptest.NewServer(NewRouter(mockClient, nil))
+	t.Cleanup(server2.Close)
+	resp2 := postFiring(server2)
+	defer resp2.Body.Close()
+	assert.Equal(t, http.StatusCreated, resp2.StatusCode)
+	assert.Equal(t, 1, countTickets(), "repeated delivery after restart must be deduplicated via the persistent ticket store")
+}

@@ -16,6 +16,16 @@ This runbook documents the Prometheus alerting rules for OCI's stateful data sto
 | `PostgresWALQueueBacklog` | `postgresql_alerts` | `critical` | `database` | `pgbackrest_wal_ready_files > 100` | `5m` |
 | `MeilisearchDown` | `meilisearch_alerts` | `critical` | `search` | `up{job="meilisearch"} == 0` | `1m` |
 | `MeilisearchDiskUsageHigh` | `meilisearch_alerts` | `warning` | `search` | `meilisearch-data-pvc` used / capacity `> 0.80` | `5m` |
+| `PgBouncerClientWaitingQueue` | `pgbouncer_alerts` | `warning` | `database` | `pgbouncer_pools_client_waiting_connections > 5` | `2m` |
+| `PgBouncerPoolSaturation` | `pgbouncer_alerts` | `critical` | `database` | `(client_active_connections + client_waiting_connections) / 500 > 0.85` | `3m` |
+| `GarageS3DownOrUnhealthy` | `garage_s3_alerts` | `critical` | `storage` | `up{job="garage"} == 0` or `replicas_ready == 0` | `1m` |
+| `GarageS3APIErrorSpike` | `garage_s3_alerts` | `warning` | `storage` | `rate(api_s3_error_counter[5m]) > 0.05` | `2m` |
+| `OpenBaoSealedOrUnavailable` | `secrets_and_openbao_alerts` | `critical` | `security` | `up{job="openbao"} == 0` or `vault_core_unsealed == 0` | `1m` |
+| `ExternalSecretSyncFailure` | `secrets_and_openbao_alerts` | `critical` | `security` | `externalsecret_status_condition{condition="Ready",status="False"} == 1` | `2m` |
+| `EnvoyGatewayHigh5xxRate` | `envoy_gateway_alerts` | `warning` | `edge` | `rate(envoy_http_downstream_rq_xx{envoy_response_code_class="5"}[2m]) > 0.1` | `1m` |
+| `EnvoyXDSUpdateRejected` | `envoy_gateway_alerts` | `critical` | `edge` | Envoy LDS/CDS/RDS NACKs `> 0` or control plane disconnected | `1m` |
+| `CorazaWAFAttackSpike` | `coraza_waf_security_alerts` | `critical` | `security` | `sum(increase(oci_waf_blocked_requests_total[2m])) >= 5` | `15s` |
+| `OPAAuthzDenialSpike` | `coraza_waf_security_alerts` | `warning` | `security` | `sum(increase(oci_authz_policy_evaluations_total{decision="deny"}[5m])) >= 10` | `1m` |
 
 ---
 
@@ -178,3 +188,27 @@ To execute a controlled PITR restore drill in `oci-dev` (or recover to a specifi
 * **Remediation:**
   1. Inspect index sizes and purge obsolete indexes or completed task history if applicable.
   2. Expand `meilisearch-data-pvc` storage request (if supported by the StorageClass) or provision a larger volume.
+
+---
+
+## 4. PgBouncer, Garage S3, OpenBao/ESO, Envoy & WAF Alerts (Phase 14 / 7.57)
+
+### `PgBouncerClientWaitingQueue` / `PgBouncerPoolSaturation`
+* **Triage:** Check `kubectl -n oci-core logs deploy/pgbouncer -c pgbouncer` and inspect `SHOW POOLS;` via `psql -h postgres-core-service -p 5432 -U "$POSTGRES_USER" pgbouncer`.
+* **Remediation:** Investigate slow PostgreSQL queries holding backend transactions or raise `DEFAULT_POOL_SIZE` / `MAX_DB_CONNECTIONS` proportionally to `postgres` `max_connections`.
+
+### `GarageS3DownOrUnhealthy` / `GarageS3APIErrorSpike`
+* **Triage:** Check `kubectl -n oci-core logs statefulset/garage -c garage` and `curl -s http://garage-service.oci-core.svc.cluster.local:3903/health`.
+* **Remediation:** Verify `garage-meta-pvc` and `garage-data-pvc` free space and layout status (`garage status`).
+
+### `OpenBaoSealedOrUnavailable` / `ExternalSecretSyncFailure`
+* **Triage:** Run `kubectl -n oci-core exec openbao-0 -- bao status` and `kubectl get externalsecret -A`.
+* **Remediation:** Unseal OpenBao with `./scripts/init-openbao.sh` and force ESO reconciliation if needed.
+
+### `EnvoyGatewayHigh5xxRate` / `EnvoyXDSUpdateRejected`
+* **Triage:** Inspect `kubectl -n envoy-gateway-system logs deploy/envoy-gateway --tail=100` and `kubectl get httproute -A`.
+* **Remediation:** Verify backend endpoints are ready and resolve any invalid `HTTPRoute` / `BackendTrafficPolicy` status conditions.
+
+### `CorazaWAFAttackSpike` / `OPAAuthzDenialSpike`
+* **Triage:** Inspect the *Zero-Trust Security & WAF* Grafana dashboard (`https://grafana.oci.local`) and Loki logs (`{namespace=~"oci-core|oci-dev"} |~ "WAF blocked|OPA .* policy denied"`).
+* **Remediation:** Confirm whether traffic is expected simulation/pentest activity in `oci-dev` or an active attack against `oci-core`; escalate and block offending sources at the edge if malicious.

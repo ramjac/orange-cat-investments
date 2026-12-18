@@ -53,6 +53,12 @@ data:
     rule_files:
       - /etc/prometheus/alert_rules.yml
 
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets:
+                - 'alertmanager-service.monitoring.svc.cluster.local:9093'
+
     scrape_configs:
       - job_name: 'prometheus'
         static_configs:
@@ -179,6 +185,103 @@ data:
         metrics_path: '/metrics'
         static_configs:
           - targets: ['nextcloud-service.oci-internal.svc.cluster.local:9205']
+
+      - job_name: 'alertmanager'
+        metrics_path: '/metrics'
+        static_configs:
+          - targets: ['alertmanager-service.monitoring.svc.cluster.local:9093']
+
+      - job_name: 'envoy-gateway-control-plane'
+        metrics_path: '/metrics'
+        static_configs:
+          - targets: ['envoy-gateway.envoy-gateway-system.svc.cluster.local:19001']
+
+      - job_name: 'envoy-proxy'
+        metrics_path: '/stats/prometheus'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace]
+            action: keep
+            regex: envoy-gateway-system
+          - source_labels: [__meta_kubernetes_pod_label_gateway_envoyproxy_io_owning_gateway_name]
+            action: keep
+            regex: oci-edge-gateway
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:19001
+            target_label: __address__
+
+      - job_name: 'pgbouncer'
+        metrics_path: '/metrics'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: pgbouncer
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:9127
+            target_label: __address__
+
+      - job_name: 'garage'
+        metrics_path: '/metrics'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: garage
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:3903
+            target_label: __address__
+
+      - job_name: 'openbao'
+        metrics_path: '/v1/sys/metrics'
+        params:
+          format: ['prometheus']
+        static_configs:
+          - targets: ['openbao-service.oci-core.svc.cluster.local:8200']
+
+      - job_name: 'external-secrets'
+        metrics_path: '/metrics'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace]
+            action: keep
+            regex: external-secrets
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            action: keep
+            regex: external-secrets
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__address__]
+            action: replace
+            regex: ([^:]+)(?::\d+)?
+            replacement: $1:8080
+            target_label: __address__
 
   alert_rules.yml: |
     groups:
@@ -547,6 +650,111 @@ data:
             annotations:
               summary: "Upstream {{ $labels.service }} request timeouts detected"
               description: "Outbound requests to upstream {{ $labels.service }} are exceeding the configured deadline."
+
+      - name: envoy_gateway_alerts
+        rules:
+          - alert: EnvoyGatewayHigh5xxRate
+            expr: sum(rate(envoy_http_downstream_rq_xx{envoy_response_code_class="5"}[2m])) > 0.1
+            for: 1m
+            labels:
+              severity: warning
+              tier: edge
+            annotations:
+              summary: "Envoy edge gateway HTTP 5xx error rate elevated"
+              description: "Envoy edge gateway is serving HTTP 5xx responses at {{ $value }} req/s over the last 2 minutes."
+          - alert: EnvoyXDSUpdateRejected
+            expr: (sum(increase(envoy_listener_manager_lds_update_rejected[5m])) + sum(increase(envoy_cluster_manager_cds_update_rejected[5m])) + sum(increase(envoy_http_rds_update_rejected[5m]))) > 0 or min(envoy_control_plane_connected_state) == 0
+            for: 1m
+            labels:
+              severity: critical
+              tier: edge
+            annotations:
+              summary: "Envoy edge gateway xDS configuration update rejected or disconnected"
+              description: "Envoy proxy rejected an xDS update (NACK) or lost connectivity to the envoy-gateway control plane."
+
+      - name: pgbouncer_alerts
+        rules:
+          - alert: PgBouncerClientWaitingQueue
+            expr: sum by (namespace, instance) (pgbouncer_pools_client_waiting_connections) > 5
+            for: 2m
+            labels:
+              severity: warning
+              tier: database
+            annotations:
+              summary: "PgBouncer has waiting client connections in {{ $labels.namespace }}"
+              description: "PgBouncer instance {{ $labels.instance }} in {{ $labels.namespace }} has {{ $value }} clients waiting for a backend database connection."
+          - alert: PgBouncerPoolSaturation
+            expr: (sum by (namespace, instance) (pgbouncer_pools_client_active_connections + pgbouncer_pools_client_waiting_connections) / 500) > 0.85
+            for: 3m
+            labels:
+              severity: critical
+              tier: database
+            annotations:
+              summary: "PgBouncer client connection pool exceeds 85% saturation in {{ $labels.namespace }}"
+              description: "PgBouncer instance {{ $labels.instance }} in {{ $labels.namespace }} has active plus waiting client connections above 85% of max_client_conn (500)."
+
+      - name: garage_s3_alerts
+        rules:
+          - alert: GarageS3DownOrUnhealthy
+            expr: up{job="garage"} == 0 or kube_statefulset_status_replicas_ready{statefulset="garage",namespace=~"oci-core|oci-dev"} == 0
+            for: 1m
+            labels:
+              severity: critical
+              tier: storage
+            annotations:
+              summary: "Garage S3 object storage is down or unhealthy ({{ $labels.namespace }})"
+              description: "Garage S3 admin/metrics endpoint is unreachable or StatefulSet has 0 ready replicas. Statements, firmware, and PgBackRest WAL uploads are impacted."
+          - alert: GarageS3APIErrorSpike
+            expr: sum by (namespace, instance) (rate(api_s3_error_counter[5m])) > 0.05
+            for: 2m
+            labels:
+              severity: warning
+              tier: storage
+            annotations:
+              summary: "Garage S3 API error rate elevated in {{ $labels.namespace }}"
+              description: "Garage S3 on {{ $labels.instance }} is returning elevated S3 API errors ({{ $value }} err/s)."
+
+      - name: secrets_and_openbao_alerts
+        rules:
+          - alert: OpenBaoSealedOrUnavailable
+            expr: up{job="openbao"} == 0 or vault_core_unsealed == 0
+            for: 1m
+            labels:
+              severity: critical
+              tier: security
+            annotations:
+              summary: "OpenBao secrets engine is sealed or unavailable"
+              description: "OpenBao in oci-core is sealed or unreachable; dynamic PostgreSQL credential rotation and ESO secret sync will fail."
+          - alert: ExternalSecretSyncFailure
+            expr: externalsecret_status_condition{condition="Ready",status="False"} == 1 or sum by (namespace, name) (increase(externalsecret_sync_calls_error[5m])) > 0
+            for: 2m
+            labels:
+              severity: critical
+              tier: security
+            annotations:
+              summary: "ExternalSecret {{ $labels.namespace }}/{{ $labels.name }} sync failing"
+              description: "External Secrets Operator failed to reconcile ExternalSecret {{ $labels.namespace }}/{{ $labels.name }} from OpenBao."
+
+      - name: coraza_waf_security_alerts
+        rules:
+          - alert: CorazaWAFAttackSpike
+            expr: sum(increase(oci_waf_blocked_requests_total[2m])) >= 5
+            for: 15s
+            labels:
+              severity: critical
+              tier: security
+            annotations:
+              summary: "Coraza OWASP CRS WAF attack burst detected"
+              description: "Coraza WAF blocked {{ $value }} malicious requests (SQLi/XSS/LFI/RCE) in the last 2 minutes."
+          - alert: OPAAuthzDenialSpike
+            expr: sum(increase(oci_authz_policy_evaluations_total{decision="deny"}[5m])) >= 10
+            for: 1m
+            labels:
+              severity: warning
+              tier: security
+            annotations:
+              summary: "Embedded OPA policy-as-code denial spike detected"
+              description: "OPA denied {{ $value }} sensitive workforce or trading operations in the last 5 minutes."
 ---
 apiVersion: apps/v1
 kind: Deployment

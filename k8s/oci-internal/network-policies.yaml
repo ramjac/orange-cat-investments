@@ -318,6 +318,12 @@ spec:
           podSelector:
             matchLabels:
               app: zitadel
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: alertmanager
       ports:
         - protocol: TCP
           port: 1025

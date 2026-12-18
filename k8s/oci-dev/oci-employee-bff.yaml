@@ -84,6 +84,12 @@ spec:
                   name: oci-dev-secrets
                   key: FORGEJO_OAUTH_CLIENT_SECRET
                   optional: true
+            - name: INTERNAL_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: oci-dev-secrets
+                  key: INTERNAL_SERVICE_KEY
+                  optional: true
             - name: TLS_CERT_FILE
               value: "/etc/tls/certs/tls.crt"
             - name: TLS_KEY_FILE

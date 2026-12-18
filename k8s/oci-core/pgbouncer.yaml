@@ -58,6 +58,16 @@ spec:
                 secretKeyRef:
                   name: oci-core-secrets
                   key: POSTGRES_USER
+            - name: ADMIN_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: POSTGRES_USER
+            - name: STATS_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: POSTGRES_USER
             - name: AUTH_QUERY
               value: "SELECT usename, passwd FROM pg_shadow WHERE usename=$1"
             - name: IGNORE_STARTUP_PARAMETERS
@@ -79,6 +89,33 @@ spec:
             limits:
               cpu: 250m
               memory: 128Mi
+        - name: pgbouncer-exporter
+          image: prometheuscommunity/pgbouncer-exporter:v0.7.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: POSTGRES_USER
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: POSTGRES_PASSWORD
+          args:
+            - "--pgBouncer.connectionString=postgres://$(DB_USER):$(DB_PASSWORD)@127.0.0.1:5432/pgbouncer?sslmode=disable"
+            - "--web.listen-address=:9127"
+          ports:
+            - containerPort: 9127
+              name: metrics
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
 ---
 apiVersion: v1
 kind: Service

@@ -125,6 +125,7 @@ All core functional domains, distributed sagas, client surfaces, and background 
 * **Daily NAV Portfolio Snapshots & BLL History (`7.10`, `7.11`):** Extended `core_invest.portfolio_snapshots` with `snapshot_type`, `snapshot_date`, `cash_usd`, `equity_usd`, `daily_return_pct`, and partial unique index `uq_portfolio_daily_eod_snapshot` (synchronized across `scripts/init.sql`, both Postgres configmaps, and `scripts/migrations/001-portfolio-snapshot-daily-nav.sql`), with 90-day dev seed data and `RecordDailySnapshot` / `ListPortfolioSnapshots` gRPC endpoints in `core-invest-api`. `CustomerBLLService` exposes `CaptureDailySnapshots` and snapshot-backed `GetPortfolioHistory` (`1M|3M|6M|1Y|YTD`) using a consumer-side `historyProvider` interface in `brokerage.go`, driven by `RunDailyNAVSnapshotBatch` (`BATCH_MODE=nav-snapshot`) and the `nav-snapshot` CronJob (`0 21 * * 1-5` UTC).
 
 ### 5.2 Customer Experience & Retail Investor Surfaces (`web/customer-portal` & `cmd/customer-bff`)
+* **Full ZITADEL OIDC Authorization-Code + PKCE Customer Login (`7.53`):** `internal/app/customerbff` implements full OIDC Authorization Code + PKCE (`/api/v1/customer/auth/oidc/login`, `/api/v1/customer/auth/oidc/callback`, RP-initiated logout via `/api/v1/customer/auth/logout`) with atomic one-time state consumption, browser-bound login-CSRF state cookies, server-side Valkey token storage (zero JWTs exposed to browsers), `Secure: true` on `__Host-customer-session` / `customer_session` / `csrf_token` cookies, and `403 Forbidden` blocking self-asserted login in `ENV=production`. `web/customer-portal/src/App.vue` removes the 1-click `"Switch Persona"` bypass and auto-login `onMounted` hook, authenticates exclusively through ZITADEL OIDC, and reconciles registration (`full_name`, ZITADEL `/v2beta/users/human` identity provisioning via `customer-bll`, `bank_public_token`, and idempotent initial ACH deposit). `k8s/oci-core/zitadel.yaml` and `k8s/oci-dev/zitadel.yaml` configure `--tlsMode external`, `ZITADEL_EXTERNALDOMAIN`, SMTP sender settings, and first-instance bootstrap machine PAT provisioning, with credentials synced into OpenBao/ESO via `scripts/bootstrap-zitadel-oidc.sh` and enforced by `scripts/verify-ci-contracts.sh` (Check #42).
 * **Customer Web Portal & Dedicated Go BFF:** Vue 3 Single Page Application (`web/customer-portal` on `:5174`) and dedicated Go BFF server (`cmd/customer-bff` on `:8083`) utilizing ZITADEL OIDC authentication, Valkey server-side sessions, and double-submit CSRF protection.
 * **Low-Latency In-Browser WebRTC Habitat Video Player:** Embedded WebRTC stream player component with real-time AI vision detection overlays for Garfield and Barneby.
 * **Active Trading Terminal & Real-Time Price Ticker:** High-velocity execution terminal in `web/customer-portal` and live price ticker endpoint (`/api/v1/customer/ticker`).
@@ -143,6 +144,7 @@ All core functional domains, distributed sagas, client surfaces, and background 
 * **Edge Device Heartbeats & Connectivity Derivation (`7.8`, `7.9`):** `FacilitiesService` exposes `RecordAssetHeartbeat` (updating `facilities.hardware_assets.last_ping_at`, returning `NOT_FOUND` for unknown serials) and `ListAssetConnectivity` (deriving `online` at read time from the 180s staleness threshold without background sweeps); `CoreInvestService` exposes `UpdateCameraStreamStatus` to update `core_invest.camera_streams.status`. `InternalBLLService` exposes `ReportDeviceHeartbeat` (fanning out to `facilities-api` and `core-invest-api`) and `ListDeviceConnectivity`, `mock-hardware` reports heartbeats every 60s using `MOCK_CAMERA_SERIAL`, and `employee-bff` exposes session-authenticated `GET /facilities/devices/connectivity`.
 
 ### 5.4 Workforce Operations & Automated Sagas (`workforce` & `web/employee-portal`)
+* **Employee Portal Forgejo OAuth2 / Login Flow, Double-Submit CSRF & Live Backtesting (`7.54`):** `internal/app/employeebff` implements Forgejo OAuth2 Authorization Code (`/api/v1/employee/auth/forgejo/oidc/login`, `/api/v1/employee/auth/forgejo/oidc/callback`) with atomic one-time Valkey state consumption, browser-bound login-CSRF cookies, Forgejo credential login fallback, `ENV=production` self-asserted login blocking in `k8s/oci-core/oci-employee-bff.yaml`, CSRF-protected `POST /api/v1/employee/auth/logout`, and `Secure: true` production session cookies. `scripts/provision-forgejo-oauth-app.sh` provisions the confidential Forgejo OAuth2 application via `POST /api/v1/user/applications/oauth2` and syncs credentials into OpenBao/ESO. `web/employee-portal/src/App.vue` gates access behind a Sign In screen, routes all API calls through a shared `apiFetch` wrapper attaching `credentials: 'same-origin'` and `X-CSRF-Token` on every mutation without silent fake-success fallbacks, and wires `runBacktest()` to live `POST /api/v1/core-invest/backtesting/runs` backed by seeded `core_invest.allocation_strategies` (`scripts/migrations/007-seed-allocation-strategies.sql` synced across all 3 SQL bootstrap copies) and verified by `scripts/verify-ci-contracts.sh` (Check #43).
 * **Frappe HR Webhook Ingestion:** Webhook endpoint `/api/v1/webhooks/frappe-hr` triggering distributed `OnboardingSaga` and `OffboardingEngine` flows across workforce, Forgejo, and internal services.
 * **Live COTS API Provisioning & Zero Static Secrets (`7.55`):** Idempotent `scripts/bootstrap-cots-tokens.sh` mints live Forgejo access tokens (`oci-bll` machine user), ERPNext/Frappe HR Administrator API key/secret pairs (both `erpnext.oci.local` and `frappe-hr.oci.local` sites), and a Snipe-IT Passport personal access token (auto-generating the OAuth keypair, personal access client, superuser machine account, and deploy-pool laptop asset), syncing everything into OpenBao KV-v2 and projecting it through ESO `ExternalSecret` into `oci-core-secrets` / `oci-dev-secrets` / `app-secrets`. `cmd/internal-bll` now wires authenticated `snipeit.NewClient`, `frappe.NewClient`, `forgejo.NewClient`, and `nextcloud.NewClient` (previously `HardwareClient` was nil and sagas silently stubbed COTS mutations); the Snipe-IT client decodes live v8 response shapes (object `model`, `status_label`, `assigned_to`, and `{datetime,formatted}` timestamps) and filters assignment lists against the FQCN owner type, with `CreateAsset` resolving the "Ready to Deploy" status label so onboarding is idempotent across re-runs. All remaining plaintext credentials (`APCA_*`, `PLAID_*`, `RABBITMQ_URL`, `GF_SECURITY_ADMIN_PASSWORD`, Meilisearch metrics key) migrated to `secretKeyRef`/`ExternalSecret` across `k8s/oci-core/`, `k8s/oci-dev/`, `k8s/external-sim/`, and `k8s/monitoring/`, with `scripts/verify-ci-contracts.sh` failing on any inline plaintext secret in those manifests (Check #37). Verified live: `OnboardingSaga` and `OffboardingEngine` mutate real records in Forgejo, Nextcloud, Frappe HR, and Snipe-IT, and scaling `snipe-it` to `0` surfaces real upstream failures instead of silent stubs.
 * **Interactive Care Schedule UI:** Vue 3 Employee Portal interface for Dr. Elena Rostova to dynamically edit feline dietary protocols, feeding times, and toggle Emergency Medical Trading Holds (`/api/v1/workforce/care-schedules/{felineId}/medical-hold`).
@@ -341,6 +343,10 @@ Orange Cat Investments leverages Valkey 7.2 in namespace `oci-core` (`valkey-ser
 * **In-Cluster SMTP Sandbox (`Mailpit`) & Simulator Email Verification (`7.45`):** Deployed **Mailpit** (`k8s/oci-internal/mailpit.yaml`, `:1025` SMTP / `:8025` REST & UI at `mail.oci.local` / `dev.mail.oci.local`) and wired `SMTP_HOST=mailpit-service.oci-internal.svc.cluster.local:1025` into `oci-worker`, Forgejo, Nextcloud, and ZITADEL. Implemented CWE-532-safe transactional email delivery (`internal/app/worker/smtp_notifier.go`, redacting recipient PII and bodies from logs) for onboarding welcome, trade execution, and ACH settlement events, verified via Mailpit REST assertions for `Rick Newhire` and `Chloe Spark` in `simulation/actions.go` and Check #34 in `scripts/verify-ci-contracts.sh`.
 * **Automated Database Migration Runner & `PgBouncer` Transaction Pooling (`7.46`):** Annotated all numbered migrations in `scripts/migrations/*.sql` with `-- +goose Up` / `StatementBegin` / `StatementEnd`, built distroless `cmd/db-migrate` tracking applied versions in `public.goose_db_version`, wired `k8s/oci-core/db-migrate-job.yaml` and `k8s/oci-dev/db-migrate-job.yaml` into `.forgejo/workflows/ci.yaml`, and deployed `PgBouncer` (`edoburu/pgbouncer:v1.23.1-p0`, `pool_mode=transaction`, `max_client_conn=500`, `default_pool_size=25`, `max_prepared_statements=200`, dynamic `pg_shadow` `AUTH_QUERY`) fronting `postgres-core`, `postgres-dev`, and `postgres-internal` (enforced alongside 3-copy SQL parity by Check #35 in `scripts/verify-ci-contracts.sh`).
 * **Automated Wire & REST Contract Testing (`7.47`):** Added root `buf.yaml` (`STANDARD` lint, `FILE` + `WIRE_JSON` breaking) and `buf.gen.yaml`, wired `buf lint`, `buf breaking --against '.git#branch=main'`, and `oasdiff breaking main:api/openapi.yaml api/openapi.yaml` into `.forgejo/workflows/ci.yaml`, and enforced offline Protobuf/OpenAPI compatibility plus negative breaking-change self-tests in Check #36 of `scripts/verify-ci-contracts.sh`.
+
+### 5.33 Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage
+* **Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route (`7.56`):** Exposed `https://grafana.oci.local` via Gateway API `HTTPRoute/grafana-http-route` on `oci-edge-gateway` hardened by default-deny `k8s/monitoring/network-policies.yaml`. Enriched `pkg/telemetry/metrics.go` with OTel instruments for OPA policy evaluations/denials, SPIFFE SVID/CA hot-reloads and SAN denials, `ops.audit_logs` chain integrity/appends, Zoomie Index, and habitat HVAC/Lux/dB telemetry, and auto-provisioned 4 ConfigMap JSON dashboards (`oci-red-multi-tier`, `oci-zero-trust-security`, `oci-quant-zoomie-habitat`, `oci-stateful-data-plane`) validated by Check #48 in `scripts/verify-ci-contracts.sh`.
+* **Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage (`7.57`):** Deployed `k8s/monitoring/alertmanager.yaml` wired to `k8s/monitoring/prometheus.yaml` routing firing alerts to Mailpit (`mailpit-service.oci-internal.svc.cluster.local:1025` $\rightarrow$ `https://mail.oci.local`) and `severity: critical` webhooks to `oci-employee-bff` (SSE banner) and `oci-pebble-proxy` (wearable alert + urgent IT ticket) authenticated via OpenBao/ESO `INTERNAL_SERVICE_KEY` with Alertmanager v4 payload translation. Added `pgbouncer-exporter` (`:9127`) sidecars across `oci-core`/`oci-dev`/`oci-internal`, OpenBao Prometheus telemetry, `Service/oci-edge-gateway-proxy`, 7 new Prometheus scrape jobs + 10 Phase 8–11 alert rules (Envoy `5xx`/xDS NACKs, PgBouncer saturation, Garage S3 health/errors, OpenBao seal / ESO sync errors, Coraza WAF attack spikes, OPA denial spikes), and 6 new Gatus probes (**25 total**: `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, `oci-edge-gateway`) validated by Check #49 in `scripts/verify-ci-contracts.sh`.
 
 ---
 
@@ -810,7 +816,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
+Completed roadmap work (`Phase 1`–`Phase 14`: steps `7.1`–`7.57`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -824,91 +830,18 @@ Completed roadmap work (`Phase 1`–`Phase 11`: steps `7.1`–`7.47`) has been p
 
 ### Execution Phases
 
-1. **Phase 13 — Real Browser Identity (Full ZITADEL OIDC & Forgejo Auth), Portal Completeness & Live COTS Wiring (`7.53`–`7.55`):** Full ZITADEL OIDC Authorization Code + PKCE customer login (no 1-click bypass), Forgejo OAuth2/login + complete Double-Submit CSRF + live worker backtesting in the Employee Portal, and live COTS API token provisioning (`Frappe HR`, `ERPNext`, `Snipe-IT`, `Forgejo`) with zero remaining static secrets.
-   - [ ] **7.53** Full ZITADEL OIDC Authorization-Code + PKCE Login for Customer BFF & Customer Portal (Zero 1-Click Bypass)
-   - [ ] **7.54** Employee Portal Forgejo OAuth2 / Login Flow, Complete Double-Submit CSRF & Live Backtesting
-   - [x] **7.55** Live COTS API Provisioning (`Frappe HR`, `ERPNext`, `Snipe-IT`, `Forgejo`) & Zero Static Secrets
-2. **Phase 14 — Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage (`7.56`–`7.57`):** Provisioned Grafana executive/SRE dashboards behind `https://grafana.oci.local`, Alertmanager routing to Mailpit and on-call alert hooks, and full Phase 8–11 Prometheus/Gatus coverage.
-   - [ ] **7.56** Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route
-   - [ ] **7.57** Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage
-3. **Phase 15 — Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`):** Vitest + headless Playwright browser E2E suite for both Vue portals, Flutter mobile auth/CSRF & physical Pebble watch PKJS companion readiness, full Forgejo Actions CI gate completion, and turnkey demo workstation + smartphone/physical Pebble close-up camera setup guide.
+1. **Phase 15 — Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`):** Vitest + headless Playwright browser E2E suite for both Vue portals, Flutter mobile auth/CSRF & physical Pebble watch PKJS companion readiness, full Forgejo Actions CI gate completion, and turnkey demo workstation + smartphone/physical Pebble close-up camera setup guide.
    - [ ] **7.58** Vitest Component Tests & Headless Playwright Browser E2E Suite
    - [ ] **7.59** Mobile Field App (`Flutter`) Auth/CSRF Alignment & Physical Pebble Watch Companion Readiness
    - [ ] **7.60** Forgejo Actions CI Pipeline Completion (Envoy HTTPS Sim Gate, Playwright, Flutter & Pebble)
    - [ ] **7.61** Turnkey Demo Workstation Bootstrap, Smartphone + Physical Pebble Camera Setup Guide & Documentation Sync
-4. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
+2. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
    - [ ] **7.62** Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
    - [ ] **7.63** Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
    - [ ] **7.64** Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
    - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
    - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
    - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
-
----
-
-### Phase 13: Real Browser Identity (Full ZITADEL OIDC & Forgejo Auth), Portal Completeness & Live COTS Wiring (`7.53`–`7.55`)
-
-Eliminates browser authentication/CSRF gaps, client-side mocks, and silent COTS stubs so both web portals operate authentically end-to-end against `oci-core` and `oci-internal`.
-
-#### 7.53 Full ZITADEL OIDC Authorization-Code + PKCE Login for Customer BFF & Customer Portal (Zero 1-Click Bypass)
-* **Depends On:** `7.48`.
-* **Current Codebase State:** Despite `AGENTS.md` §3.3 requiring ZITADEL OIDC for `web/customer-portal`, `POST /api/v1/customer/auth/login` (`internal/app/customerbff/auth_handlers.go`) accepts unauthenticated self-asserted JSON even in `ENV=production`, sets `__Host-customer-session` without `Secure: true` (causing browsers to drop the cookie per RFC 6265bis), renders a 1-click `"Switch Persona"` button and auto-login `onMounted` hook in `web/customer-portal/src/App.vue`, and mismatches registration JSON keys (`name`/`bank_account`/`initial_deposit_usd` vs `full_name`/`bank_public_token`).
-* **PR Scope:**
-  1. Provision a ZITADEL OIDC Web/PKCE client and seeded investor accounts (`arthur@oci.local`, `chloe@oci.local`) in `oci-core` and `oci-dev` via an idempotent bootstrap Job/script, syncing client credentials through OpenBao `ExternalSecret`.
-  2. Implement full OIDC Authorization Code + PKCE (`/api/v1/customer/auth/oidc/login`, `/api/v1/customer/auth/oidc/callback`, RP-initiated logout) in `internal/app/customerbff` storing ZITADEL tokens exclusively in Valkey, enforcing `Secure: true` on `__Host-customer-session` and CSRF cookies, and removing/blocking self-asserted login in production.
-  3. Remove the `"Switch Persona"` 1-click button and auto-login `onMounted` hook from `web/customer-portal/src/App.vue` so users authenticate exclusively via ZITADEL OIDC (with no 1-click demo persona button), and reconcile the registration flow (`full_name`, ZITADEL account creation, bank token linking, initial deposit).
-* **Verification Gate:**
-  * [offline] Unit tests in `internal/app/customerbff` verify OIDC state/PKCE exchange, Valkey token storage (zero JWTs exposed to the browser), `Secure: true` on `__Host-customer-session`, and rejection of unauthenticated login; `npm test` passes in `web/customer-portal`.
-  * [cluster] Opening `https://customer.oci.local` redirects unauthenticated browsers to `https://auth.oci.local` (ZITADEL), completes real OIDC login for Arthur and Chloe, and sets a valid `Secure; HttpOnly; SameSite=Lax` `__Host-customer-session` cookie.
-
-#### 7.54 Employee Portal Forgejo OAuth2 / Login Flow, Complete Double-Submit CSRF & Live Backtesting
-* **Depends On:** `7.48`.
-* **Current Codebase State:** `web/employee-portal/src/App.vue` has no login UI or session check (`onMounted` fires 12 `/api/v1/...` requests that all `401` in `oci-core` where `SEED_DEV_SESSIONS=false` and silently fall back to hardcoded Vue arrays), omits `X-CSRF-Token` on 6 mutating `POST`/`PUT` calls (`submitVHRRecord`, `submitIncident`, `updateIncidentStatus`, `submitTimesheet`, `updateTimesheetStatus`, `executePayrollRun`), and fakes `runBacktest()` with `setTimeout` + `Math.random()`.
-* **PR Scope:**
-  1. Implement full Forgejo OAuth2 Authorization Code + credential login flow in `internal/app/employeebff` and `web/employee-portal/src/App.vue` with a proper Sign In gate, dynamic user badge/role display, and Sign Out button.
-  2. Route all portal API calls through a shared fetch wrapper attaching `credentials: 'same-origin'` and `X-CSRF-Token` on every `POST`/`PUT`/`DELETE` request while removing silent fake-success local fallbacks on `401`/`403`/`5xx`.
-  3. Connect `runBacktest()` to the real Employee BFF $\rightarrow$ Internal BLL $\rightarrow$ `oci-worker` backtesting endpoints.
-* **Verification Gate:**
-  * [offline] Employee BFF auth/CSRF unit tests pass, and static checks confirm zero mutating `fetch(` calls in `web/employee-portal` omit `X-CSRF-Token` and zero `Math.random()` backtest mocks remain.
-  * [cluster] Signing into `https://employee.oci.local` via Forgejo persists VHR records, incidents, timesheets, payroll runs, and worker backtests in `postgres-core`.
-
-#### 7.55 Live COTS API Provisioning (`Frappe HR`, `ERPNext`, `Snipe-IT`, `Forgejo`) & Zero Static Secrets
-* **Depends On:** None.
-* **Current Codebase State:** `k8s/oci-core/bll-services.yaml` (and `oci-dev`) omits `FRAPPE_API_KEY`, `FRAPPE_API_SECRET`, `FORGEJO_API_TOKEN`, and `SNIPEIT_API_TOKEN`, and `cmd/internal-bll/main.go` leaves `HardwareClient` nil (`saga.NewSnipeITHardwareAdapter(nil)`), causing `internal-bll` to silently stub COTS calls (why scaling `snipe-it`, `erpnext-frappe`, and `frappe-hr` to `0` in Chaos `B3`–`B5` produced near-zero failures). Plaintext credentials also remain in `bll-services.yaml`, `oci-worker.yaml`, and `k8s/monitoring/grafana.yaml`.
-* **PR Scope:**
-  1. Add an idempotent COTS token bootstrap script/Job (`scripts/bootstrap-cots-tokens.sh`) minting API keys in Forgejo, ERPNext/Frappe HR, and Snipe-IT and syncing them via OpenBao `ExternalSecret`.
-  2. Wire `SnipeITHardwareAdapter(snipeit.NewClient(...))`, `frappe.NewClient(...)`, and authenticated `forgejo.NewClient(...)` in `cmd/internal-bll/main.go`.
-  3. Migrate all remaining plaintext secrets (`APCA_*`, `PLAID_*`, `RABBITMQ_URL`, `GF_SECURITY_ADMIN_PASSWORD`) in `k8s/` manifests to OpenBao `ExternalSecret` references.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` fails on any inline plaintext secret in `k8s/oci-core/`, `k8s/oci-dev/`, or `k8s/monitoring/`, and `go test -race ./cmd/internal-bll/... ./internal/saga/...` passes.
-  * [cluster] `OnboardingSaga` and `OffboardingEngine` mutate live records in Forgejo, Nextcloud, Frappe HR, and Snipe-IT, and scaling `snipe-it` or `frappe-hr` to `0` surfaces real upstream failures and alerts.
-
----
-
-### Phase 14: Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage (`7.56`–`7.57`)
-
-Turns the observability stack into a live, presenter-ready showcase with provisioned dashboards, routed alerts, and complete Phase 8–11 probe coverage.
-
-#### 7.56 Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route
-* **Depends On:** `7.48`, `7.55`.
-* **Current Codebase State:** `k8s/monitoring/grafana.yaml` provisions datasources (`Prometheus`, `Loki`, `Tempo`) with zero dashboards and no `grafana.oci.local` Envoy `HTTPRoute`.
-* **PR Scope:**
-  1. Expose `https://grafana.oci.local` via `HTTPRoute` on `oci-edge-gateway` (with zero-trust `NetworkPolicy` ingress).
-  2. Provision 4 ConfigMap JSON dashboards auto-loaded by Grafana: *OCI Platform RED & Multi-Tier Latency*, *Zero-Trust Security & WAF (`oci_waf_blocked_requests_total`, OPA denials, SPIFFE rotation, `ops.audit_logs` chain)*, *Quantitative Trading, Zoomie Index & Feline Habitat Telemetry*, and *Stateful Data Plane (`PostgreSQL`, `PgBouncer`, `PgBackRest`, `Valkey`, `RabbitMQ`, `Garage` S3)*.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` validates JSON syntax and datasource UIDs across all 4 dashboard ConfigMaps.
-  * [cluster] `https://grafana.oci.local` returns `200 OK` over TLS and `/api/search?type=dash-db` lists all 4 populated dashboards.
-
-#### 7.57 Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage
-* **Depends On:** `7.49`.
-* **Current Codebase State:** `k8s/monitoring/prometheus.yaml` has no `Alertmanager` receiver and lacks scrape/alert rules for Envoy `:19001`, PgBouncer, Garage `:3903`, OpenBao seal / `ExternalSecret` sync failures, and Coraza WAF attack spikes; `k8s/monitoring/gatus.yaml` lacks probes for `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, and `oci-edge-gateway`.
-* **PR Scope:**
-  1. Deploy `Alertmanager` (`k8s/monitoring/alertmanager.yaml`) wired to `prometheus.yaml`, routing firing alerts to `Mailpit` (`mail.oci.local`) and critical webhook alerts to `oci-pebble-proxy` / Employee BFF.
-  2. Add Prometheus scrape jobs and alert rules for Envoy `5xx`/xDS NACKs, PgBouncer saturation, Garage S3 health, OpenBao seal / `ExternalSecret` sync errors, and Coraza WAF block rate spikes.
-  3. Add Gatus probes for `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, and `oci-edge-gateway`.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` validates Prometheus alert rules, Alertmanager routing, and Gatus config.
-  * [cluster] Triggering a WAF attack burst or scaling `mailpit` in staging fires the alert, delivers notification email in `https://mail.oci.local`, and updates `https://status.oci.local`.
 
 ---
 

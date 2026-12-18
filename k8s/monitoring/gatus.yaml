@@ -15,6 +15,7 @@ data:
         method: "POST"
         headers:
           Content-Type: "application/json"
+          Authorization: "Bearer ${INTERNAL_SERVICE_KEY}"
         body: |
           {
             "incident_id": "gatus-[ALERT_TRIGGER_TIME]",
@@ -149,6 +150,44 @@ data:
         interval: 30s
         conditions:
           - "[STATUS] == 200"
+      - name: mailpit-smtp-sandbox
+        group: cots-enterprise
+        url: "http://mailpit-service.oci-internal.svc.cluster.local:8025/livez"
+        interval: 30s
+        conditions:
+          - "[STATUS] == 200"
+
+      # Platform Infrastructure, Security & Observability Planes (Phase 8-14)
+      - name: grafana-observability
+        group: platform-infrastructure
+        url: "http://grafana-service.monitoring.svc.cluster.local:3000/api/health"
+        interval: 30s
+        conditions:
+          - "[STATUS] == 200"
+      - name: openbao-secrets-engine
+        group: platform-infrastructure
+        url: "http://openbao-service.oci-core.svc.cluster.local:8200/v1/sys/health?standbyok=true"
+        interval: 30s
+        conditions:
+          - "[STATUS] == 200"
+      - name: garage-object-storage
+        group: platform-infrastructure
+        url: "http://garage-service.oci-core.svc.cluster.local:3903/health"
+        interval: 30s
+        conditions:
+          - "[STATUS] == 200"
+      - name: pgbouncer-connection-pool
+        group: platform-infrastructure
+        url: "tcp://postgres-core-service.oci-core.svc.cluster.local:5432"
+        interval: 15s
+        conditions:
+          - "[CONNECTED] == true"
+      - name: oci-edge-gateway
+        group: platform-infrastructure
+        url: "tcp://oci-edge-gateway-proxy.envoy-gateway-system.svc.cluster.local:443"
+        interval: 15s
+        conditions:
+          - "[CONNECTED] == true"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -173,6 +212,13 @@ spec:
           ports:
             - containerPort: 8080
               name: http
+          env:
+            - name: INTERNAL_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: alertmanager-secrets
+                  key: INTERNAL_SERVICE_KEY
+                  optional: true
           resources:
             requests:
               cpu: 50m

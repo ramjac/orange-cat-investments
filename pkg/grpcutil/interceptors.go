@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/orange-cat-investments/oci/pkg/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -60,9 +61,11 @@ func buildAllowedSPIFFESet(allowedIDs []string) map[string]struct{} {
 func authorizeSPIFFEContext(ctx context.Context, allowed map[string]struct{}) error {
 	ids, err := ExtractPeerSPIFFEIDs(ctx)
 	if err != nil {
+		telemetry.RecordSPIFFEAuthDenial(ctx)
 		return status.Errorf(codes.PermissionDenied, "peer SPIFFE identity verification failed: %v", err)
 	}
 	if len(ids) == 0 {
+		telemetry.RecordSPIFFEAuthDenial(ctx)
 		return status.Error(codes.PermissionDenied, "peer certificate does not contain a SPIFFE URI SAN")
 	}
 	for _, id := range ids {
@@ -70,6 +73,7 @@ func authorizeSPIFFEContext(ctx context.Context, allowed map[string]struct{}) er
 			return nil
 		}
 	}
+	telemetry.RecordSPIFFEAuthDenial(ctx)
 	return status.Errorf(codes.PermissionDenied, "caller SPIFFE ID %q is not authorized", strings.Join(ids, ","))
 }
 

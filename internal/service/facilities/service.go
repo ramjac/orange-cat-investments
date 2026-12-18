@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/orange-cat-investments/oci/internal/repository/facilities"
+	"github.com/orange-cat-investments/oci/pkg/telemetry"
 )
 
 type Service interface {
@@ -175,6 +176,7 @@ func (s *facilitiesService) IngestEnvironmentalTelemetry(ctx context.Context, pa
 	if err != nil {
 		return nil, fmt.Errorf("failed to persist environmental telemetry: %w", err)
 	}
+	telemetry.RecordHabitatEnvironment(ctx, zoneID, temp, humidity, lux, noise)
 
 	return map[string]interface{}{
 		"status":         "ingested",

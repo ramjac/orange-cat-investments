@@ -34,6 +34,15 @@ func TestBusinessMetricsRecordDataPoints(t *testing.T) {
 	RecordUpstreamRequest(ctx, "broker", "timeout")
 	RecordUpstreamRequest(ctx, "bank", "unavailable")
 	RecordWAFBlockedRequest(ctx, "942100", "sqli", "query")
+	RecordAuthzPolicyEvaluation(ctx, "oci.authz.workforce", "medical_hold", "deny")
+	RecordAuthzPolicyEvaluation(ctx, "oci.authz.trading", "execute_order", "allow")
+	RecordSPIFFEReload(ctx, "svid", "success")
+	RecordSPIFFEReload(ctx, "ca_bundle", "success")
+	RecordSPIFFEAuthDenial(ctx)
+	RecordAuditAppend(ctx, "authz.policy.denied")
+	RecordAuditChainVerification(ctx, true, 42)
+	RecordZoomieIndex(ctx, 88.5)
+	RecordHabitatEnvironment(ctx, "zone-alpha", 22.5, 48.0, 420.0, 38.5)
 
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(ctx, &rm))
@@ -45,6 +54,10 @@ func TestBusinessMetricsRecordDataPoints(t *testing.T) {
 			case metricdata.Sum[int64]:
 				recorded[m.Name] += len(data.DataPoints)
 			case metricdata.Histogram[float64]:
+				recorded[m.Name] += len(data.DataPoints)
+			case metricdata.Gauge[int64]:
+				recorded[m.Name] += len(data.DataPoints)
+			case metricdata.Gauge[float64]:
 				recorded[m.Name] += len(data.DataPoints)
 			}
 		}
@@ -62,6 +75,17 @@ func TestBusinessMetricsRecordDataPoints(t *testing.T) {
 		"oci.operational.pebble_mtta.duration",
 		"oci.upstream.requests.total",
 		"oci.waf.blocked_requests.total",
+		"oci.authz.policy_evaluations.total",
+		"oci.pki.spiffe_reloads.total",
+		"oci.pki.spiffe_auth_denials.total",
+		"oci.audit.records_appended.total",
+		"oci.audit.chain_valid",
+		"oci.audit.verified_records",
+		"oci.feline.zoomie_index",
+		"oci.habitat.temperature_celsius",
+		"oci.habitat.humidity_percent",
+		"oci.habitat.light_lux",
+		"oci.habitat.noise_db",
 	}
 	for _, name := range expectedMetrics {
 		assert.Greater(t, recorded[name], 0, "expected metric %s to have at least one data point", name)

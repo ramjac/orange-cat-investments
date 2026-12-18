@@ -765,6 +765,7 @@ manifests = {
     "oci-dev": "k8s/oci-dev/network-policies.yaml",
     "oci-internal": "k8s/oci-internal/network-policies.yaml",
     "external-sim": "k8s/external-sim/network-policies.yaml",
+    "monitoring": "k8s/monitoring/network-policies.yaml",
 }
 
 def extract_ports(rule_list):
@@ -867,6 +868,8 @@ route_files = [
     "k8s/oci-dev/http-routes.yaml",
     "k8s/oci-internal/http-routes.yaml",
     "k8s/external-sim/http-routes.yaml",
+    "k8s/monitoring/grafana.yaml",
+    "k8s/monitoring/gatus.yaml",
 ]
 for rf in route_files:
     docs = [d for d in yaml.safe_load_all(open(rf, "r", encoding="utf-8")) if isinstance(d, dict)]
@@ -1879,6 +1882,26 @@ for ns in ("oci-core", "oci-dev"):
         elif om.group(1) != "true":
             errors.append(f"k8s/{ns}/oci-employee-bff.yaml {key} secretKeyRef must be optional: true (fail-safe)")
 
+# Production employee-bff must set ENV: "production" so self-asserted login stays disabled.
+prod_emp_bff = read("k8s/oci-core/oci-employee-bff.yaml")
+if not re.search(r'-\s*name:\s*ENV\s*\n\s*value:\s*"?production"?', prod_emp_bff):
+    errors.append('k8s/oci-core/oci-employee-bff.yaml must set ENV: "production" (7.54)')
+
+# All 3 Backtesting Workbench strategies must be seeded in all 3 bootstrap SQL copies.
+for sql_path in (
+    "scripts/init.sql",
+    "k8s/oci-core/postgres-core-configmap.yaml",
+    "k8s/oci-dev/postgres-dev-configmap.yaml",
+):
+    sql_txt = read(sql_path)
+    for strat in (
+        "Garfield Zoomies Multiplier",
+        "Nap-time Hedging Strategy",
+        "Tail Flick Volatility Scalper",
+    ):
+        if strat not in sql_txt:
+            errors.append(f"{sql_path} missing allocation strategy seed '{strat}' (7.54)")
+
 if errors:
     for e in errors:
         print("ERROR:", e)
@@ -1991,6 +2014,218 @@ if errors:
         print("ERROR:", e)
     sys.exit(1)
 print("Phase 13 (7.55) COTS provisioning and zero-static-secret contracts verified.")
+PY
+then
+  failed=1
+fi
+
+# 48. Verify Phase 14 (7.56) Grafana HTTPS Route, Zero-Trust NetworkPolicy & 4 Provisioned Dashboards
+echo "Verifying Phase 14 (7.56) Grafana dashboards, datasource UIDs, HTTPRoute & NetworkPolicy..."
+if ! python3 - <<'PY'
+import json, os, sys, yaml
+
+errors = []
+
+# 1. Verify Grafana HTTPRoute and dashboard provider in k8s/monitoring/grafana.yaml
+gdocs = [d for d in yaml.safe_load_all(open("k8s/monitoring/grafana.yaml", "r", encoding="utf-8")) if isinstance(d, dict)]
+ds_cm = next((d for d in gdocs if d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "grafana-datasources"), None)
+prov_cm = next((d for d in gdocs if d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "grafana-dashboard-provider"), None)
+route = next((d for d in gdocs if d.get("kind") == "HTTPRoute" and d.get("metadata", {}).get("name") == "grafana-http-route"), None)
+
+if not ds_cm:
+    errors.append("k8s/monitoring/grafana.yaml missing grafana-datasources ConfigMap")
+if not prov_cm:
+    errors.append("k8s/monitoring/grafana.yaml missing grafana-dashboard-provider ConfigMap (7.56)")
+if not route:
+    errors.append("k8s/monitoring/grafana.yaml missing HTTPRoute grafana-http-route (7.56)")
+else:
+    hosts = route.get("spec", {}).get("hostnames", [])
+    if "grafana.oci.local" not in hosts:
+        errors.append(f"grafana-http-route must expose grafana.oci.local, got {hosts}")
+
+valid_ds_uids = {"-- Grafana --"}
+if ds_cm:
+    ds_cfg = yaml.safe_load(ds_cm.get("data", {}).get("datasources.yaml", "")) or {}
+    for ds in ds_cfg.get("datasources", []) or []:
+        if ds.get("uid"):
+            valid_ds_uids.add(ds["uid"])
+
+# 2. Verify zero-trust grafana-network-policy in k8s/monitoring/network-policies.yaml
+np_path = "k8s/monitoring/network-policies.yaml"
+if not os.path.isfile(np_path):
+    errors.append(f"{np_path} missing (7.56)")
+else:
+    np_docs = [d for d in yaml.safe_load_all(open(np_path, "r", encoding="utf-8")) if isinstance(d, dict) and d.get("kind") == "NetworkPolicy"]
+    if not any(d.get("metadata", {}).get("name") == "grafana-network-policy" for d in np_docs):
+        errors.append(f"{np_path} missing grafana-network-policy (7.56)")
+
+# 3. Validate JSON syntax, unique UIDs, panel count, and datasource UIDs across all 4 dashboards
+expected_dashboards = {
+    "k8s/monitoring/grafana-dashboard-red-latency.yaml": "oci-red-multi-tier",
+    "k8s/monitoring/grafana-dashboard-zero-trust-waf.yaml": "oci-zero-trust-security",
+    "k8s/monitoring/grafana-dashboard-quant-feline.yaml": "oci-quant-zoomie-habitat",
+    "k8s/monitoring/grafana-dashboard-stateful-data.yaml": "oci-stateful-data-plane",
+}
+
+def check_ds_uids(node, path, ctx_label):
+    if isinstance(node, dict):
+        ds = node.get("datasource")
+        if isinstance(ds, dict) and "uid" in ds:
+            if ds["uid"] not in valid_ds_uids:
+                errors.append(f"{path} ({ctx_label}) references unknown datasource uid {ds['uid']!r}; valid={sorted(valid_ds_uids)}")
+        for k, v in node.items():
+            check_ds_uids(v, path, f"{ctx_label}.{k}")
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            check_ds_uids(item, path, f"{ctx_label}[{idx}]")
+
+seen_uids = set()
+for path, expected_uid in expected_dashboards.items():
+    if not os.path.isfile(path):
+        errors.append(f"Missing provisioned Grafana dashboard ConfigMap: {path}")
+        continue
+    docs = [d for d in yaml.safe_load_all(open(path, "r", encoding="utf-8")) if isinstance(d, dict) and d.get("kind") == "ConfigMap"]
+    if not docs:
+        errors.append(f"{path} must define a ConfigMap")
+        continue
+    data = docs[0].get("data", {}) or {}
+    json_keys = [k for k in data if k.endswith(".json")]
+    if not json_keys:
+        errors.append(f"{path} ConfigMap missing .json dashboard payload")
+        continue
+    for jk in json_keys:
+        try:
+            dash = json.loads(data[jk])
+        except Exception as exc:
+            errors.append(f"{path}/{jk} invalid JSON: {exc}")
+            continue
+        uid = dash.get("uid", "")
+        if uid != expected_uid:
+            errors.append(f"{path}/{jk} expected uid {expected_uid!r}, got {uid!r}")
+        if uid in seen_uids:
+            errors.append(f"Duplicate dashboard uid {uid!r} in {path}")
+        seen_uids.add(uid)
+        panels = dash.get("panels", []) or []
+        if len(panels) < 4:
+            errors.append(f"{path}/{jk} expected at least 4 panels, found {len(panels)}")
+        check_ds_uids(dash, path, jk)
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print(f"Phase 14 (7.56) Grafana route, NetworkPolicy & {len(expected_dashboards)} provisioned dashboards verified.")
+PY
+then
+  failed=1
+fi
+
+# 49. Verify Phase 14 (7.57) Alertmanager Routing, Phase 8-11 Prometheus Coverage & Gatus Probes
+echo "Verifying Phase 14 (7.57) Alertmanager routing, Prometheus scrapes/alerts & Gatus probes..."
+if ! python3 - <<'PY'
+import os, sys, yaml
+
+errors = []
+
+# 1. Verify Alertmanager manifest & routing config
+am_path = "k8s/monitoring/alertmanager.yaml"
+if not os.path.isfile(am_path):
+    errors.append(f"Missing {am_path} (7.57)")
+else:
+    am_docs = [d for d in yaml.safe_load_all(open(am_path, "r", encoding="utf-8")) if isinstance(d, dict)]
+    am_cm = next((d for d in am_docs if d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "alertmanager-config"), None)
+    if not am_cm:
+        errors.append(f"{am_path} missing alertmanager-config ConfigMap")
+    else:
+        am_cfg = yaml.safe_load(am_cm.get("data", {}).get("alertmanager.yml", "")) or {}
+        if am_cfg.get("global", {}).get("smtp_smarthost") != "mailpit-service.oci-internal.svc.cluster.local:1025":
+            errors.append("alertmanager.yml must route SMTP to mailpit-service.oci-internal.svc.cluster.local:1025")
+        receivers = {r.get("name"): r for r in (am_cfg.get("receivers") or []) if isinstance(r, dict)}
+        crit = receivers.get("critical-oncall")
+        if not crit:
+            errors.append("alertmanager.yml missing critical-oncall receiver")
+        else:
+            wh_urls = [w.get("url", "") for w in (crit.get("webhook_configs") or [])]
+            if not any("oci-employee-bff-service.oci-core.svc.cluster.local:8081" in u for u in wh_urls):
+                errors.append("alertmanager.yml critical-oncall missing Employee BFF webhook URL")
+            if not any("oci-pebble-proxy-service.oci-core.svc.cluster.local:8082" in u for u in wh_urls):
+                errors.append("alertmanager.yml critical-oncall missing Pebble Proxy webhook URL")
+            for w in (crit.get("webhook_configs") or []):
+                if not (w.get("http_config", {}).get("authorization", {}).get("credentials_file")):
+                    errors.append(f"alertmanager.yml webhook {w.get('url')} must authenticate via credentials_file")
+
+# 2. Verify Prometheus Alertmanager wiring, Phase 8-11 scrape jobs & alert rules
+p_docs = [d for d in yaml.safe_load_all(open("k8s/monitoring/prometheus.yaml", "r", encoding="utf-8")) if isinstance(d, dict)]
+p_cm = next((d for d in p_docs if d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "prometheus-config"), None)
+if not p_cm:
+    errors.append("prometheus.yaml missing prometheus-config ConfigMap")
+else:
+    p_cfg = yaml.safe_load(p_cm.get("data", {}).get("prometheus.yml", "")) or {}
+    am_targets = []
+    for am in (p_cfg.get("alerting", {}) or {}).get("alertmanagers", []) or []:
+        for sc in am.get("static_configs", []) or []:
+            am_targets.extend(sc.get("targets", []) or [])
+    if "alertmanager-service.monitoring.svc.cluster.local:9093" not in am_targets:
+        errors.append("prometheus.yml missing alertmanager-service.monitoring.svc.cluster.local:9093 target")
+
+    jobs = {j.get("job_name") for j in (p_cfg.get("scrape_configs") or []) if isinstance(j, dict)}
+    for req_job in ("alertmanager", "envoy-gateway-control-plane", "envoy-proxy", "pgbouncer", "garage", "openbao", "external-secrets"):
+        if req_job not in jobs:
+            errors.append(f"prometheus.yml missing Phase 14 scrape job: {req_job}")
+
+    rules_doc = yaml.safe_load(p_cm.get("data", {}).get("alert_rules.yml", "")) or {}
+    alert_names = set()
+    for g in rules_doc.get("groups", []) or []:
+        for r in g.get("rules", []) or []:
+            if r.get("alert"):
+                alert_names.add(r["alert"])
+    for req_alert in (
+        "EnvoyGatewayHigh5xxRate",
+        "EnvoyXDSUpdateRejected",
+        "PgBouncerClientWaitingQueue",
+        "PgBouncerPoolSaturation",
+        "GarageS3DownOrUnhealthy",
+        "GarageS3APIErrorSpike",
+        "OpenBaoSealedOrUnavailable",
+        "ExternalSecretSyncFailure",
+        "CorazaWAFAttackSpike",
+        "OPAAuthzDenialSpike",
+    ):
+        if req_alert not in alert_names:
+            errors.append(f"prometheus.yaml alert_rules.yml missing Phase 14 alert rule: {req_alert}")
+
+# 3. Verify PgBouncer exporter sidecar & OpenBao Prometheus telemetry
+for pgb in ("k8s/oci-core/pgbouncer.yaml", "k8s/oci-dev/pgbouncer.yaml", "k8s/oci-internal/pgbouncer.yaml"):
+    txt = open(pgb, "r", encoding="utf-8").read()
+    if "pgbouncer-exporter" not in txt or "containerPort: 9127" not in txt:
+        errors.append(f"{pgb} missing pgbouncer-exporter sidecar on port 9127 (7.57)")
+if "unauthenticated_metrics_access" not in open("k8s/oci-core/openbao.yaml", "r", encoding="utf-8").read():
+    errors.append("k8s/oci-core/openbao.yaml missing Prometheus telemetry configuration (7.57)")
+
+# 4. Verify all 6 new Gatus probes
+g_docs = [d for d in yaml.safe_load_all(open("k8s/monitoring/gatus.yaml", "r", encoding="utf-8")) if isinstance(d, dict)]
+g_cm = next((d for d in g_docs if d.get("kind") == "ConfigMap" and d.get("metadata", {}).get("name") == "gatus-config"), None)
+if not g_cm:
+    errors.append("k8s/monitoring/gatus.yaml missing gatus-config ConfigMap")
+else:
+    g_cfg = yaml.safe_load(g_cm.get("data", {}).get("config.yaml", "")) or {}
+    ep_names = {e.get("name") for e in (g_cfg.get("endpoints") or []) if isinstance(e, dict)}
+    for req_ep in (
+        "mailpit-smtp-sandbox",
+        "grafana-observability",
+        "openbao-secrets-engine",
+        "garage-object-storage",
+        "pgbouncer-connection-pool",
+        "oci-edge-gateway",
+    ):
+        if req_ep not in ep_names:
+            errors.append(f"k8s/monitoring/gatus.yaml missing Phase 14 probe: {req_ep}")
+
+if errors:
+    for e in errors:
+        print("ERROR:", e)
+    sys.exit(1)
+print("Phase 14 (7.57) Alertmanager, Prometheus Phase 8-11 coverage & Gatus probes verified.")
 PY
 then
   failed=1

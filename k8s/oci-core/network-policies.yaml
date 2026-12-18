@@ -189,6 +189,16 @@ spec:
         - podSelector:
             matchLabels:
               app: oci-worker
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - alertmanager
+                  - gatus
       ports:
         - protocol: TCP
           port: 8081

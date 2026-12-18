@@ -25,10 +25,23 @@ var (
 	CareScheduleUpdates       metric.Int64Counter
 	EmergencyHoldToggles      metric.Int64Counter
 
-	// Operational Metrics
-	PebbleMTTADuration        metric.Float64Histogram
-	UpstreamRequestsCounter   metric.Int64Counter
-	WAFBlockedRequestsCounter metric.Int64Counter
+	// Operational & Security Metrics
+	PebbleMTTADuration            metric.Float64Histogram
+	UpstreamRequestsCounter       metric.Int64Counter
+	WAFBlockedRequestsCounter     metric.Int64Counter
+	AuthzPolicyEvaluationsCounter metric.Int64Counter
+	SPIFFEReloadsCounter          metric.Int64Counter
+	SPIFFEAuthDenialsCounter      metric.Int64Counter
+	AuditRecordsAppendedCounter   metric.Int64Counter
+	AuditChainValidGauge          metric.Int64Gauge
+	AuditVerifiedRecordsGauge     metric.Int64Gauge
+
+	// Zoomie Index & Habitat Environmental Metrics
+	ZoomieIndexGauge        metric.Float64Gauge
+	HabitatTemperatureGauge metric.Float64Gauge
+	HabitatHumidityGauge    metric.Float64Gauge
+	HabitatLightLuxGauge    metric.Float64Gauge
+	HabitatNoiseDBGauge     metric.Float64Gauge
 )
 
 func initMetrics(serviceName string) error {
@@ -114,6 +127,83 @@ func initMetrics(serviceName string) error {
 		return err
 	}
 
+	AuthzPolicyEvaluationsCounter, err = meter.Int64Counter("oci.authz.policy_evaluations.total",
+		metric.WithDescription("Total number of embedded OPA policy evaluations by policy, action, and decision"),
+	)
+	if err != nil {
+		return err
+	}
+
+	SPIFFEReloadsCounter, err = meter.Int64Counter("oci.pki.spiffe_reloads.total",
+		metric.WithDescription("Total dynamic X.509-SVID and CA trust bundle reloads from tmpfs"),
+	)
+	if err != nil {
+		return err
+	}
+
+	SPIFFEAuthDenialsCounter, err = meter.Int64Counter("oci.pki.spiffe_auth_denials.total",
+		metric.WithDescription("Total gRPC mTLS peer SPIFFE URI SAN authorization denials"),
+	)
+	if err != nil {
+		return err
+	}
+
+	AuditRecordsAppendedCounter, err = meter.Int64Counter("oci.audit.records_appended.total",
+		metric.WithDescription("Total records appended to ops.audit_logs"),
+	)
+	if err != nil {
+		return err
+	}
+
+	AuditChainValidGauge, err = meter.Int64Gauge("oci.audit.chain_valid",
+		metric.WithDescription("Cryptographic hash-chain validity status of ops.audit_logs (1=valid, 0=broken)"),
+	)
+	if err != nil {
+		return err
+	}
+
+	AuditVerifiedRecordsGauge, err = meter.Int64Gauge("oci.audit.verified_records",
+		metric.WithDescription("Number of verified records in ops.audit_logs"),
+	)
+	if err != nil {
+		return err
+	}
+
+	ZoomieIndexGauge, err = meter.Float64Gauge("oci.feline.zoomie_index",
+		metric.WithDescription("Current feline behavioral momentum Zoomie Index score (0-100)"),
+	)
+	if err != nil {
+		return err
+	}
+
+	HabitatTemperatureGauge, err = meter.Float64Gauge("oci.habitat.temperature_celsius",
+		metric.WithDescription("Habitat environmental temperature in Celsius"),
+	)
+	if err != nil {
+		return err
+	}
+
+	HabitatHumidityGauge, err = meter.Float64Gauge("oci.habitat.humidity_percent",
+		metric.WithDescription("Habitat relative humidity percentage"),
+	)
+	if err != nil {
+		return err
+	}
+
+	HabitatLightLuxGauge, err = meter.Float64Gauge("oci.habitat.light_lux",
+		metric.WithDescription("Habitat ambient light intensity in Lux"),
+	)
+	if err != nil {
+		return err
+	}
+
+	HabitatNoiseDBGauge, err = meter.Float64Gauge("oci.habitat.noise_db",
+		metric.WithDescription("Habitat ambient acoustic level in decibels"),
+	)
+	if err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -192,5 +282,82 @@ func RecordWAFBlockedRequest(ctx context.Context, ruleID, category, target strin
 				attribute.String("target", target),
 			),
 		)
+	}
+}
+
+// RecordAuthzPolicyEvaluation increments oci.authz.policy_evaluations.total for embedded OPA allow/deny decisions.
+func RecordAuthzPolicyEvaluation(ctx context.Context, policyName, action, decision string) {
+	if AuthzPolicyEvaluationsCounter != nil {
+		AuthzPolicyEvaluationsCounter.Add(ctx, 1,
+			metric.WithAttributes(
+				attribute.String("policy", policyName),
+				attribute.String("action", action),
+				attribute.String("decision", decision),
+			),
+		)
+	}
+}
+
+// RecordSPIFFEReload increments oci.pki.spiffe_reloads.total on dynamic SVID or CA bundle hot-reloads.
+func RecordSPIFFEReload(ctx context.Context, kind, status string) {
+	if SPIFFEReloadsCounter != nil {
+		SPIFFEReloadsCounter.Add(ctx, 1,
+			metric.WithAttributes(
+				attribute.String("kind", kind),
+				attribute.String("status", status),
+			),
+		)
+	}
+}
+
+// RecordSPIFFEAuthDenial increments oci.pki.spiffe_auth_denials.total when a gRPC peer fails SPIFFE URI SAN authorization.
+func RecordSPIFFEAuthDenial(ctx context.Context) {
+	if SPIFFEAuthDenialsCounter != nil {
+		SPIFFEAuthDenialsCounter.Add(ctx, 1)
+	}
+}
+
+// RecordAuditAppend increments oci.audit.records_appended.total when an entry is persisted to ops.audit_logs.
+func RecordAuditAppend(ctx context.Context, action string) {
+	if AuditRecordsAppendedCounter != nil {
+		AuditRecordsAppendedCounter.Add(ctx, 1, metric.WithAttributes(attribute.String("action", action)))
+	}
+}
+
+// RecordAuditChainVerification updates ops.audit_logs hash-chain integrity gauges.
+func RecordAuditChainVerification(ctx context.Context, valid bool, verifiedRecords int64) {
+	if AuditChainValidGauge != nil {
+		var val int64
+		if valid {
+			val = 1
+		}
+		AuditChainValidGauge.Record(ctx, val)
+	}
+	if AuditVerifiedRecordsGauge != nil {
+		AuditVerifiedRecordsGauge.Record(ctx, verifiedRecords)
+	}
+}
+
+// RecordZoomieIndex records the latest calculated feline behavioral Zoomie Index score.
+func RecordZoomieIndex(ctx context.Context, score float64) {
+	if ZoomieIndexGauge != nil {
+		ZoomieIndexGauge.Record(ctx, score)
+	}
+}
+
+// RecordHabitatEnvironment records habitat HVAC temperature, humidity, light intensity, and noise level gauges.
+func RecordHabitatEnvironment(ctx context.Context, zoneID string, tempC, humidityPct, lux, noiseDB float64) {
+	attrs := metric.WithAttributes(attribute.String("zone_id", zoneID))
+	if HabitatTemperatureGauge != nil {
+		HabitatTemperatureGauge.Record(ctx, tempC, attrs)
+	}
+	if HabitatHumidityGauge != nil {
+		HabitatHumidityGauge.Record(ctx, humidityPct, attrs)
+	}
+	if HabitatLightLuxGauge != nil {
+		HabitatLightLuxGauge.Record(ctx, lux, attrs)
+	}
+	if HabitatNoiseDBGauge != nil {
+		HabitatNoiseDBGauge.Record(ctx, noiseDB, attrs)
 	}
 }
