@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -14,13 +15,25 @@ import (
 	"github.com/orange-cat-investments/oci/pkg/reporting"
 )
 
-func (s *workforceService) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
-	if s.hrClient != nil {
-		return s.hrClient.GetFinancialMetrics(ctx, period)
-	}
+// hasFinancialData reports whether the metrics carry any ERPNext GL activity.
+func hasFinancialData(m *frappe.FinancialMetrics) bool {
+	return m != nil && (m.TotalRevenue != 0 || m.OperatingExpenses != 0 || m.PayrollExpenses != 0 || m.CashReserves != 0)
+}
 
+func (s *workforceService) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
 	if period == "" {
 		period = time.Now().UTC().Format("2006-01")
+	}
+
+	if s.hrClient != nil {
+		metrics, err := s.hrClient.GetFinancialMetrics(ctx, period)
+		if err != nil {
+			slog.Warn("falling back to computed financial metrics", "period", period, "error", err)
+		} else if hasFinancialData(metrics) {
+			return metrics, nil
+		} else {
+			slog.Warn("no GL activity found in ERPNext; using computed baseline metrics", "period", period)
+		}
 	}
 
 	payrollTotal := 0.0

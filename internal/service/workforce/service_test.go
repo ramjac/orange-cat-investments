@@ -760,6 +760,14 @@ func (c *testHRClient) CreatePayrollEntry(ctx context.Context, pe *frappe.Payrol
 	return pe, nil
 }
 
+func (c *testHRClient) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company string) (string, error) {
+	return "EMP-00001-" + ociEmployeeID, nil
+}
+
+func (c *testHRClient) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmployee, company, fromDate string) error {
+	return nil
+}
+
 func (c *testHRClient) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
 	return &frappe.FinancialMetrics{
 		Period:            period,
@@ -1057,11 +1065,11 @@ func TestCalendarEvents_Service(t *testing.T) {
 
 	// Schedule new event
 	newEvent, err := svc.CreateCalendarEvent(ctx, nextcloud.CalendarEvent{
-		Calendar:    "Corporate Milestones",
-		Title:       "Board Meeting Q4",
-		Department:  "Executive Reporting & Finance",
-		Location:    "Executive Conference Room",
-		Organizer:   "emp-human-alice",
+		Calendar:   "Corporate Milestones",
+		Title:      "Board Meeting Q4",
+		Department: "Executive Reporting & Finance",
+		Location:   "Executive Conference Room",
+		Organizer:  "emp-human-alice",
 	})
 	assert.NoError(t, err)
 	assert.NotEmpty(t, newEvent.EventID)
@@ -1115,5 +1123,3 @@ func TestExecutiveReports_Service(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rep.ReportID, byPeriod.ReportID)
 }
-
-

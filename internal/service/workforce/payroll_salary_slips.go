@@ -67,6 +67,24 @@ func (s *workforceService) ProcessPayrollRun(ctx context.Context, pe *frappe.Pay
 	}
 
 	if s.hrClient != nil {
+		if len(pe.Employees) > 0 {
+			details := make([]frappe.PayrollEmployeeDetail, 0, len(pe.Employees))
+			for _, empID := range pe.Employees {
+				display := ""
+				if pe.DisplayNames != nil {
+					display = pe.DisplayNames[empID]
+				}
+				fname, err := s.hrClient.EnsurePayrollEmployee(ctx, empID, display, pe.Company)
+				if err != nil {
+					return nil, fmt.Errorf("ensure ERPNext employee for %s: %w", empID, err)
+				}
+				if err := s.hrClient.EnsureSalaryStructureAssignment(ctx, fname, pe.Company, pe.StartDate); err != nil {
+					return nil, fmt.Errorf("ensure salary structure assignment for %s: %w", empID, err)
+				}
+				details = append(details, frappe.PayrollEmployeeDetail{Employee: fname})
+			}
+			pe.PayrollEmployeeDetails = details
+		}
 		return s.hrClient.CreatePayrollEntry(ctx, pe)
 	}
 

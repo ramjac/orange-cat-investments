@@ -3,8 +3,11 @@ package frappe
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -73,12 +76,47 @@ func TestFrappeClient_CreateAndApproveTimesheet(t *testing.T) {
 		}
 
 		if r.Method == http.MethodPost && r.URL.Path == "/api/resource/Payroll Entry" {
-			var pe PayrollEntry
-			_ = json.NewDecoder(r.Body).Decode(&pe)
+			rawBody, _ := io.ReadAll(r.Body)
+			var raw map[string]any
+			_ = json.Unmarshal(rawBody, &raw)
+			// The Payroll Entry doctype has no "employees" field; sending
+			// the tracking list crashes the insert server-side.
+			if _, ok := raw["employees"]; ok {
+				t.Errorf("create payload must not carry the non-doctype 'employees' field: %v", raw)
+			}
+			if raw["cost_center"] == nil || raw["payroll_payable_account"] == nil || raw["exchange_rate"] == nil {
+				t.Errorf("create payload missing company-derived mandatory fields: %v", raw)
+			}
+			pe := PayrollEntry{}
+			_ = json.Unmarshal(rawBody, &pe)
 			pe.Name = "PAY-2026-10"
-			pe.Status = "Submitted"
-			pe.SalarySlipsCreated = 3
-			pe.SalarySlipsSubmitted = 3
+			pe.Status = "Draft"
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": pe})
+			return
+		}
+
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/resource/Company/") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"cost_center":                     "Main - OCI",
+				"default_payroll_payable_account": "Payroll Payable - OCI",
+				"default_currency":                "USD",
+			}})
+			return
+		}
+
+		if r.Method == http.MethodPut && r.URL.Path == "/api/resource/Payroll Entry/PAY-2026-10" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["docstatus"] != float64(1) {
+				t.Errorf("expected submission docstatus 1, got %v", body["docstatus"])
+			}
+			pe := PayrollEntry{
+				Name:                 "PAY-2026-10",
+				Status:               "Submitted",
+				SalarySlipsCreated:   3,
+				SalarySlipsSubmitted: 3,
+			}
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": pe})
 			return
@@ -137,10 +175,15 @@ func TestFrappeClient_CreateAndApproveTimesheet(t *testing.T) {
 		t.Errorf("unexpected single salary slip: %+v", singleSlip)
 	}
 
-	// 5. Create Payroll Entry
+	// 5. Create Payroll Entry (draft insert followed by submission)
 	pe, err := client.CreatePayrollEntry(ctx, &PayrollEntry{
 		StartDate: "2026-10-01",
 		EndDate:   "2026-10-31",
+		Employees: []string{"EMP-00001"},
+		DisplayNames: map[string]string{
+			"EMP-00001": "Bob Builder",
+		},
+		PayrollEmployeeDetails: []PayrollEmployeeDetail{{Employee: "HR-EMP-00001"}},
 	})
 	if err != nil {
 		t.Fatalf("failed to create payroll entry: %v", err)
@@ -148,24 +191,84 @@ func TestFrappeClient_CreateAndApproveTimesheet(t *testing.T) {
 	if pe.Name != "PAY-2026-10" || pe.SalarySlipsCreated != 3 {
 		t.Errorf("unexpected payroll entry result: %+v", pe)
 	}
+	if pe.Status != "Submitted" {
+		t.Errorf("expected submitted payroll entry, got %s", pe.Status)
+	}
+}
+
+func TestFrappeClient_ApproveTimesheetPayload(t *testing.T) {
+	var captured map[string]any
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut && r.URL.Path == "/api/resource/Timesheet/TS-1" {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &captured)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": Timesheet{Name: "TS-1", Status: "Submitted"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockServer.Close()
+
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	if _, err := client.ApproveTimesheet(context.Background(), "TS-1"); err != nil {
+		t.Fatalf("approve failed: %v", err)
+	}
+	if captured == nil {
+		t.Fatal("PUT body was not captured")
+	}
+	if _, hasStatus := captured["status"]; hasStatus {
+		t.Errorf("approval payload must not write the read-only status field, got %v", captured)
+	}
+	if captured["docstatus"] != float64(1) {
+		t.Errorf("expected docstatus 1, got %v", captured["docstatus"])
+	}
+}
+
+func TestFrappeClient_APIErrorTyping(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"exc_type": "DoesNotExistError", "exc": "DocType Salary Slip not found"})
+	}))
+	defer mockServer.Close()
+
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	_, err := client.GetSalarySlips(context.Background(), "emp-x")
+	if err == nil {
+		t.Fatal("expected error for 404 response")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T", err)
+	}
+	if apiErr.StatusCode != http.StatusNotFound {
+		t.Errorf("expected status 404, got %d", apiErr.StatusCode)
+	}
 }
 
 func TestFrappeClient_GetFinancialMetrics(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/erpnext/financial-metrics" {
-			metrics := FinancialMetrics{
-				Period:            "2026-10",
-				Currency:          "USD",
-				TotalRevenue:      1500000.0,
-				OperatingExpenses: 300000.0,
-				PayrollExpenses:   400000.0,
-				NetProfit:         800000.0,
-				OperationalBurn:   700000.0,
-				CashReserves:      10000000.0,
-				RunwayMonths:      14.28,
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Account":
+			accounts := []map[string]any{
+				{"name": "acc-income-1", "account_name": "Consulting Income - OCI", "account_type": "Income"},
+				{"name": "acc-exp-1", "account_name": "Office Expenses - OCI", "account_type": "Expense"},
+				{"name": "acc-payroll-1", "account_name": "Payroll - OCI", "account_type": "Expense"},
+				{"name": "acc-bank-1", "account_name": "Bank - OCI", "account_type": "Bank"},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": metrics})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": accounts})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/GL Entry":
+			rows := []map[string]any{
+				{"account": "acc-income-1", "debit": 0.0, "credit": 1500000.0},
+				{"account": "acc-exp-1", "debit": 300000.0, "credit": 0.0},
+				{"account": "acc-payroll-1", "debit": 400000.0, "credit": 0.0},
+				{"account": "acc-bank-1", "debit": 10000000.0, "credit": 0.0},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows})
 			return
 		}
 		http.NotFound(w, r)
@@ -183,8 +286,23 @@ func TestFrappeClient_GetFinancialMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get financial metrics: %v", err)
 	}
-	if metrics.TotalRevenue != 1500000.0 || metrics.NetProfit != 800000.0 {
-		t.Errorf("unexpected metrics: %+v", metrics)
+	if metrics.TotalRevenue != 1500000.0 {
+		t.Errorf("expected revenue 1500000, got %v", metrics.TotalRevenue)
+	}
+	if metrics.OperatingExpenses != 300000.0 {
+		t.Errorf("expected opex 300000, got %v", metrics.OperatingExpenses)
+	}
+	if metrics.PayrollExpenses != 400000.0 {
+		t.Errorf("expected payroll 400000, got %v", metrics.PayrollExpenses)
+	}
+	if metrics.NetProfit != 800000.0 {
+		t.Errorf("expected net profit 800000, got %v", metrics.NetProfit)
+	}
+	if metrics.CashReserves != 10000000.0 {
+		t.Errorf("expected cash 10000000, got %v", metrics.CashReserves)
+	}
+	if metrics.RunwayMonths != 14.29 {
+		t.Errorf("expected runway 14.29, got %v", metrics.RunwayMonths)
 	}
 
 	// Test error when endpoint is unreachable
@@ -194,5 +312,81 @@ func TestFrappeClient_GetFinancialMetrics(t *testing.T) {
 	_, err = errorClient.GetFinancialMetrics(ctx, "2026-10")
 	if err == nil {
 		t.Fatalf("expected error from unreachable endpoint, got nil")
+	}
+}
+
+func TestFrappeClient_EnsurePayrollEmployee(t *testing.T) {
+	var created bool
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Employee":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource/Employee":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["oci_employee_id"] != "emp-human-bob" || body["first_name"] != "Bob" {
+				t.Errorf("unexpected employee create payload: %v", body)
+			}
+			created = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "EMP-00042"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockServer.Close()
+
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	name, err := client.EnsurePayrollEmployee(context.Background(), "emp-human-bob", "Bob Builder", "Orange Cat Investments LLC")
+	if err != nil {
+		t.Fatalf("ensure employee failed: %v", err)
+	}
+	if name != "EMP-00042" || !created {
+		t.Errorf("expected created employee EMP-00042, got %q (created=%v)", name, created)
+	}
+}
+
+func TestFrappeClient_EnsureSalaryStructureAssignment(t *testing.T) {
+	var calls []string
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure Assignment":
+			calls = append(calls, "list")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure":
+			// is_active is a Select (Yes/No) in hrms v15; the real API
+			// returns nothing when filtered with the numeric 1.
+			if !strings.Contains(r.URL.Query().Get("filters"), `"Yes"`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"name": "SAL-ST-001", "company": "Other Co"},
+				{"name": "SAL-ST-OCI", "company": "Orange Cat Investments LLC"},
+			}})
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource/Salary Structure Assignment":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["salary_structure"] != "SAL-ST-OCI" {
+				t.Errorf("expected company-matched structure SAL-ST-OCI, got %v", body["salary_structure"])
+			}
+			calls = append(calls, "create")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "SSA-1"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockServer.Close()
+
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	if err := client.EnsureSalaryStructureAssignment(context.Background(), "EMP-00042", "Orange Cat Investments LLC", "2026-10-01"); err != nil {
+		t.Fatalf("ensure assignment failed: %v", err)
+	}
+	if len(calls) != 2 || calls[1] != "create" {
+		t.Errorf("expected list+create, got %v", calls)
 	}
 }
