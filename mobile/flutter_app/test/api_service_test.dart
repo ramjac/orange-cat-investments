@@ -105,7 +105,7 @@ void main() {
       final calls = <String>[];
       final mockClient = MockClient((request) async {
         calls.add('${request.method} ${request.url.path}');
-        if (request.url.path == '/api/v1/employee/login') {
+        if (request.url.path == '/api/v1/employee/auth/forgejo/login') {
           return http.Response(
             jsonEncode({
               'employee_id': 'emp-1',
@@ -157,7 +157,7 @@ void main() {
       expect(api.currentSession, isNull);
       expect(api.cookieHeader, isNull);
       expect(api.csrfToken, isNull);
-      expect(calls, containsAll(['POST /api/v1/employee/login', 'POST /api/v1/facilities/sync/maintenance-logs', 'POST /api/v1/employee/logout']));
+      expect(calls, containsAll(['POST /api/v1/employee/auth/forgejo/login', 'POST /api/v1/facilities/sync/maintenance-logs', 'POST /api/v1/employee/logout']));
     });
 
     test('syncMaintenanceLogs records 401/403 statusCode on auth failure', () async {

@@ -145,7 +145,7 @@ class ApiService {
     }
   }
 
-  /// Authenticates against Employee BFF `POST /api/v1/employee/login` with
+  /// Authenticates against Employee BFF `POST /api/v1/employee/auth/forgejo/login` with
   /// Forgejo/portal credentials, storing session and CSRF cookies dynamically.
   Future<EmployeeSession> loginWithForgejo({
     required String username,
@@ -163,7 +163,7 @@ class ApiService {
     http.Response response;
     try {
       response = await client.post(
-        Uri.parse('$baseUrl/employee/login'),
+        Uri.parse('$baseUrl/employee/auth/forgejo/login'),
         headers: const {'Content-Type': 'application/json'},
         body: jsonEncode({
           'username': trimmedUser,
