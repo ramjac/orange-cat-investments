@@ -3526,10 +3526,12 @@ function removeFeedingTime(idx) {
 
 async function toggleMedicalHold() {
   if (!selectedFelineId.value || !currentSchedule.value) return;
-  const newState = !currentSchedule.value.emergency_medical_hold;
+  const felineId = selectedFelineId.value;
+  const schedule = currentSchedule.value;
+  const newState = !schedule.emergency_medical_hold;
   try {
     const res = await apiFetch(
-      `/api/v1/workforce/care-schedules/${encodeURIComponent(selectedFelineId.value)}/medical-hold`,
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}/medical-hold`,
       {
         method: 'POST',
         body: JSON.stringify({ emergency_medical_hold: newState })
@@ -3538,12 +3540,13 @@ async function toggleMedicalHold() {
     if (res.ok) {
       const updated = await res.json().catch(() => null);
       if (updated && typeof updated === 'object') {
-        schedules.value[selectedFelineId.value] = normalizeCareSchedule(selectedFelineId.value, updated);
+        schedules.value[felineId] = normalizeCareSchedule(felineId, updated);
       } else {
-        currentSchedule.value.emergency_medical_hold = newState;
+        schedule.emergency_medical_hold = newState;
       }
-      const effectiveState = currentSchedule.value.emergency_medical_hold;
-      showToast(`Emergency Medical Hold ${effectiveState ? 'ACTIVATED' : 'CLEARED'} for ${selectedFeline.value?.name || selectedFelineId.value}`);
+      const effectiveState = schedules.value[felineId]?.emergency_medical_hold ?? newState;
+      const felineName = felineRoster.value.find(c => c.id === felineId)?.name || felineId;
+      showToast(`Emergency Medical Hold ${effectiveState ? 'ACTIVATED' : 'CLEARED'} for ${felineName}`);
     } else {
       const err = await res.json().catch(() => ({}));
       showToast(err.error || `Failed to update Emergency Medical Hold (HTTP ${res.status})`);
