@@ -747,7 +747,17 @@ func (c *testHRClient) ListAttendance(ctx context.Context, employeeID string) ([
 	return nil, nil
 }
 
+func (c *testHRClient) ResolvePayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
+	if ociEmployeeID == "emp-oci-1" {
+		return "EMP-00001", nil
+	}
+	return "", nil
+}
+
 func (c *testHRClient) GetSalarySlips(ctx context.Context, employeeID string) ([]frappe.SalarySlip, error) {
+	if employeeID == "EMP-00001" {
+		return []frappe.SalarySlip{{Name: "SAL-1", Employee: "EMP-00001", EmployeeName: "Bob Builder", GrossPay: 5000}}, nil
+	}
 	return nil, nil
 }
 
@@ -789,6 +799,18 @@ func (c *testHRClient) GetFinancialMetrics(ctx context.Context, period string) (
 		CashReserves:      9850000.0,
 		RunwayMonths:      12.96,
 	}, nil
+}
+
+func TestListSalarySlips_ResolvesFrappeEmployee(t *testing.T) {
+	svc := NewServiceWithIntegrations(workforce.NewMockRepository(), nil, &testHRClient{})
+	slips, err := svc.ListSalarySlips(context.Background(), "emp-oci-1")
+	assert.NoError(t, err)
+	assert.Len(t, slips, 1)
+	assert.Equal(t, "emp-oci-1", slips[0].EmployeeID)
+	assert.Equal(t, "EMP-00001", slips[0].Employee)
+	empty, err := svc.ListSalarySlips(context.Background(), "emp-unprovisioned")
+	assert.NoError(t, err)
+	assert.Empty(t, empty)
 }
 
 func TestTimesheets_SubmitAndGet(t *testing.T) {

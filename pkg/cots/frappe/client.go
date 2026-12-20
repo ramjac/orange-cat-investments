@@ -595,12 +595,10 @@ func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*Pay
 	return &result, nil
 }
 
-// EnsurePayrollEmployee returns the Frappe Employee document name for the
-// given OCI employee ID, creating the record when it does not exist yet.
-// dateOfBirth, dateOfJoining, and gender must be the employee's real
-// attributes; creation is rejected when dateOfJoining is missing rather
-// than writing invented personnel data into the HR system of record.
-func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
+// lookupPayrollEmployee returns the Frappe Employee document name mapped
+// to an OCI employee ID via the oci_employee_id custom field, or "" when
+// no such record exists.
+func (c *Client) lookupPayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
 	path := fmt.Sprintf("/api/resource/Employee?fields=[\"name\"]&filters=[[\"oci_employee_id\",\"=\",\"%s\"]]", ociEmployeeID)
 	var rows []struct {
 		Name string `json:"name"`
@@ -610,6 +608,26 @@ func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displ
 	}
 	if len(rows) > 0 {
 		return rows[0].Name, nil
+	}
+	return "", nil
+}
+
+// ResolvePayrollEmployee returns the Frappe Employee document name for an
+// OCI employee ID without creating a record; "" means unprovisioned.
+func (c *Client) ResolvePayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
+	return c.lookupPayrollEmployee(ctx, ociEmployeeID)
+}
+
+// EnsurePayrollEmployee returns the Frappe Employee document name for the
+// given OCI employee ID, creating the record when it does not exist yet.
+// dateOfBirth, dateOfJoining, and gender must be the employee's real
+// attributes; creation is rejected when dateOfJoining is missing rather
+// than writing invented personnel data into the HR system of record.
+func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
+	if existing, err := c.lookupPayrollEmployee(ctx, ociEmployeeID); err != nil {
+		return "", err
+	} else if existing != "" {
+		return existing, nil
 	}
 
 	parts := strings.SplitN(strings.TrimSpace(displayName), " ", 2)

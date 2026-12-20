@@ -11,12 +11,28 @@ import (
 
 func (s *workforceService) ListSalarySlips(ctx context.Context, employeeID string) ([]frappe.SalarySlip, error) {
 	if s.hrClient != nil {
-		slips, err := s.hrClient.GetSalarySlips(ctx, employeeID)
+		queryID := employeeID
+		if employeeID != "" {
+			// Salary Slips filter on the Frappe-generated employee name,
+			// not the OCI ID; resolve through the oci_employee_id mapping.
+			frappeID, err := s.hrClient.ResolvePayrollEmployee(ctx, employeeID)
+			if err != nil {
+				return nil, fmt.Errorf("resolve payroll employee %s: %w", employeeID, err)
+			}
+			if frappeID == "" {
+				return []frappe.SalarySlip{}, nil
+			}
+			queryID = frappeID
+		}
+		slips, err := s.hrClient.GetSalarySlips(ctx, queryID)
 		if err != nil {
 			return nil, err
 		}
 		for i := range slips {
 			slips[i].Normalize()
+			if employeeID != "" {
+				slips[i].EmployeeID = employeeID
+			}
 		}
 		return slips, nil
 	}
