@@ -337,7 +337,7 @@ d = doc.get("data", {})
 if isinstance(d.get("data"), dict):
     d = d["data"]
 for k, envk in [("ZITADEL_MANAGEMENT_TOKEN", "_B_PAT"), ("ZITADEL_ORG_ID", "_B_ORG"), ("ZITADEL_CLIENT_ID", "_B_CID"), ("ZITADEL_CLIENT_SECRET", "_B_CSEC")]:
-    print(f"{envk}={shlex.quote(str(d.get(k, '')))}")
+    print(f"{envk}={shlex.quote(str(d.get(k, "")))}")
 ')"
         [[ -z "${pat}" ]] && pat="${_B_PAT:-}"
         [[ -z "${org_id}" ]] && org_id="${_B_ORG:-}"
