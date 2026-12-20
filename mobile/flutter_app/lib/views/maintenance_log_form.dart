@@ -30,6 +30,7 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
   late TextEditingController _notesController;
 
   bool _isSaving = false;
+  bool _assetIdAutoResolved = false;
   List<HardwareAsset> _assets = [];
 
   @override
@@ -54,12 +55,25 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
 
   void _resolveAssetIdForQr(String qrCode) {
     final trimmed = qrCode.trim();
-    if (trimmed.isEmpty || _assets.isEmpty) return;
+    if (trimmed.isEmpty || _assets.isEmpty) {
+      // Do not keep a stale auto-resolved ID for a QR that no longer
+      // matches (or was cleared); manual entries are left untouched.
+      if (_assetIdAutoResolved) {
+        _assetIdController.clear();
+        _assetIdAutoResolved = false;
+      }
+      return;
+    }
     for (final asset in _assets) {
       if (asset.serialNumber.toLowerCase() == trimmed.toLowerCase()) {
         _assetIdController.text = asset.assetId;
+        _assetIdAutoResolved = true;
         return;
       }
+    }
+    if (_assetIdAutoResolved) {
+      _assetIdController.clear();
+      _assetIdAutoResolved = false;
     }
   }
 
@@ -187,6 +201,7 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _assetIdController,
+                onChanged: (_) => _assetIdAutoResolved = false,
                 decoration: const InputDecoration(
                   labelText: 'Asset UUID *',
                   border: OutlineInputBorder(),
