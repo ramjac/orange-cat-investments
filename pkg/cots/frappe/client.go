@@ -231,10 +231,13 @@ type PayrollEntry struct {
 	SalarySlipsSubmitted int      `json:"salary_slips_submitted,omitempty"`
 	TotalGrossPay        float64  `json:"total_gross_pay,omitempty"`
 	TotalNetPay          float64  `json:"total_net_pay,omitempty"`
-	Employees            []string `json:"employees,omitempty"`
-	// PayrollEmployeeDetails carries the "payroll_employee_details" child
-	// table rows; each employee references a Frappe Employee document name.
-	PayrollEmployeeDetails []PayrollEmployeeDetail `json:"payroll_employee_details,omitempty"`
+	// Employees carries OCI employee IDs supplied by the caller; it is
+	// input-only and never sent to Frappe as strings.
+	Employees []string `json:"-"`
+	// PayrollEmployeeDetails carries the "employees" child-table rows of
+	// the Payroll Entry doctype; each row references a Frappe Employee
+	// document name.
+	PayrollEmployeeDetails []PayrollEmployeeDetail `json:"employees,omitempty"`
 	// DisplayNames maps OCI employee IDs to display names for Frappe
 	// Employee creation. Populated in-process by internal-bll only; it
 	// never crosses the wire.
@@ -519,10 +522,10 @@ func (c *Client) CreateSalarySlip(ctx context.Context, slip *SalarySlip) (*Salar
 func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*PayrollEntry, error) {
 	pe.Normalize()
 
-	// Build the create payload from explicit doctype fields only: the
-	// Payroll Entry doctype has no "employees" field, and Frappe treats
-	// any unknown top-level list value as child-table rows, which crashes
-	// the insert with a TypeError.
+	// Build the create payload from explicit doctype fields only. The
+	// requested employees go in the "employees" child table as row
+	// objects ({"employee": <Employee doc name>}); sending them under
+	// any other key leaves them out of the payroll run.
 	create := map[string]any{
 		"posting_date":      pe.PostingDate,
 		"company":           pe.Company,
@@ -534,12 +537,18 @@ func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*Pay
 	if pe.Department != "" {
 		create["department"] = pe.Department
 	}
-	if len(pe.PayrollEmployeeDetails) > 0 {
-		rows := make([]map[string]any, 0, len(pe.PayrollEmployeeDetails))
-		for _, d := range pe.PayrollEmployeeDetails {
+	details := pe.PayrollEmployeeDetails
+	if len(details) == 0 {
+		for _, empID := range pe.Employees {
+			details = append(details, PayrollEmployeeDetail{Employee: empID})
+		}
+	}
+	if len(details) > 0 {
+		rows := make([]map[string]any, 0, len(details))
+		for _, d := range details {
 			rows = append(rows, map[string]any{"employee": d.Employee})
 		}
-		create["payroll_employee_details"] = rows
+		create["employees"] = rows
 	}
 
 	// cost_center, payroll_payable_account and exchange_rate are mandatory

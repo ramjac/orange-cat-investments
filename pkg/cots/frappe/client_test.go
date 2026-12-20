@@ -79,10 +79,17 @@ func TestFrappeClient_CreateAndApproveTimesheet(t *testing.T) {
 			rawBody, _ := io.ReadAll(r.Body)
 			var raw map[string]any
 			_ = json.Unmarshal(rawBody, &raw)
-			// The Payroll Entry doctype has no "employees" field; sending
-			// the tracking list crashes the insert server-side.
-			if _, ok := raw["employees"]; ok {
-				t.Errorf("create payload must not carry the non-doctype 'employees' field: %v", raw)
+			// Employees must be sent as child-table row objects under
+			// "employees", never under the legacy key or as bare strings.
+			if _, ok := raw["payroll_employee_details"]; ok {
+				t.Errorf("create payload must not carry 'payroll_employee_details': %v", raw)
+			}
+			rows, _ := raw["employees"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("expected one employees child row, got %v", raw["employees"])
+			}
+			if row, _ := rows[0].(map[string]any); row["employee"] != "HR-EMP-00001" {
+				t.Errorf("unexpected employees child row: %v", rows[0])
 			}
 			if raw["cost_center"] == nil || raw["payroll_payable_account"] == nil || raw["exchange_rate"] == nil {
 				t.Errorf("create payload missing company-derived mandatory fields: %v", raw)
