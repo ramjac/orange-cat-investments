@@ -33,6 +33,7 @@ func NewRouter(bllClient internalbllv1.InternalBLLServiceClient, logger *slog.Lo
 		// Pebble Alerts & Physical ACK (with CORS for mobile companion WebViews)
 		r.Group(func(pr chi.Router) {
 			pr.Use(pebbleCORSMiddleware)
+			pr.Use(requirePebbleGatewayAuth)
 			pr.Get(p("/ops/pebble/alerts"), h.GetAlerts)
 			pr.Post(p("/ops/pebble/ack"), h.SubmitAck)
 			pr.Options(p("/ops/pebble/alerts"), func(w http.ResponseWriter, _ *http.Request) {

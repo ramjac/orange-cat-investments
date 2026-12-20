@@ -26,6 +26,7 @@ export interface E2ECredentials {
     alice: EmployeeCreds;
     bob: EmployeeCreds;
   };
+  pebble_gateway_token?: string;
 }
 
 export function loadE2ECredentials(): E2ECredentials {

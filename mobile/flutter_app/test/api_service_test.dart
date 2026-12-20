@@ -76,5 +76,93 @@ void main() {
       expect(capturedHeaders?['Cookie'], '__Host-employee-session=sess-1; employee_csrf_token=tok-1');
       expect(capturedHeaders?['X-CSRF-Token'], 'tok-1');
     });
+
+    test('normalizeBaseUrl appends /api/v1 once and adds https scheme when omitted', () {
+      expect(ApiService.normalizeBaseUrl('employee.oci.local'), 'https://employee.oci.local/api/v1');
+      expect(ApiService.normalizeBaseUrl('https://dev.employee.oci.local/'), 'https://dev.employee.oci.local/api/v1');
+      expect(ApiService.normalizeBaseUrl('https://dev.employee.oci.local/api/v1/'), 'https://dev.employee.oci.local/api/v1');
+    });
+
+    test('loginWithForgejo stores cookies, auto-fetches CSRF for mutations, and logout clears session', () async {
+      final calls = <String>[];
+      final mockClient = MockClient((request) async {
+        calls.add('${request.method} ${request.url.path}');
+        if (request.url.path == '/api/v1/employee/login') {
+          return http.Response(
+            jsonEncode({
+              'employee_id': 'emp-1',
+              'name': 'Field Tech',
+              'email': 'tech@oci.local',
+              'role': 'facilities',
+            }),
+            200,
+            headers: {
+              'set-cookie':
+                  '__Host-employee-session=sess-new; Path=/; HttpOnly, employee_csrf_token=csrf-new; Path=/',
+            },
+          );
+        }
+        if (request.url.path == '/api/v1/facilities/sync/maintenance-logs') {
+          expect(request.headers['Cookie'], contains('__Host-employee-session=sess-new'));
+          expect(request.headers['X-CSRF-Token'], 'csrf-new');
+          return http.Response(jsonEncode({'synced': 1}), 200);
+        }
+        if (request.url.path == '/api/v1/employee/logout') {
+          expect(request.headers['X-CSRF-Token'], 'csrf-new');
+          return http.Response('{}', 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final api = ApiService(
+        baseUrl: 'https://dev.employee.oci.local',
+        client: mockClient,
+      );
+      final session = await api.loginWithForgejo(
+        username: 'tech@oci.local',
+        password: 'secret',
+      );
+      expect(session.employeeId, 'emp-1');
+      expect(api.csrfToken, 'csrf-new');
+
+      final log = MaintenanceLog(
+        id: 'log-2',
+        assetId: 'asset-1',
+        qrCodeScanned: 'QR-2',
+        actionTaken: 'Tightened mount',
+        createdAt: DateTime.utc(2026, 4, 1, 10, 0, 0),
+      );
+      expect(await api.syncMaintenanceLogs([log]), isTrue);
+      expect(api.lastSyncStatusCode, 200);
+
+      await api.logout();
+      expect(api.currentSession, isNull);
+      expect(api.cookieHeader, isNull);
+      expect(api.csrfToken, isNull);
+      expect(calls, containsAll(['POST /api/v1/employee/login', 'POST /api/v1/facilities/sync/maintenance-logs', 'POST /api/v1/employee/logout']));
+    });
+
+    test('syncMaintenanceLogs records 401/403 statusCode on auth failure', () async {
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/api/v1/employee/csrf') {
+          return http.Response('unauthorized', 401);
+        }
+        return http.Response('unauthorized', 401);
+      });
+
+      final api = ApiService(
+        client: mockClient,
+        cookieHeader: '__Host-employee-session=expired',
+      );
+      final log = MaintenanceLog(
+        id: 'log-401',
+        assetId: 'asset-1',
+        qrCodeScanned: 'QR-401',
+        actionTaken: 'Inspect power rail',
+        createdAt: DateTime.utc(2026, 4, 1, 10, 0, 0),
+      );
+      expect(await api.syncMaintenanceLogs([log]), isFalse);
+      expect(api.lastSyncStatusCode, 401);
+    });
   });
 }

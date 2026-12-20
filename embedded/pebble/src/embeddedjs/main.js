@@ -75,7 +75,24 @@ function onDownClicked() {
   updateUI();
 }
 
-// Export initialization hook for Moddable XS / Alloy runtime
+// Export initialization hook and handlers for Moddable XS / Alloy runtime and tests
+export function getCurrentState() {
+  return {
+    pendingCount: queue.getPendingAlerts().length,
+    currentAlertIndex,
+  };
+}
+
+export function resetState() {
+  queue.clearAll?.();
+  while (queue.getPendingAlerts().length > 0) {
+    queue.acknowledgeAlert(queue.getPendingAlerts()[0].ticketId);
+  }
+  currentAlertIndex = 0;
+}
+
+export { onAppMessageReceived, onSelectClicked, onUpClicked, onDownClicked };
+
 export default function main() {
   console.log('[OCI-Alerts] OCI On-Call Alert Watch App (Alloy Embedded JS) Initialized');
 
@@ -86,4 +103,6 @@ export default function main() {
   }
 }
 
-main();
+if (typeof Pebble !== 'undefined') {
+  main();
+}

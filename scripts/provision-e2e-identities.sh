@@ -126,8 +126,21 @@ ELENA_ROW="$(ensure_forgejo_employee "emp-human-elena" "elena.rostova@oci.local"
 ALICE_ROW="$(ensure_forgejo_employee "emp-human-alice" "alice.vance@oci.local" "Alice Vance" "hr")"
 BOB_ROW="$(ensure_forgejo_employee "emp-human-bob" "bob.builder@oci.local" "Bob Builder" "facilities")"
 
+ROOT_TOKEN="$(kubectl get secret openbao-unseal-keys -n oci-core -o jsonpath='{.data.root_token}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+PEBBLE_GW_TOKEN="$(kubectl get secret oci-dev-secrets -n oci-dev -o jsonpath='{.data.PEBBLE_GATEWAY_TOKEN}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+if [[ -z "${PEBBLE_GW_TOKEN}" && -n "${ROOT_TOKEN}" ]]; then
+    PEBBLE_GW_TOKEN="$(kubectl exec -n oci-core openbao-0 -- env BAO_ADDR="http://127.0.0.1:8200" BAO_TOKEN="${ROOT_TOKEN}" \
+        bao kv get -field=PEBBLE_GATEWAY_TOKEN secret/oci-dev/config 2>/dev/null || true)"
+    if [[ -z "${PEBBLE_GW_TOKEN}" ]]; then
+        PEBBLE_GW_TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        kubectl exec -n oci-core openbao-0 -- env BAO_ADDR="http://127.0.0.1:8200" BAO_TOKEN="${ROOT_TOKEN}" \
+            bao kv patch secret/oci-dev/config "PEBBLE_GATEWAY_TOKEN=${PEBBLE_GW_TOKEN}" >/dev/null
+    fi
+    kubectl -n oci-dev annotate externalsecret oci-dev-secrets force-sync="$(date +%s)" --overwrite >/dev/null 2>&1 || true
+fi
+
 mkdir -p "$(dirname "${OUT_FILE}")"
-Z_FILE="${TMP_ZITADEL}" ELENA_ROW="${ELENA_ROW}" ALICE_ROW="${ALICE_ROW}" BOB_ROW="${BOB_ROW}" OUT_FILE="${OUT_FILE}" python3 - <<'PY'
+Z_FILE="${TMP_ZITADEL}" ELENA_ROW="${ELENA_ROW}" ALICE_ROW="${ALICE_ROW}" BOB_ROW="${BOB_ROW}" PEBBLE_GW_TOKEN="${PEBBLE_GW_TOKEN}" OUT_FILE="${OUT_FILE}" python3 - <<'PY'
 import json, os
 
 with open(os.environ["Z_FILE"], "r", encoding="utf-8") as fh:
@@ -145,6 +158,7 @@ doc = {
         "alice": parse_emp(os.environ["ALICE_ROW"]),
         "bob": parse_emp(os.environ["BOB_ROW"]),
     },
+    "pebble_gateway_token": os.environ.get("PEBBLE_GW_TOKEN", ""),
 }
 with open(os.environ["OUT_FILE"], "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
@@ -152,7 +166,6 @@ os.chmod(os.environ["OUT_FILE"], 0o600)
 PY
 
 # Sync into OpenBao secret/oci-dev/e2e for optional operator lookup
-ROOT_TOKEN="$(kubectl get secret openbao-unseal-keys -n oci-core -o jsonpath='{.data.root_token}' 2>/dev/null | base64 -d 2>/dev/null || true)"
 if [[ -n "${ROOT_TOKEN}" ]]; then
     kubectl exec -i -n oci-core openbao-0 -- env BAO_ADDR="http://127.0.0.1:8200" BAO_TOKEN="${ROOT_TOKEN}" \
         bao kv put secret/oci-dev/e2e - < "${OUT_FILE}" >/dev/null

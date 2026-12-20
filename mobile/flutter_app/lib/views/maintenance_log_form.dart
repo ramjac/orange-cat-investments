@@ -94,6 +94,7 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
     final log = MaintenanceLog(
       id: _uuid.v4(),
       assetId: _assetIdController.text.trim(),
+      technicianId: widget.syncEngine.apiService.currentSession?.employeeId,
       ticketId: _ticketIdController.text.trim().isEmpty ? null : _ticketIdController.text.trim(),
       qrCodeScanned: _qrCodeController.text.trim(),
       actionTaken: _actionTakenController.text.trim(),
@@ -108,6 +109,8 @@ class _MaintenanceLogFormScreenState extends State<MaintenanceLogFormScreen> {
       final syncResult = await widget.syncEngine.syncPendingLogs();
       if (syncResult.isSuccess) {
         message = 'Maintenance log saved and synced to cloud successfully!';
+      } else if (syncResult.requiresAuth) {
+        message = syncResult.errorMessage ?? 'Session expired. Please sign in to sync.';
       } else {
         message = 'Log saved locally (Offline mode). Sync will retry when connection is restored.';
       }

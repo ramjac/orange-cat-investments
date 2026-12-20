@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
+import '../models/employee_session.dart';
 import '../models/maintenance_log.dart';
 
 class DatabaseHelper {
@@ -24,8 +25,9 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _onUpgrade,
     );
   }
 
@@ -42,6 +44,36 @@ class DatabaseHelper {
         synced INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         synced_at TEXT
+      )
+    ''');
+    await _ensureAuxiliaryTables(db);
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _ensureAuxiliaryTables(db);
+    }
+  }
+
+  Future<void> _ensureAuxiliaryTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS auth_session (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        employee_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        role TEXT NOT NULL,
+        department TEXT NOT NULL,
+        cookie_header TEXT NOT NULL,
+        csrf_token TEXT NOT NULL,
+        server_url TEXT NOT NULL,
+        authenticated_at TEXT NOT NULL
       )
     ''');
   }
@@ -106,6 +138,58 @@ class DatabaseHelper {
       }
     }
     return count;
+  }
+
+  Future<String?> getConfig(String key) async {
+    final db = await database;
+    await _ensureAuxiliaryTables(db);
+    final rows = await db.query(
+      'app_config',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value']?.toString();
+  }
+
+  Future<void> setConfig(String key, String value) async {
+    final db = await database;
+    await _ensureAuxiliaryTables(db);
+    await db.insert(
+      'app_config',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<EmployeeSession?> getAuthSession() async {
+    final db = await database;
+    await _ensureAuxiliaryTables(db);
+    final rows = await db.query(
+      'auth_session',
+      where: 'id = 1',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return EmployeeSession.fromMap(rows.first);
+  }
+
+  Future<void> saveAuthSession(EmployeeSession session) async {
+    final db = await database;
+    await _ensureAuxiliaryTables(db);
+    await db.insert(
+      'auth_session',
+      session.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> clearAuthSession() async {
+    final db = await database;
+    await _ensureAuxiliaryTables(db);
+    await db.delete('auth_session', where: 'id = 1');
   }
 
   Future<void> close() async {
