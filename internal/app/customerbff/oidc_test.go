@@ -660,9 +660,15 @@ func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
 		want      string
 	}{
 		{
-			name:   "bare UUID preferred_username",
+			name:      "bare UUID preferred_username with configured org domain",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID},
+			orgDomain: "oci.dev.auth.oci.local",
+			want:      custUUID,
+		},
+		{
+			name:   "bare UUID preferred_username with unconfigured org domain falls back to subject",
 			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID},
-			want:   custUUID,
+			want:   subUUID,
 		},
 		{
 			name:      "UUID preferred_username with configured org domain suffix",
