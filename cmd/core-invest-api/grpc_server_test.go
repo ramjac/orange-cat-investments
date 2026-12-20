@@ -126,3 +126,19 @@ func TestGetPortfolio_FallsBackToCustomerID(t *testing.T) {
 	assert.Equal(t, "018e0000-0000-7000-8000-000000000098", resp.Portfolio.CustomerID)
 	assert.Equal(t, "018f3a9a-2222-7000-8000-000000000003", resp.Portfolio.PortfolioID)
 }
+
+func TestGetPortfolio_ExplicitUnknownIDDoesNotFallBack(t *testing.T) {
+	repo := &customerFallbackPortfolioRepo{
+		Repository:  core_invest_repo.NewMockRepository(),
+		custID:      "018e0000-0000-7000-8000-000000000098",
+		portfolioID: "018f3a9a-2222-7000-8000-000000000003",
+	}
+	svc := core_invest_svc.NewService(repo)
+	srv := &CoreInvestGRPCServer{svc: svc, repo: repo}
+
+	_, err := srv.GetPortfolio(context.Background(), &coreinvestv1.GetPortfolioRequest{
+		PortfolioID: "018f3a9a-2222-7000-8000-000000000099",
+		CustomerID:  "018e0000-0000-7000-8000-000000000098",
+	})
+	require.Error(t, err)
+}
