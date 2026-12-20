@@ -364,8 +364,20 @@ func TestFrappeClient_EnsureSalaryStructureAssignment(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure Assignment":
+			if !strings.Contains(r.URL.Query().Get("filters"), `"docstatus"`) {
+				t.Errorf("assignment lookup must filter on docstatus")
+			}
 			calls = append(calls, "list")
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+			return
+		case r.Method == http.MethodPut && r.URL.Path == "/api/resource/Salary Structure Assignment/SSA-1":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["docstatus"] != float64(1) {
+				t.Errorf("expected submit docstatus 1, got %v", body["docstatus"])
+			}
+			calls = append(calls, "submit")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "SSA-1", "docstatus": 1}})
 			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure":
 			// is_active is a Select (Yes/No) in hrms v15; the real API
@@ -397,7 +409,7 @@ func TestFrappeClient_EnsureSalaryStructureAssignment(t *testing.T) {
 	if err := client.EnsureSalaryStructureAssignment(context.Background(), "EMP-00042", "Orange Cat Investments LLC", "2026-10-01"); err != nil {
 		t.Fatalf("ensure assignment failed: %v", err)
 	}
-	if len(calls) != 2 || calls[1] != "create" {
-		t.Errorf("expected list+create, got %v", calls)
+	if len(calls) != 3 || calls[1] != "create" || calls[2] != "submit" {
+		t.Errorf("expected list+create+submit, got %v", calls)
 	}
 }

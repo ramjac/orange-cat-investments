@@ -650,18 +650,21 @@ func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displ
 // creating one bound to the company's first active salary structure when
 // missing.
 func (c *Client) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmployee, company, fromDate string) error {
-	path := fmt.Sprintf("/api/resource/Salary Structure Assignment?fields=[\"name\",\"employee\",\"salary_structure\",\"from_date\"]&filters=[[\"employee\",\"=\",\"%s\"]]", frappeEmployee)
+	path := fmt.Sprintf("/api/resource/Salary Structure Assignment?fields=[\"name\",\"employee\",\"salary_structure\",\"from_date\",\"docstatus\"]&filters=[[\"employee\",\"=\",\"%s\"],[\"docstatus\",\"=\",1]]", frappeEmployee)
 	var rows []struct {
 		Name            string `json:"name"`
 		Employee        string `json:"employee"`
 		SalaryStructure string `json:"salary_structure"`
 		FromDate        string `json:"from_date"`
+		Docstatus       int    `json:"docstatus"`
 	}
 	if err := c.do(ctx, http.MethodGet, path, nil, &rows); err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if row.SalaryStructure != "" && row.FromDate <= fromDate {
+		// Only submitted (docstatus=1) assignments are usable for payroll;
+		// drafts and cancelled rows must not satisfy this check.
+		if row.Docstatus == 1 && row.SalaryStructure != "" && row.FromDate <= fromDate {
 			return nil
 		}
 	}
@@ -693,8 +696,17 @@ func (c *Client) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmpl
 		"salary_structure": structure,
 		"from_date":        fromDate,
 	}
-	var created struct{}
-	return c.do(ctx, http.MethodPost, "/api/resource/Salary Structure Assignment", doc, &created)
+	var created struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/resource/Salary Structure Assignment", doc, &created); err != nil {
+		return err
+	}
+	if created.Name == "" {
+		return errors.New("frappe did not return a salary structure assignment name")
+	}
+	// A draft assignment is not usable for payroll; submit it.
+	return c.do(ctx, http.MethodPut, "/api/resource/Salary Structure Assignment/"+created.Name, map[string]any{"docstatus": 1}, &created)
 }
 
 // FinancialMetrics represents ERPNext General Ledger & Profit & Loss aggregated metrics.
