@@ -2,6 +2,7 @@ package workforce
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -679,6 +680,8 @@ type testHRClient struct {
 	approved []string
 	canceled []string
 	attended []*frappe.Attendance
+	finErr   error
+	finZero  bool
 }
 
 func (c *testHRClient) CreateTimesheet(ctx context.Context, ts *frappe.Timesheet) (*frappe.Timesheet, error) {
@@ -769,6 +772,12 @@ func (c *testHRClient) EnsureSalaryStructureAssignment(ctx context.Context, frap
 }
 
 func (c *testHRClient) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
+	if c.finErr != nil {
+		return nil, c.finErr
+	}
+	if c.finZero {
+		return &frappe.FinancialMetrics{Period: period, Currency: "USD"}, nil
+	}
 	return &frappe.FinancialMetrics{
 		Period:            period,
 		Currency:          "USD",
@@ -1078,6 +1087,22 @@ func TestCalendarEvents_Service(t *testing.T) {
 	allAfter, err := svc.ListCalendarEvents(ctx, "Corporate Milestones", "", time.Time{}, time.Time{})
 	assert.NoError(t, err)
 	assert.True(t, len(allAfter) >= 2)
+}
+
+func TestGetFinancialMetrics_PropagatesHRClientErrorAndZeros(t *testing.T) {
+	repo := workforce.NewMockRepository()
+	ctx := context.Background()
+
+	errSvc := NewServiceWithIntegrations(repo, nil, &testHRClient{finErr: errors.New("erpnext unavailable")})
+	_, err := errSvc.GetFinancialMetrics(ctx, "2026-10")
+	require.ErrorContains(t, err, "erpnext unavailable")
+
+	zeroSvc := NewServiceWithIntegrations(repo, nil, &testHRClient{finZero: true})
+	fin, err := zeroSvc.GetFinancialMetrics(ctx, "2026-10")
+	require.NoError(t, err)
+	require.NotNil(t, fin)
+	assert.Zero(t, fin.TotalRevenue)
+	assert.Zero(t, fin.CashReserves)
 }
 
 func TestExecutiveReports_Service(t *testing.T) {
