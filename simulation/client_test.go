@@ -3,12 +3,20 @@ package simulation
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -209,4 +217,45 @@ func TestClient_TokensFile(t *testing.T) {
 	assert.Equal(t, "elise-tok-123", newClient.GetPersonaToken("emp-human-elise"))
 	assert.Equal(t, "marcus-tok-456", newClient.GetPersonaToken("emp-human-marcus"))
 	assert.Equal(t, "csrf-chloe-789", newClient.GetCSRFToken("cust-active-chloe"))
+}
+
+func TestClient_StrictTLSWithCACert(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "test-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caFile, certPEM, 0600))
+
+	client, err := NewClient(&Config{CACertFile: caFile})
+	require.NoError(t, err)
+	resp, err := client.httpClient.Get(srv.URL)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Generate an unrelated self-signed CA cert to prove strict verification rejects untrusted peers.
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(99),
+		Subject:      pkix.Name{CommonName: "untrusted-ca"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IsCA:         true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	wrongCAFile := filepath.Join(t.TempDir(), "wrong-ca.pem")
+	require.NoError(t, os.WriteFile(wrongCAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
+
+	t.Setenv("OCI_CA_CERT_FILE", wrongCAFile)
+	strictWrong, err := NewClient(&Config{})
+	require.NoError(t, err)
+	_, err = strictWrong.httpClient.Get(srv.URL)
+	require.Error(t, err)
 }

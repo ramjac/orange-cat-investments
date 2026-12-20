@@ -36,6 +36,7 @@ func main() {
 		marcusToken   = flag.String("forgejo-marcus-token", "", "Forgejo REST API token override for Marcus Lead")
 		validateFlags = flag.Bool("validate-flags", false, "Validate flags and exit immediately")
 		faultScenarios = flag.Bool("fault-scenarios", false, "Inject faults to -dev mock endpoints, assert BFF errors, and reset")
+		caCert        = flag.String("ca-cert", "", "Path to PEM root CA certificate bundle for strict HTTPS verification (or set OCI_CA_CERT_FILE)")
 	)
 
 	flag.Parse()
@@ -98,6 +99,7 @@ func main() {
 		ActionDelay:        time.Duration(*delayMs) * time.Millisecond,
 		Verbose:            *verbose,
 		FaultScenarios:     *faultScenarios,
+		CACertFile:         *caCert,
 	}
 
 	driver, err := simulation.NewDriver(cfg)

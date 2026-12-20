@@ -2050,7 +2050,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/trading/orders"
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "buy",
 						"quantity":     50.0,
@@ -2105,7 +2105,7 @@ func (r *Registry) createChloePersona() *Persona {
 					idemKey := uuid.NewString()
 					headers := map[string]string{"Idempotency-Key": idemKey}
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "buy",
 						"quantity":     2.0,
@@ -2141,7 +2141,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/trading/orders"
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "sell",
 						"quantity":     50.0,

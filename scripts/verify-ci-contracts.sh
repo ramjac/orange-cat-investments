@@ -2289,6 +2289,76 @@ if ! (cd embedded/pebble && npm test >/dev/null 2>&1); then
   failed=1
 fi
 
+# 51. Verify Phase 15 (7.58) Portal Vitest Suites, Dev E2E Provisioning & Playwright Suite
+echo "Verifying Phase 15 (7.58) Vitest and Playwright E2E contracts..."
+for req_file in \
+  "web/customer-portal/src/lib/api.js" \
+  "web/customer-portal/src/lib/api.test.js" \
+  "web/customer-portal/src/App.test.js" \
+  "web/employee-portal/src/lib/api.js" \
+  "web/employee-portal/src/lib/api.test.js" \
+  "web/employee-portal/src/App.test.js" \
+  "scripts/provision-e2e-identities.sh" \
+  "e2e/playwright.config.ts" \
+  "e2e/global-setup.ts" \
+  "e2e/tests/customer-auth.spec.ts" \
+  "e2e/tests/employee-auth.spec.ts" \
+  "e2e/tests/medical-hold-halt.spec.ts"; do
+  if [ ! -f "$req_file" ]; then
+    echo "ERROR: missing 7.58 E2E deliverable: $req_file"
+    failed=1
+  fi
+done
+if ! grep -q "vitest run" web/customer-portal/package.json || ! grep -q "vitest run" web/employee-portal/package.json; then
+  echo "ERROR: both web portals must wire vitest run into package.json"
+  failed=1
+fi
+if [ ! -x "scripts/provision-e2e-identities.sh" ] || ! grep -q -- "--auto" scripts/bootstrap-zitadel-oidc.sh; then
+  echo "ERROR: scripts/provision-e2e-identities.sh must be executable and bootstrap-zitadel-oidc.sh must support --auto"
+  failed=1
+fi
+
+# 52. Verify Phase 15 (7.59) Flutter Auth/CSRF/CA & Pebble Gateway Hardening
+echo "Verifying Phase 15 (7.59) Mobile Auth/CA and Pebble Gateway Hardening..."
+for req_file in \
+  "mobile/flutter_app/lib/certs/oci_lan_root_ca.dart" \
+  "mobile/flutter_app/lib/models/employee_session.dart" \
+  "mobile/flutter_app/lib/services/cookie_jar.dart" \
+  "mobile/flutter_app/lib/services/tls_client.dart" \
+  "mobile/flutter_app/lib/views/login_screen.dart" \
+  "mobile/flutter_app/lib/views/server_settings_screen.dart" \
+  "cmd/pebble-proxy/auth.go" \
+  "cmd/pebble-proxy/auth_test.go" \
+  "e2e/tests/pebble-roundtrip.spec.ts"; do
+  if [ ! -f "$req_file" ]; then
+    echo "ERROR: missing 7.59 mobile/pebble deliverable: $req_file"
+    failed=1
+  fi
+done
+if ! grep -q "PEBBLE_GATEWAY_TOKEN" k8s/oci-core/oci-pebble-proxy.yaml || \
+   ! grep -q "PEBBLE_GATEWAY_TOKEN" k8s/oci-dev/oci-pebble-proxy.yaml || \
+   ! grep -q "PEBBLE_GATEWAY_TOKEN" scripts/init-openbao.sh; then
+  echo "ERROR: PEBBLE_GATEWAY_TOKEN must be wired in manifests and scripts/init-openbao.sh"
+  failed=1
+fi
+if ! grep -q '"lint"' embedded/pebble/package.json; then
+  echo "ERROR: embedded/pebble/package.json missing lint script"
+  failed=1
+fi
+
+# 53. Verify Phase 15 (7.60) Simulator Strict TLS & CI Playwright/HTTPS Gates
+echo "Verifying Phase 15 (7.60) Simulator Strict TLS and CI Integration Gates..."
+if ! grep -q "OCI_CA_CERT_FILE" simulation/client.go || ! grep -q '"ca-cert"' simulation/cmd/simulator/main.go; then
+  echo "ERROR: simulator must support OCI_CA_CERT_FILE and -ca-cert for strict Envoy HTTPS verification"
+  failed=1
+fi
+for ci_gate_pat in "npm run lint" "npx playwright test --list" "npx playwright test" "OCI_CA_CERT_FILE" "cosign-pub-dev-configmap.yaml"; do
+  if ! grep -q "$ci_gate_pat" .forgejo/workflows/ci.yaml; then
+    echo "ERROR: .forgejo/workflows/ci.yaml missing 7.60 gate requirement: $ci_gate_pat"
+    failed=1
+  fi
+done
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1
