@@ -265,10 +265,10 @@ func TestFrappeClient_GetFinancialMetrics(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Account":
 			accounts := []map[string]any{
-				{"name": "acc-income-1", "account_name": "Consulting Income - OCI", "account_type": "Income"},
-				{"name": "acc-exp-1", "account_name": "Office Expenses - OCI", "account_type": "Expense"},
-				{"name": "acc-payroll-1", "account_name": "Payroll - OCI", "account_type": "Expense"},
-				{"name": "acc-bank-1", "account_name": "Bank - OCI", "account_type": "Bank"},
+				{"name": "acc-income-1", "account_name": "Consulting Income - OCI", "account_type": "Income Account", "root_type": "Income"},
+				{"name": "acc-exp-1", "account_name": "Office Expenses - OCI", "account_type": "Indirect Expense", "root_type": "Expense"},
+				{"name": "acc-payroll-1", "account_name": "Payroll - OCI", "account_type": "Direct Expense", "root_type": "Expense"},
+				{"name": "acc-bank-1", "account_name": "Bank - OCI", "account_type": "Bank", "root_type": "Asset"},
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": accounts})
 			return
@@ -341,9 +341,9 @@ func TestFrappeClient_GetFinancialMetrics_Paginates(t *testing.T) {
 	}
 	accounts := make([]map[string]any, 0, 201)
 	for i := 0; i < 200; i++ {
-		accounts = append(accounts, map[string]any{"name": "acc-" + strconv.Itoa(i), "account_name": "Misc - OCI", "account_type": "Expense"})
+		accounts = append(accounts, map[string]any{"name": "acc-" + strconv.Itoa(i), "account_name": "Misc - OCI", "account_type": "Indirect Expense", "root_type": "Expense"})
 	}
-	accounts = append(accounts, map[string]any{"name": "acc-income-last", "account_name": "Income - OCI", "account_type": "Income"})
+	accounts = append(accounts, map[string]any{"name": "acc-income-last", "account_name": "Income - OCI", "account_type": "Income Account", "root_type": "Income"})
 	rows := []map[string]any{
 		{"account": "acc-income-last", "debit": 0.0, "credit": 42.0},
 	}

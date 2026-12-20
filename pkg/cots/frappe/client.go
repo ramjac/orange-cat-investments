@@ -768,8 +768,9 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 		Name        string `json:"name"`
 		AccountName string `json:"account_name"`
 		AccountType string `json:"account_type"`
+		RootType    string `json:"root_type"`
 	}
-	if err := fetchAllPages(ctx, `/api/resource/Account?fields=["name","account_name","account_type"]`, 200, c.do, &accounts); err != nil {
+	if err := fetchAllPages(ctx, `/api/resource/Account?fields=["name","account_name","account_type","root_type"]`, 200, c.do, &accounts); err != nil {
 		return nil, fmt.Errorf("failed to list accounts from ERPNext: %w", err)
 	}
 
@@ -787,18 +788,20 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 	byName := make(map[string]struct {
 		accountName string
 		accountType string
+		rootType    string
 	}, len(accounts))
 	for _, acct := range accounts {
 		byName[acct.Name] = struct {
 			accountName string
 			accountType string
-		}{acct.AccountName, acct.AccountType}
+			rootType    string
+		}{acct.AccountName, acct.AccountType, acct.RootType}
 	}
 
 	var revenue, opex, payroll, cash float64
 	for _, row := range rows {
 		info := byName[row.Account]
-		switch info.accountType {
+		switch info.rootType {
 		case "Income":
 			revenue += row.Credit - row.Debit
 		case "Expense":
@@ -809,8 +812,11 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 			} else {
 				opex += expense
 			}
-		case "Cash", "Bank":
-			cash += row.Debit - row.Credit
+		default:
+			switch info.accountType {
+			case "Cash", "Bank":
+				cash += row.Debit - row.Credit
+			}
 		}
 	}
 
