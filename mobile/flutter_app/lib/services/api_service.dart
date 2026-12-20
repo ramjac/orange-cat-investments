@@ -239,7 +239,7 @@ class ApiService {
     return csrfToken;
   }
 
-  /// Signs out from the Employee BFF via `POST /api/v1/employee/logout`
+  /// Signs out from the Employee BFF via `POST /api/v1/employee/auth/logout`
   /// with Double-Submit CSRF headers and clears local cookie/session state.
   Future<void> logout() async {
     try {
@@ -249,7 +249,7 @@ class ApiService {
         await fetchCsrfToken();
       }
       await client.post(
-        Uri.parse('$baseUrl/employee/logout'),
+        Uri.parse('$baseUrl/employee/auth/logout'),
         headers: _headers(jsonBody: true, mutating: true),
         body: '{}',
       );

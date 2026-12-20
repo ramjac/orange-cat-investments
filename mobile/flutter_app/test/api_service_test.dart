@@ -130,7 +130,7 @@ void main() {
           expect(request.headers['X-CSRF-Token'], 'csrf-new');
           return http.Response(jsonEncode({'synced': 1}), 200);
         }
-        if (request.url.path == '/api/v1/employee/logout') {
+        if (request.url.path == '/api/v1/employee/auth/logout') {
           expect(request.headers['X-CSRF-Token'], 'csrf-new');
           return http.Response('{}', 200);
         }
@@ -162,7 +162,7 @@ void main() {
       expect(api.currentSession, isNull);
       expect(api.cookieHeader, isNull);
       expect(api.csrfToken, isNull);
-      expect(calls, containsAll(['POST /api/v1/employee/auth/forgejo/login', 'POST /api/v1/facilities/sync/maintenance-logs', 'POST /api/v1/employee/logout']));
+      expect(calls, containsAll(['POST /api/v1/employee/auth/forgejo/login', 'POST /api/v1/facilities/sync/maintenance-logs', 'POST /api/v1/employee/auth/logout']));
     });
 
     test('syncMaintenanceLogs records 401/403 statusCode on auth failure', () async {
