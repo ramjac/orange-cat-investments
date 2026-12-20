@@ -1,3 +1,18 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: erpnext-frappe-bench-data
+  namespace: oci-internal
+  labels:
+    app: erpnext-frappe
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +22,8 @@ metadata:
     app: erpnext-frappe
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: erpnext-frappe
@@ -15,9 +32,35 @@ spec:
       labels:
         app: erpnext-frappe
     spec:
+      initContainers:
+        - name: seed-bench-data
+          image: frappe/erpnext:v15
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -e /bench-data/sites ]; then
+                cp -a /home/frappe/frappe-bench/sites /bench-data/sites
+                cp -a /home/frappe/frappe-bench/apps /bench-data/apps
+                chown -R frappe:root /bench-data
+              fi
+          volumeMounts:
+            - name: bench-data
+              mountPath: /bench-data
       containers:
         - name: erpnext
           image: frappe/erpnext:v15
+          volumeMounts:
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/sites
+              subPath: sites
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/apps
+              subPath: apps
+      volumes:
+        - name: bench-data
+          persistentVolumeClaim:
+            claimName: erpnext-frappe-bench-data
           ports:
             - containerPort: 8000
               name: http

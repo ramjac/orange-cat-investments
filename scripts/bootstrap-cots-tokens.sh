@@ -545,8 +545,14 @@ install_frappe_hrms() {
     local deploy="$1" site="$2"
     local has_hrms
     # shellcheck disable=SC2016  # python source; SITE comes via env, not shell expansion
+    # The DB alone is not proof: a pod recreation can drop the writable
+    # layer (apps/hrms, patched frappe core) while the DB still has the
+    # installed DocTypes. Require the on-disk app and the PostgreSQL
+    # patch marker too, so a lost layer triggers a reinstall.
     has_hrms="$(kubectl exec -n oci-internal "deployment/${deploy}" -- \
         env SITE="${site}" sh -c '
+test -d /home/frappe/frappe-bench/apps/hrms || { echo no; exit 0; }
+grep -q "isinstance(link_filters_value, str)" /home/frappe/frappe-bench/apps/frappe/frappe/core/doctype/doctype/doctype.py 2>/dev/null || { echo no; exit 0; }
 cd /home/frappe/frappe-bench/sites
 /home/frappe/frappe-bench/env/bin/python -c "
 import frappe, os

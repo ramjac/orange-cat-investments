@@ -1,3 +1,18 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: frappe-hr-bench-data
+  namespace: oci-internal
+  labels:
+    app: frappe-hr
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +22,8 @@ metadata:
     app: frappe-hr
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: frappe-hr
@@ -15,9 +32,35 @@ spec:
       labels:
         app: frappe-hr
     spec:
+      initContainers:
+        - name: seed-bench-data
+          image: frappe/erpnext:v15
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -e /bench-data/sites ]; then
+                cp -a /home/frappe/frappe-bench/sites /bench-data/sites
+                cp -a /home/frappe/frappe-bench/apps /bench-data/apps
+                chown -R frappe:root /bench-data
+              fi
+          volumeMounts:
+            - name: bench-data
+              mountPath: /bench-data
       containers:
         - name: frappe-hr
           image: frappe/erpnext:v15
+          volumeMounts:
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/sites
+              subPath: sites
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/apps
+              subPath: apps
+      volumes:
+        - name: bench-data
+          persistentVolumeClaim:
+            claimName: frappe-hr-bench-data
           # The image CMD runs gunicorn with 2 workers x 4 threads, which
           # saturates under 32-way concurrent onboarding webhooks. Run the
           # same server with double the slot count (4 workers x 4 threads);
