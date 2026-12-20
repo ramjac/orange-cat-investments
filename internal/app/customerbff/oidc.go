@@ -42,6 +42,12 @@ type OIDCConfig struct {
 	PublicURL string
 	// Scopes requested at the authorize endpoint (default "openid profile email").
 	Scopes string
+	// OrgDomain is the ZITADEL organization domain (e.g. the org primary
+	// domain). A UUID preferred_username is only unwrapped from a
+	// <uuid>@<domain> form when the domain matches this value exactly;
+	// when empty, no suffix is ever stripped. This prevents an identity
+	// at a foreign domain from claiming another customer's UUID.
+	OrgDomain string
 
 	// Endpoint path overrides (rarely needed; defaults target ZITADEL v2's
 	// OIDC surface: /oauth/v2/authorize, /oauth/v2/token, /oidc/v1/userinfo,

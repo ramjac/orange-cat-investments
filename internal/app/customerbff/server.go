@@ -84,6 +84,7 @@ func NewCustomerBFF(bllClient customerbllv1.CustomerBLLServiceClient, logger *sl
 		ClientSecret:   os.Getenv("ZITADEL_CLIENT_SECRET"),
 		PublicURL:      strings.TrimSpace(os.Getenv("CUSTOMER_PUBLIC_URL")),
 		Scopes:         strings.TrimSpace(os.Getenv("ZITADEL_SCOPES")),
+		OrgDomain:      strings.TrimSpace(os.Getenv("ZITADEL_ORG_DOMAIN")),
 		AuthPath:       strings.TrimSpace(os.Getenv("ZITADEL_AUTH_PATH")),
 		TokenPath:      strings.TrimSpace(os.Getenv("ZITADEL_TOKEN_PATH")),
 		UserinfoPath:   strings.TrimSpace(os.Getenv("ZITADEL_USERINFO_PATH")),

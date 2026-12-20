@@ -136,7 +136,7 @@ func (b *CustomerBFF) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	custID := resolveOIDCCustomerID(claims)
+	custID := resolveOIDCCustomerID(claims, cfg.OrgDomain)
 	name := strings.TrimSpace(claims.Name)
 	if name == "" {
 		name = claims.Subject
@@ -275,17 +275,19 @@ func (b *CustomerBFF) fetchOIDCUserInfo(ctx context.Context, cfg OIDCConfig, acc
 // resolveOIDCCustomerID maps the authenticated ZITADEL identity onto the
 // platform customer ID. The bootstrap seeds investor accounts with their
 // canonical platform customer ID as the ZITADEL username (exposed as the
-// OIDC preferred_username claim), so seeded investors keep their portfolios;
-// when ZITADEL appends an @<org-domain> suffix to a UUID username, the UUID
-// local part is extracted; accounts with a non-UUID email username fall back
-// to a UUID subject when available, and otherwise preserve the username/subject.
-func resolveOIDCCustomerID(claims *oidcUserInfo) string {
+// OIDC preferred_username claim), so seeded investors keep their portfolios.
+// A <uuid>@<domain> username is only unwrapped when the domain matches the
+// configured orgDomain exactly; any other domain falls through to the
+// subject, so an identity at a foreign domain cannot claim another
+// customer's UUID. Accounts with a non-UUID email username fall back to a
+// UUID subject when available, and otherwise preserve the username/subject.
+func resolveOIDCCustomerID(claims *oidcUserInfo, orgDomain string) string {
 	sub := strings.TrimSpace(claims.Subject)
 	if u := strings.TrimSpace(claims.PreferredUsername); u != "" {
 		if _, err := uuid.Parse(u); err == nil {
 			return u
 		}
-		if local, _, ok := strings.Cut(u, "@"); ok {
+		if local, domain, ok := strings.Cut(u, "@"); ok && strings.EqualFold(domain, strings.TrimSpace(orgDomain)) && orgDomain != "" {
 			if _, err := uuid.Parse(local); err == nil {
 				return local
 			}

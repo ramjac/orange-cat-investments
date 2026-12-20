@@ -642,11 +642,11 @@ func TestResolveOIDCCustomerIDPrefersUsername(t *testing.T) {
 	assert.Equal(t, "platform-cust-id", resolveOIDCCustomerID(&oidcUserInfo{
 		Subject:           "zitadel-sub",
 		PreferredUsername: "platform-cust-id",
-	}))
+	}, ""))
 	assert.Equal(t, "zitadel-sub", resolveOIDCCustomerID(&oidcUserInfo{
 		Subject:           "zitadel-sub",
 		PreferredUsername: "  ",
-	}))
+	}, ""))
 }
 
 func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
@@ -654,9 +654,10 @@ func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
 	const subUUID = "22222222-2222-7222-8222-222222222222"
 
 	cases := []struct {
-		name   string
-		claims oidcUserInfo
-		want   string
+		name      string
+		claims    oidcUserInfo
+		orgDomain string
+		want      string
 	}{
 		{
 			name:   "bare UUID preferred_username",
@@ -664,9 +665,21 @@ func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
 			want:   custUUID,
 		},
 		{
-			name:   "UUID preferred_username with ZITADEL org domain suffix",
-			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
-			want:   custUUID,
+			name:      "UUID preferred_username with configured org domain suffix",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
+			orgDomain: "oci.dev.auth.oci.local",
+			want:      custUUID,
+		},
+		{
+			name:   "UUID preferred_username with foreign domain falls back to subject",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@other.example"},
+			want:   subUUID,
+		},
+		{
+			name:      "UUID preferred_username with unconfigured domain falls back to subject",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
+			orgDomain: "",
+			want:      subUUID,
 		},
 		{
 			name:   "email preferred_username falls back to UUID subject",
@@ -687,7 +700,7 @@ func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, resolveOIDCCustomerID(&tc.claims))
+			assert.Equal(t, tc.want, resolveOIDCCustomerID(&tc.claims, tc.orgDomain))
 		})
 	}
 }
