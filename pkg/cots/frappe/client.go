@@ -784,6 +784,13 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 	if err := fetchAllPages(ctx, path, 200, c.do, &rows); err != nil {
 		return nil, fmt.Errorf("failed to query GL entries from ERPNext: %w", err)
 	}
+	// Cash reserves are cumulative balances through the period end, not
+	// the month's movement, so fetch all postings up to end separately.
+	var cashRows []glRow
+	cashPath := fmt.Sprintf(`/api/resource/GL Entry?fields=["account","debit","credit"]&filters=[["posting_date","<=","%s"]]`, end)
+	if err := fetchAllPages(ctx, cashPath, 200, c.do, &cashRows); err != nil {
+		return nil, fmt.Errorf("failed to query GL entries for cash reserves from ERPNext: %w", err)
+	}
 
 	byName := make(map[string]struct {
 		accountName string
@@ -813,10 +820,12 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 				opex += expense
 			}
 		default:
-			switch info.accountType {
-			case "Cash", "Bank":
-				cash += row.Debit - row.Credit
-			}
+		}
+	}
+	for _, row := range cashRows {
+		switch byName[row.Account].accountType {
+		case "Cash", "Bank":
+			cash += row.Debit - row.Credit
 		}
 	}
 

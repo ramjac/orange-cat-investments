@@ -369,6 +369,47 @@ func TestFrappeClient_GetFinancialMetrics_Paginates(t *testing.T) {
 	}
 }
 
+func TestFrappeClient_GetFinancialMetrics_CashReservesCumulative(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/resource/Account":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"name": "acc-exp-1", "account_name": "Office Expenses - OCI", "account_type": "Indirect Expense", "root_type": "Expense"},
+				{"name": "acc-bank-1", "account_name": "Bank - OCI", "account_type": "Bank", "root_type": "Asset"},
+			}})
+		case "/api/resource/GL Entry":
+			if strings.Contains(r.URL.Query().Get("filters"), `"<="`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+					{"account": "acc-bank-1", "debit": 100000.0, "credit": 0.0},
+					{"account": "acc-bank-1", "debit": 0.0, "credit": 10000.0},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"account": "acc-exp-1", "debit": 10000.0, "credit": 0.0},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockServer.Close()
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	metrics, err := client.GetFinancialMetrics(context.Background(), "2026-10")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if metrics.CashReserves != 90000.0 {
+		t.Errorf("expected cumulative cash reserves 90000, got %v", metrics.CashReserves)
+	}
+	if metrics.OperatingExpenses != 10000.0 {
+		t.Errorf("expected period opex 10000, got %v", metrics.OperatingExpenses)
+	}
+	if metrics.RunwayMonths != 9.0 {
+		t.Errorf("expected runway 9, got %v", metrics.RunwayMonths)
+	}
+}
+
 func TestFrappeClient_EnsurePayrollEmployee(t *testing.T) {
 	var created bool
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
