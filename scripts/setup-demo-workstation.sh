@@ -26,9 +26,6 @@ GATEWAY_PORT="443"
 TARGET_ENV="core"
 CA_FILE="${REPO_ROOT}/k8s/ha/lan/tls/oci-lan-root-ca.crt"
 
-HOSTS_BEGIN="# BEGIN OCI DEMO HOSTS"
-HOSTS_END="# END OCI DEMO HOSTS"
-
 CORE_HOSTS=(
   "oci.local"
   "www.oci.local"
@@ -130,6 +127,11 @@ case "${TARGET_ENV}" in
     exit 2
     ;;
 esac
+
+# Environment-specific managed-block markers so --env core and --env dev
+# blocks coexist instead of each run deleting the other's host mappings.
+HOSTS_BEGIN="# BEGIN OCI DEMO HOSTS ${TARGET_ENV}"
+HOSTS_END="# END OCI DEMO HOSTS ${TARGET_ENV}"
 
 if [[ ! -f "${CA_FILE}" ]]; then
   echo "ERROR: OCI LAN Root CA file not found at: ${CA_FILE}" >&2
