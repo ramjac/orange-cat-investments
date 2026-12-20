@@ -74,7 +74,7 @@ func (s *workforceService) ProcessPayrollRun(ctx context.Context, pe *frappe.Pay
 				if pe.DisplayNames != nil {
 					display = pe.DisplayNames[empID]
 				}
-				fname, err := s.hrClient.EnsurePayrollEmployee(ctx, empID, display, pe.Company)
+				fname, err := s.hrClient.EnsurePayrollEmployee(ctx, empID, display, pe.Company, "", "", "")
 				if err != nil {
 					return nil, fmt.Errorf("ensure ERPNext employee for %s: %w", empID, err)
 				}

@@ -763,7 +763,7 @@ func (c *testHRClient) CreatePayrollEntry(ctx context.Context, pe *frappe.Payrol
 	return pe, nil
 }
 
-func (c *testHRClient) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company string) (string, error) {
+func (c *testHRClient) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
 	return "EMP-00001-" + ociEmployeeID, nil
 }
 

@@ -35,7 +35,7 @@ type HRClient interface {
 	GetSalarySlip(ctx context.Context, name string) (*frappe.SalarySlip, error)
 	CreateSalarySlip(ctx context.Context, slip *frappe.SalarySlip) (*frappe.SalarySlip, error)
 	CreatePayrollEntry(ctx context.Context, pe *frappe.PayrollEntry) (*frappe.PayrollEntry, error)
-	EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company string) (string, error)
+	EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error)
 	EnsureSalaryStructureAssignment(ctx context.Context, frappeEmployee, company, fromDate string) error
 	GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error)
 }

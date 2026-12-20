@@ -597,7 +597,10 @@ func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*Pay
 
 // EnsurePayrollEmployee returns the Frappe Employee document name for the
 // given OCI employee ID, creating the record when it does not exist yet.
-func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company string) (string, error) {
+// dateOfBirth, dateOfJoining, and gender must be the employee's real
+// attributes; creation is rejected when dateOfJoining is missing rather
+// than writing invented personnel data into the HR system of record.
+func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
 	path := fmt.Sprintf("/api/resource/Employee?fields=[\"name\"]&filters=[[\"oci_employee_id\",\"=\",\"%s\"]]", ociEmployeeID)
 	var rows []struct {
 		Name string `json:"name"`
@@ -614,13 +617,20 @@ func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displ
 	if len(parts) > 0 && parts[0] != "" {
 		first = parts[0]
 	}
+	if strings.TrimSpace(dateOfJoining) == "" {
+		return "", errors.New("date_of_joining is required to provision a payroll employee")
+	}
 	doc := map[string]any{
 		"oci_employee_id": ociEmployeeID,
 		"first_name":      first,
 		"company":         company,
-		"date_of_birth":   "1990-01-01",
-		"date_of_joining": "2025-01-01",
-		"gender":          "Other",
+		"date_of_joining": strings.TrimSpace(dateOfJoining),
+	}
+	if strings.TrimSpace(dateOfBirth) != "" {
+		doc["date_of_birth"] = strings.TrimSpace(dateOfBirth)
+	}
+	if strings.TrimSpace(gender) != "" {
+		doc["gender"] = strings.TrimSpace(gender)
 	}
 	if len(parts) > 1 && parts[1] != "" {
 		doc["last_name"] = parts[1]

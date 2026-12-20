@@ -336,7 +336,8 @@ func TestFrappeClient_EnsurePayrollEmployee(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/resource/Employee":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["oci_employee_id"] != "emp-human-bob" || body["first_name"] != "Bob" {
+			if body["oci_employee_id"] != "emp-human-bob" || body["first_name"] != "Bob" ||
+				body["date_of_joining"] != "2026-01-15" || body["date_of_birth"] != "1988-04-02" || body["gender"] != "Male" {
 				t.Errorf("unexpected employee create payload: %v", body)
 			}
 			created = true
@@ -348,7 +349,7 @@ func TestFrappeClient_EnsurePayrollEmployee(t *testing.T) {
 	defer mockServer.Close()
 
 	client := NewClient(Config{BaseURL: mockServer.URL})
-	name, err := client.EnsurePayrollEmployee(context.Background(), "emp-human-bob", "Bob Builder", "Orange Cat Investments LLC")
+	name, err := client.EnsurePayrollEmployee(context.Background(), "emp-human-bob", "Bob Builder", "Orange Cat Investments LLC", "1988-04-02", "2026-01-15", "Male")
 	if err != nil {
 		t.Fatalf("ensure employee failed: %v", err)
 	}
