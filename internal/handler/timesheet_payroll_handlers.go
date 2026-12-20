@@ -291,6 +291,19 @@ func (h *WorkforceHandler) getSalarySlip(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp.SalarySlip)
 }
 
+func validEmployeeID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, c := range id {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (h *WorkforceHandler) processPayrollRun(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -321,6 +334,12 @@ func (h *WorkforceHandler) processPayrollRun(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		pe.Employees = employeeIDs
+	}
+	for _, id := range pe.Employees {
+		if !validEmployeeID(id) {
+			writeError(w, http.StatusBadRequest, "invalid employee id: "+id)
+			return
+		}
 	}
 
 	sess := session.EmployeeFromContext(r.Context())

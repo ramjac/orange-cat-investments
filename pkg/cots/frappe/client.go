@@ -599,7 +599,11 @@ func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*Pay
 // to an OCI employee ID via the oci_employee_id custom field, or "" when
 // no such record exists.
 func (c *Client) lookupPayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
-	path := fmt.Sprintf("/api/resource/Employee?fields=[\"name\"]&filters=[[\"oci_employee_id\",\"=\",\"%s\"]]", ociEmployeeID)
+	filterJSON, err := json.Marshal([][]any{{"oci_employee_id", "=", ociEmployeeID}})
+	if err != nil {
+		return "", err
+	}
+	path := "/api/resource/Employee?fields=[\"name\"]&filters=" + url.QueryEscape(string(filterJSON))
 	var rows []struct {
 		Name string `json:"name"`
 	}
