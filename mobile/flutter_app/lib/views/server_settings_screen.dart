@@ -41,7 +41,11 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
 
   Future<void> _saveServerUrl() async {
     if (!_formKey.currentState!.validate()) return;
+    final previousOrigin = widget.apiService.serverOrigin;
     widget.apiService.updateBaseUrl(_serverController.text.trim());
+    if (widget.apiService.serverOrigin != previousOrigin) {
+      await widget.dbHelper.clearAuthSession();
+    }
     await widget.dbHelper.setConfig('server_url', widget.apiService.serverOrigin);
     if (!mounted) return;
     setState(() {

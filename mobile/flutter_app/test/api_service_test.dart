@@ -83,6 +83,24 @@ void main() {
       expect(ApiService.normalizeBaseUrl('https://dev.employee.oci.local/api/v1/'), 'https://dev.employee.oci.local/api/v1');
     });
 
+    test('updateBaseUrl clears auth state when the origin changes', () {
+      final service = ApiService(
+        cookieHeader: '__Host-employee-session=sess-1',
+        csrfToken: 'csrf-1',
+      );
+      service.updateBaseUrl('https://dev.employee.oci.local');
+      expect(service.cookieHeader, isNull);
+      expect(service.csrfToken, isNull);
+      expect(service.currentSession, isNull);
+      expect(service.serverOrigin, 'https://dev.employee.oci.local');
+
+      service.cookieHeader = '__Host-employee-session=sess-2';
+      service.csrfToken = 'csrf-2';
+      service.updateBaseUrl('https://dev.employee.oci.local/api/v1');
+      expect(service.cookieHeader, '__Host-employee-session=sess-2');
+      expect(service.csrfToken, 'csrf-2');
+    });
+
     test('loginWithForgejo stores cookies, auto-fetches CSRF for mutations, and logout clears session', () async {
       final calls = <String>[];
       final mockClient = MockClient((request) async {

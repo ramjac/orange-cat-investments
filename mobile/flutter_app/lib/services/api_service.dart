@@ -72,7 +72,13 @@ class ApiService {
   }
 
   void updateBaseUrl(String rawServerUrl) {
+    final previousOrigin = serverOrigin;
     baseUrl = normalizeBaseUrl(rawServerUrl);
+    // Credentials belong to the previous origin: never send its cookie jar,
+    // CSRF token, or session to a different host.
+    if (serverOrigin != previousOrigin) {
+      clearSessionState();
+    }
   }
 
   void restoreSession(EmployeeSession session) {
