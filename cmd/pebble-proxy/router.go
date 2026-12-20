@@ -30,9 +30,19 @@ func NewRouter(bllClient internalbllv1.InternalBLLServiceClient, logger *slog.Lo
 			return prefix + path
 		}
 
-		// Pebble Alerts & Physical ACK
-		r.Get(p("/ops/pebble/alerts"), h.GetAlerts)
-		r.Post(p("/ops/pebble/ack"), h.SubmitAck)
+		// Pebble Alerts & Physical ACK (with CORS for mobile companion WebViews)
+		r.Group(func(pr chi.Router) {
+			pr.Use(pebbleCORSMiddleware)
+			pr.Use(requirePebbleGatewayAuth)
+			pr.Get(p("/ops/pebble/alerts"), h.GetAlerts)
+			pr.Post(p("/ops/pebble/ack"), h.SubmitAck)
+			pr.Options(p("/ops/pebble/alerts"), func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			pr.Options(p("/ops/pebble/ack"), func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+		})
 
 		// Incident Alert Ingestion
 		r.Post(p("/ops/pebble/incidents/broadcast"), requireServiceAuth(h.HandleIncidentBroadcast))

@@ -231,6 +231,7 @@ func (m *mockInternalBLLClient) ListCustomerTickets(ctx context.Context, in *ops
 }
 
 func setupTestPebbleProxyServer(t *testing.T) (*httptest.Server, *mockInternalBLLClient) {
+	t.Setenv("PEBBLE_GATEWAY_AUTH_DISABLED", "true")
 	mockClient := newMockInternalBLLClient()
 	router := NewRouter(mockClient, nil)
 

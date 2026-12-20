@@ -741,7 +741,7 @@ func (r *Registry) createAliceProcessPayrollEntryAction() Action {
 			today := time.Now().UTC().Format("2006-01-02")
 			startOfMonth := time.Date(time.Now().Year(), time.Now().Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 			payload := map[string]any{
-				"company":           "Orange Cat Investments",
+				"company":           "Orange Cat Investments LLC",
 				"posting_date":      today,
 				"start_date":        startOfMonth,
 				"end_date":          today,
@@ -2050,7 +2050,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/trading/orders"
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "buy",
 						"quantity":     50.0,
@@ -2105,7 +2105,7 @@ func (r *Registry) createChloePersona() *Persona {
 					idemKey := uuid.NewString()
 					headers := map[string]string{"Idempotency-Key": idemKey}
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "buy",
 						"quantity":     2.0,
@@ -2141,7 +2141,7 @@ func (r *Registry) createChloePersona() *Persona {
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/trading/orders"
 					payload := map[string]any{
-						"portfolio_id": "018f3a9a-2222-7000-8000-000000000002",
+						"portfolio_id": "018f3a9a-2222-7000-8000-000000000003",
 						"symbol":       "NVDA",
 						"side":         "sell",
 						"quantity":     50.0,

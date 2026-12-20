@@ -15,14 +15,19 @@ import (
 )
 
 func (s *workforceService) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
-	if s.hrClient != nil {
-		return s.hrClient.GetFinancialMetrics(ctx, period)
-	}
-
 	if period == "" {
 		period = time.Now().UTC().Format("2006-01")
 	}
 
+	// ERPNext is the system of record for financials: propagate its result
+	// (including zero-activity periods) and its errors, never substitute
+	// invented baseline amounts.
+	if s.hrClient != nil {
+		return s.hrClient.GetFinancialMetrics(ctx, period)
+	}
+
+	// No HR client configured: report only what is actually known locally
+	// (recorded payroll slips); all other figures stay zero.
 	payrollTotal := 0.0
 	s.memMu.RLock()
 	for _, slip := range s.memSalarySlips {
@@ -30,30 +35,13 @@ func (s *workforceService) GetFinancialMetrics(ctx context.Context, period strin
 	}
 	s.memMu.RUnlock()
 
-	if payrollTotal == 0 {
-		payrollTotal = 420000.00
-	}
-
-	totalRev := 1250000.00
-	operatingExp := 340000.00
-	cashReserves := 9850000.00
-	burn := operatingExp + payrollTotal
-	netProfit := totalRev - burn
-	runway := 0.0
-	if burn > 0 {
-		runway = cashReserves / burn
-	}
-
 	return &frappe.FinancialMetrics{
 		Period:            period,
 		Currency:          "USD",
-		TotalRevenue:      totalRev,
-		OperatingExpenses: operatingExp,
 		PayrollExpenses:   payrollTotal,
-		NetProfit:         netProfit,
-		OperationalBurn:   burn,
-		CashReserves:      cashReserves,
-		RunwayMonths:      math.Round(runway*100) / 100,
+		NetProfit:         -payrollTotal,
+		OperationalBurn:   payrollTotal,
+		RunwayMonths:      0,
 	}, nil
 }
 

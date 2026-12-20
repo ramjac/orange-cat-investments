@@ -60,6 +60,10 @@ type Config struct {
 
 	// FaultScenarios indicates whether to inject and test fault scenarios against dev mocks.
 	FaultScenarios bool
+
+	// CACertFile is an optional PEM root CA bundle path enabling strict TLS
+	// verification for HTTPS *.oci.local targets (overrides InsecureSkipVerify).
+	CACertFile string
 }
 
 // DefaultConfig returns reasonable defaults for local simulation runs.

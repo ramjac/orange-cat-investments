@@ -63,6 +63,11 @@ spec:
                   name: oci-core-secrets
                   key: INTERNAL_SERVICE_KEY
                   optional: true
+            - name: PEBBLE_GATEWAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: oci-core-secrets
+                  key: PEBBLE_GATEWAY_TOKEN
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs

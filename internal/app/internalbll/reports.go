@@ -181,7 +181,7 @@ func (s *Server) GenerateMonthlyReport(ctx context.Context, in *internalbllv1.Ge
 
 	finMetrics, err := s.wfSvc.GetFinancialMetrics(ctx, period)
 	if err != nil {
-		return nil, err
+		return nil, mapCOTSError(err)
 	}
 	wfMetrics, err := s.buildWorkforceMetrics(ctx, period)
 	if err != nil {

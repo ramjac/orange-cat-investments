@@ -150,6 +150,11 @@ func (s *CoreInvestGRPCServer) GetPortfolio(ctx context.Context, in *coreinvestv
 		id = in.CustomerID
 	}
 	p, err := s.svc.GetPortfolio(ctx, id)
+	if err != nil && in.CustomerID != "" && id == "port-"+in.CustomerID {
+		if byCustomer, cErr := s.svc.GetPortfolio(ctx, in.CustomerID); cErr == nil && byCustomer != nil {
+			p, err = byCustomer, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

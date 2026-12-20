@@ -32,4 +32,5 @@ paths = [
 ]
 regexes = [
   '''Type:\s*"(EC )?PRIVATE KEY"''',
+  '''^key:\s*[a-z0-9-]+/[a-z0-9/_-]+$''',
 ]

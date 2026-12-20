@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	facilitiesv1 "github.com/orange-cat-investments/oci/pkg/gen/go/facilities/v1"
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
@@ -166,6 +167,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 
 		type logEntry struct {
 			ClientLogID   string `json:"client_log_id"`
+			TicketID      string `json:"ticket_id"`
 			AssetID       string `json:"asset_id"`
 			QRCodeScanned string `json:"qr_code_scanned"`
 			ActionTaken   string `json:"action_taken"`
@@ -191,10 +193,24 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		}
 
 		var pbLogs []*facilitiesv1.MaintenanceLog
+		var clearedTechCount, clearedTicketCount int
 		for _, l := range entries {
-			techID := l.PerformedBy
+			techID := strings.TrimSpace(l.PerformedBy)
 			if techID == "" {
-				techID = l.TechnicianID
+				techID = strings.TrimSpace(l.TechnicianID)
+			}
+			if techID != "" {
+				if _, err := uuid.Parse(techID); err != nil {
+					techID = ""
+					clearedTechCount++
+				}
+			}
+			ticketID := strings.TrimSpace(l.TicketID)
+			if ticketID != "" {
+				if _, err := uuid.Parse(ticketID); err != nil {
+					ticketID = ""
+					clearedTicketCount++
+				}
 			}
 			syncedAt := l.Timestamp
 			if syncedAt == "" {
@@ -206,6 +222,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			}
 			pbLogs = append(pbLogs, &facilitiesv1.MaintenanceLog{
 				LogID:         l.ClientLogID,
+				TicketID:      ticketID,
 				AssetID:       l.AssetID,
 				QRCodeScanned: qrCode,
 				ActionTaken:   l.ActionTaken,
@@ -213,6 +230,12 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 				Notes:         l.Notes,
 				SyncedAt:      syncedAt,
 			})
+		}
+		if clearedTechCount > 0 || clearedTicketCount > 0 {
+			b.logger.Warn("cleared non-UUID identifiers in offline maintenance log sync",
+				"cleared_technician_ids", clearedTechCount,
+				"cleared_ticket_ids", clearedTicketCount,
+			)
 		}
 
 		resp, err := b.bllClient.SyncOfflineLogs(r.Context(), &facilitiesv1.SyncOfflineLogsRequest{Logs: pbLogs})

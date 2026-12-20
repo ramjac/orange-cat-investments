@@ -32,9 +32,11 @@ func (m *mockWFForIncident) CreateIncident(_ context.Context, in *workforcev1.Cr
 
 type mockOpsForIncident struct {
 	opsv1.OpsServiceClient
+	lastTicketReq *opsv1.CreateTicketRequest
 }
 
 func (m *mockOpsForIncident) CreateTicket(_ context.Context, in *opsv1.CreateTicketRequest) (*opsv1.CreateTicketResponse, error) {
+	m.lastTicketReq = in
 	return &opsv1.CreateTicketResponse{
 		Ticket: &opsv1.ITTicket{
 			TicketID: "tick-meili-001",
@@ -49,7 +51,8 @@ func (d *dummyPub) Publish(_ string, _ any) error { return nil }
 
 func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	meiliClient := meilisearch.NewClient("http://127.0.0.1:7700", "test-key")
-	s := NewServer(&mockWFForIncident{}, nil, &mockOpsForIncident{}, &dummyPub{}, nil, Config{
+	opsMock := &mockOpsForIncident{}
+	s := NewServer(&mockWFForIncident{}, nil, opsMock, &dummyPub{}, nil, Config{
 		SearchClient: meiliClient,
 	})
 
@@ -76,15 +79,45 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	bResp, err := s.BroadcastPebbleIncidentAlert(ctx, &internalbllv1.BroadcastPebbleIncidentAlertRequest{
 		IncidentID:  "inc-meili-002",
 		Title:       "Scratching post collapse",
-		Category:    "scratching",
+		Category:    "perch_dispute",
 		Severity:    "high",
 		Description: "Post in cat lounge 3 fell over",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "broadcasted", bResp.Status)
+	require.NotNil(t, opsMock.lastTicketReq)
+	assert.Equal(t, "habitat", opsMock.lastTicketReq.Category)
+	assert.Equal(t, "system", opsMock.lastTicketReq.Source)
 
 	searchRes2, err := meiliClient.Search(ctx, "employee_knowledge", "Scratching post", meilisearch.SearchOptions{})
 	require.NoError(t, err)
 	assert.NotEmpty(t, searchRes2.Hits)
 	assert.Equal(t, "inc-meili-002", searchRes2.Hits[0]["id"])
+}
+
+func TestCreateIncident_ValidatesDBCategories(t *testing.T) {
+	s := NewServer(&mockWFForIncident{}, nil, &mockOpsForIncident{}, &dummyPub{}, nil, Config{})
+	ctx := context.Background()
+
+	for _, cat := range []string{"perch_dispute", "spillage", "unauthorized_treat", "habitat_disruption"} {
+		t.Run("accepts_"+cat, func(t *testing.T) {
+			resp, err := s.CreateIncident(ctx, &workforcev1.CreateIncidentRequest{
+				Title:       "Test incident " + cat,
+				Description: "Description for " + cat,
+				Category:    cat,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, cat, resp.Incident.Category)
+		})
+	}
+
+	t.Run("rejects_unknown_category", func(t *testing.T) {
+		_, err := s.CreateIncident(ctx, &workforcev1.CreateIncidentRequest{
+			Title:       "Invalid category incident",
+			Description: "Should be rejected",
+			Category:    "unknown_category",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid incident category")
+	})
 }

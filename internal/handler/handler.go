@@ -252,6 +252,11 @@ func containsSensitiveDetails(msg string) bool {
 		"sqlstate",
 		"failed to connect to",
 		"rpc error:",
+		"frappe api error",
+		"exc_type",
+		"doesnotexisterror",
+		"validationerror",
+		"traceback",
 	} {
 		if strings.Contains(lower, needle) {
 			return true
@@ -306,13 +311,23 @@ func writeGRPCError(w http.ResponseWriter, op string, err error, fallbackStatus 
 	}
 
 	if httpStatus >= 500 || code == codes.Unavailable || code == codes.DeadlineExceeded || code == codes.Internal || code == codes.Unknown {
-		slog.Error("internal-bll workforce gRPC call failed",
-			"downstream", "internal-bll",
-			"operation", op,
-			"grpc_code", code.String(),
-			"http_status", httpStatus,
-			"error", err,
-		)
+		if httpStatus >= 500 {
+			slog.Error("internal-bll workforce gRPC call failed",
+				"downstream", "internal-bll",
+				"operation", op,
+				"grpc_code", code.String(),
+				"http_status", httpStatus,
+				"error", err,
+			)
+		} else {
+			slog.Warn("internal-bll workforce gRPC call failed",
+				"downstream", "internal-bll",
+				"operation", op,
+				"grpc_code", code.String(),
+				"http_status", httpStatus,
+				"error", err,
+			)
+		}
 	}
 
 	writeJSON(w, httpStatus, map[string]string{
@@ -323,11 +338,19 @@ func writeGRPCError(w http.ResponseWriter, op string, err error, fallbackStatus 
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	if status >= 500 || containsSensitiveDetails(message) {
-		slog.Error("workforce handler error",
-			"downstream", "internal-bll",
-			"http_status", status,
-			"error", message,
-		)
+		if status >= 500 {
+			slog.Error("workforce handler error",
+				"downstream", "internal-bll",
+				"http_status", status,
+				"error", message,
+			)
+		} else {
+			slog.Warn("workforce handler upstream error",
+				"downstream", "internal-bll",
+				"http_status", status,
+				"error", message,
+			)
+		}
 	}
 	if status == http.StatusBadRequest && (strings.Contains(strings.ToLower(message), "code = unavailable") || strings.Contains(strings.ToLower(message), "connection refused")) {
 		status = http.StatusServiceUnavailable

@@ -33,18 +33,34 @@ void main() {
 
     test('MaintenanceLog toJson conversion', () {
       final now = DateTime.utc(2026, 3, 30, 12, 0, 0);
+      const assetUuid = '018e0000-0000-7000-8000-000000000001';
+      const techUuid = '11111111-1111-7111-8111-111111111111';
       final log = MaintenanceLog(
         id: 'log-123',
-        assetId: 'asset-456',
+        assetId: assetUuid,
+        technicianId: 'emp-non-uuid',
+        ticketId: 'not-a-uuid',
         qrCodeScanned: 'QR-CAM-01',
         actionTaken: 'Replaced mount',
         createdAt: now,
       );
 
       final json = log.toJson();
-      expect(json['asset_id'], 'asset-456');
+      expect(json['client_log_id'], 'log-123');
+      expect(json['asset_id'], assetUuid);
       expect(json['qr_code_scanned'], 'QR-CAM-01');
-      expect(json['technician_id'], 'emp-human-bob');
+      expect(json.containsKey('technician_id'), isFalse);
+      expect(json.containsKey('ticket_id'), isFalse);
+
+      final validLog = MaintenanceLog(
+        id: 'log-124',
+        assetId: assetUuid,
+        technicianId: techUuid,
+        qrCodeScanned: 'QR-CAM-01',
+        actionTaken: 'Recalibrated lens',
+        createdAt: now,
+      );
+      expect(validLog.toJson()['technician_id'], techUuid);
     });
   });
 
@@ -62,17 +78,19 @@ void main() {
       expect(asset.assetType, 'edge_camera');
     });
 
-    test('OTAJob.fromJson', () {
+    test('OTAJob.fromJson handles empty completed_at', () {
       final json = {
         'job_id': 'job-1',
         'asset_id': 'asset-1',
         'release_id': 'rel-1',
-        'status': 'completed',
+        'status': 'pending',
         'scheduled_at': '2026-03-30T10:00:00Z',
+        'completed_at': '',
       };
       final job = OTAJob.fromJson(json);
       expect(job.jobId, 'job-1');
-      expect(job.status, 'completed');
+      expect(job.status, 'pending');
+      expect(job.completedAt, isNull);
     });
   });
 }

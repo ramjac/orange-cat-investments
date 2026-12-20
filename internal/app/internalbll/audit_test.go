@@ -2,6 +2,7 @@ package internalbll
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,11 +192,11 @@ func TestInternalBLL_EmitsTamperEvidentAuditChain(t *testing.T) {
 type flakyOpsStub struct {
 	opsv1.OpsServiceClient
 	repo    opsrepo.Repository
-	failing *bool
+	failing *atomic.Bool
 }
 
 func (f *flakyOpsStub) AppendAuditLog(ctx context.Context, in *opsv1.AppendAuditLogRequest) (*opsv1.AppendAuditLogResponse, error) {
-	if f.failing != nil && *f.failing {
+	if f.failing != nil && f.failing.Load() {
 		return nil, status.Errorf(codes.Unavailable, "simulated ops-api outage")
 	}
 	rec, err := f.repo.AppendAuditLog(ctx, &opsrepo.AuditLog{
@@ -216,7 +217,8 @@ func (f *flakyOpsStub) AppendAuditLog(ctx context.Context, in *opsv1.AppendAudit
 
 func TestInternalBLL_AuditIntentSurvivesOpsAPIOutage(t *testing.T) {
 	repo := opsrepo.NewMockRepository()
-	failing := true
+	var failing atomic.Bool
+	failing.Store(true)
 	srv := NewServer(&auditWFStub{}, nil, &flakyOpsStub{repo: repo, failing: &failing}, nil, nil, Config{
 		AuditSpoolDir: t.TempDir(),
 	})
@@ -240,7 +242,7 @@ func TestInternalBLL_AuditIntentSurvivesOpsAPIOutage(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 
 	// Ledger recovers: the relay must deliver the spooled intent.
-	failing = false
+	failing.Store(false)
 	require.Eventually(t, func() bool {
 		res, err := repo.VerifyAuditChain(context.Background())
 		return err == nil && res.VerifiedRecords == 1

@@ -647,9 +647,9 @@ if grep -q "oci-cosign-pub-dev" k8s/external-sim/mock-hardware.yaml; then
   echo "ERROR: non-dev mock-hardware must keep the shared oci-cosign-pub, not oci-cosign-pub-dev"
   failed=1
 fi
-for ci_pat in "syft" "cyclonedx" "cosign sign" "cosign attest"; do
+for ci_pat in "syft" "cyclonedx" "cosign sign" "cosign attest" "k8s/external-sim/cosign-pub-dev-configmap.yaml"; do
   if ! grep -q "$ci_pat" .forgejo/workflows/ci.yaml; then
-    echo "ERROR: .forgejo/workflows/ci.yaml missing SBOM/signing command: $ci_pat"
+    echo "ERROR: .forgejo/workflows/ci.yaml missing SBOM/signing/cosign-dev command: $ci_pat"
     failed=1
   fi
 done
@@ -861,6 +861,39 @@ gc = next((d for d in gw_docs if d.get("kind") == "GatewayClass" and d.get("meta
 gw = next((d for d in gw_docs if d.get("kind") == "Gateway" and d.get("metadata", {}).get("name") == "oci-edge-gateway"), None)
 if not gc or not gw:
     print("ERROR: k8s/ha/lan/tls/gateway.yaml must define GatewayClass oci-gateway-class and Gateway oci-edge-gateway")
+    sys.exit(1)
+
+gw_listeners = gw.get("spec", {}).get("listeners", [])
+if any(l.get("hostname") == "*.dev.oci.local" for l in gw_listeners):
+    print("ERROR: Gateway oci-edge-gateway must not use unused *.dev.oci.local listener; use explicit dev.*.oci.local listeners")
+    sys.exit(1)
+dev_https_hosts = {
+    l.get("hostname")
+    for l in gw_listeners
+    if l.get("protocol") == "HTTPS" and l.get("port") == 443
+}
+required_dev_hosts = {
+    "dev.api.oci.local",
+    "dev.customer.oci.local",
+    "dev.customer-bff.oci.local",
+    "dev.employee.oci.local",
+    "dev.employee-bff.oci.local",
+    "dev.pebble-proxy.oci.local",
+    "dev.auth.oci.local",
+    "dev.s3.oci.local",
+    "dev.mail.oci.local",
+}
+missing_dev_hosts = sorted(required_dev_hosts - dev_https_hosts)
+if missing_dev_hosts:
+    print(f"ERROR: Gateway oci-edge-gateway missing explicit HTTPS :443 listeners for oci-dev hostnames: {missing_dev_hosts}")
+    sys.exit(1)
+if not any(
+    l.get("name") == "grpc-dev-tls"
+    and l.get("port") == 8443
+    and l.get("hostname") == "dev.auth.oci.local"
+    for l in gw_listeners
+):
+    print("ERROR: Gateway oci-edge-gateway missing grpc-dev-tls :8443 listener for dev.auth.oci.local")
     sys.exit(1)
 
 route_files = [
@@ -2228,6 +2261,128 @@ if errors:
 print("Phase 14 (7.57) Alertmanager, Prometheus Phase 8-11 coverage & Gatus probes verified.")
 PY
 then
+  failed=1
+fi
+
+# 50. Verify Flutter & Pebble Defect Remediations & CI Test Gates
+echo "Verifying Flutter & Pebble defect invariants and CI test gates..."
+if grep -q "mobile-field-app-csrf" mobile/flutter_app/lib/services/api_service.dart; then
+  echo "ERROR: mobile/flutter_app/lib/services/api_service.dart must not hardcode mobile-field-app-csrf"
+  failed=1
+fi
+if grep -q "firmware/ota-jobs" mobile/flutter_app/lib/services/api_service.dart; then
+  echo "ERROR: mobile/flutter_app/lib/services/api_service.dart must use /facilities/ota/jobs, not /facilities/firmware/ota-jobs"
+  failed=1
+fi
+if grep -q "localhost:8082" embedded/pebble/src/pkjs/index.js; then
+  echo "ERROR: embedded/pebble/src/pkjs/index.js must not hardcode localhost:8082"
+  failed=1
+fi
+for ci_step_pat in "flutter analyze" "flutter test" "embedded/pebble && npm test"; do
+  if ! grep -q "$ci_step_pat" .forgejo/workflows/ci.yaml; then
+    echo "ERROR: .forgejo/workflows/ci.yaml missing required mobile/wearable test step: $ci_step_pat"
+    failed=1
+  fi
+done
+if ! (cd embedded/pebble && npm test >/dev/null 2>&1); then
+  echo "ERROR: embedded/pebble unit tests (npm test) failed"
+  failed=1
+fi
+
+# 51. Verify Phase 15 (7.58) Portal Vitest Suites, Dev E2E Provisioning & Playwright Suite
+echo "Verifying Phase 15 (7.58) Vitest and Playwright E2E contracts..."
+for req_file in \
+  "web/customer-portal/src/lib/api.js" \
+  "web/customer-portal/src/lib/api.test.js" \
+  "web/customer-portal/src/App.test.js" \
+  "web/employee-portal/src/lib/api.js" \
+  "web/employee-portal/src/lib/api.test.js" \
+  "web/employee-portal/src/App.test.js" \
+  "scripts/provision-e2e-identities.sh" \
+  "e2e/playwright.config.ts" \
+  "e2e/global-setup.ts" \
+  "e2e/tests/customer-auth.spec.ts" \
+  "e2e/tests/employee-auth.spec.ts" \
+  "e2e/tests/medical-hold-halt.spec.ts"; do
+  if [ ! -f "$req_file" ]; then
+    echo "ERROR: missing 7.58 E2E deliverable: $req_file"
+    failed=1
+  fi
+done
+if ! grep -q "vitest run" web/customer-portal/package.json || ! grep -q "vitest run" web/employee-portal/package.json; then
+  echo "ERROR: both web portals must wire vitest run into package.json"
+  failed=1
+fi
+if [ ! -x "scripts/provision-e2e-identities.sh" ] || ! grep -q -- "--auto" scripts/bootstrap-zitadel-oidc.sh; then
+  echo "ERROR: scripts/provision-e2e-identities.sh must be executable and bootstrap-zitadel-oidc.sh must support --auto"
+  failed=1
+fi
+
+# 52. Verify Phase 15 (7.59) Flutter Auth/CSRF/CA & Pebble Gateway Hardening
+echo "Verifying Phase 15 (7.59) Mobile Auth/CA and Pebble Gateway Hardening..."
+for req_file in \
+  "mobile/flutter_app/lib/certs/oci_lan_root_ca.dart" \
+  "mobile/flutter_app/lib/models/employee_session.dart" \
+  "mobile/flutter_app/lib/services/cookie_jar.dart" \
+  "mobile/flutter_app/lib/services/tls_client.dart" \
+  "mobile/flutter_app/lib/views/login_screen.dart" \
+  "mobile/flutter_app/lib/views/server_settings_screen.dart" \
+  "cmd/pebble-proxy/auth.go" \
+  "cmd/pebble-proxy/auth_test.go" \
+  "e2e/tests/pebble-roundtrip.spec.ts"; do
+  if [ ! -f "$req_file" ]; then
+    echo "ERROR: missing 7.59 mobile/pebble deliverable: $req_file"
+    failed=1
+  fi
+done
+if ! grep -q "PEBBLE_GATEWAY_TOKEN" k8s/oci-core/oci-pebble-proxy.yaml || \
+   ! grep -q "PEBBLE_GATEWAY_TOKEN" k8s/oci-dev/oci-pebble-proxy.yaml || \
+   ! grep -q "PEBBLE_GATEWAY_TOKEN" scripts/init-openbao.sh; then
+  echo "ERROR: PEBBLE_GATEWAY_TOKEN must be wired in manifests and scripts/init-openbao.sh"
+  failed=1
+fi
+if ! grep -q '"lint"' embedded/pebble/package.json; then
+  echo "ERROR: embedded/pebble/package.json missing lint script"
+  failed=1
+fi
+
+# 53. Verify Phase 15 (7.60) Simulator Strict TLS & CI Playwright/HTTPS Gates
+echo "Verifying Phase 15 (7.60) Simulator Strict TLS and CI Integration Gates..."
+if ! grep -q "OCI_CA_CERT_FILE" simulation/client.go || ! grep -q '"ca-cert"' simulation/cmd/simulator/main.go; then
+  echo "ERROR: simulator must support OCI_CA_CERT_FILE and -ca-cert for strict Envoy HTTPS verification"
+  failed=1
+fi
+for ci_gate_pat in "npm run lint" "npx playwright test --list" "npx playwright test" "OCI_CA_CERT_FILE" "cosign-pub-dev-configmap.yaml"; do
+  if ! grep -q "$ci_gate_pat" .forgejo/workflows/ci.yaml; then
+    echo "ERROR: .forgejo/workflows/ci.yaml missing 7.60 gate requirement: $ci_gate_pat"
+    failed=1
+  fi
+done
+
+# 54. Verify Phase 15 (7.61) Demo Workstation Bootstrap, Hardware Walkthrough & Docs Sync
+echo "Verifying Phase 15 (7.61) Demo Workstation Bootstrap, Walkthrough & Docs Sync..."
+if [ ! -x "scripts/setup-demo-workstation.sh" ] || [ ! -x "scripts/check-markdown-links.sh" ]; then
+  echo "ERROR: scripts/setup-demo-workstation.sh and scripts/check-markdown-links.sh must be executable"
+  failed=1
+fi
+if [ ! -f "docs/DEMO_WALKTHROUGH.md" ]; then
+  echo "ERROR: docs/DEMO_WALKTHROUGH.md is missing"
+  failed=1
+fi
+if ! grep -q "DEMO_WALKTHROUGH.md" README.md || ! grep -q "DEMO_WALKTHROUGH.md" docs/README.md; then
+  echo "ERROR: README.md and docs/README.md must link DEMO_WALKTHROUGH.md"
+  failed=1
+fi
+if ! grep -q "^### 5\.34 " README.md; then
+  echo "ERROR: README.md must promote Phase 15 into Section 5.34"
+  failed=1
+fi
+if grep -q "^### Phase 15:" README.md; then
+  echo "ERROR: README.md must remove completed Phase 15 section from Future Work (Section 7)"
+  failed=1
+fi
+if ! ./scripts/check-markdown-links.sh; then
+  echo "ERROR: scripts/check-markdown-links.sh reported broken markdown links"
   failed=1
 fi
 

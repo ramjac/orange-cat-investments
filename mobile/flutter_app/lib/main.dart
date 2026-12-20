@@ -1,29 +1,43 @@
 import 'package:flutter/material.dart';
-import 'services/database_helper.dart';
+import 'models/employee_session.dart';
 import 'services/api_service.dart';
+import 'services/database_helper.dart';
 import 'services/sync_engine.dart';
 import 'views/home_screen.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final dbHelper = DatabaseHelper.instance;
-  final apiService = ApiService();
+  final savedUrl = await dbHelper.getConfig('server_url');
+  final savedSession = await dbHelper.getAuthSession();
+
+  final apiService = ApiService(
+    baseUrl: savedSession?.serverUrl ??
+        savedUrl ??
+        ApiService.defaultApiBaseUrl,
+  );
+  if (savedSession != null) {
+    apiService.restoreSession(savedSession);
+  }
   final syncEngine = SyncEngine(dbHelper: dbHelper, apiService: apiService);
 
   runApp(OCIFieldMaintenanceApp(
     syncEngine: syncEngine,
     apiService: apiService,
+    initialSession: savedSession,
   ));
 }
 
 class OCIFieldMaintenanceApp extends StatelessWidget {
   final SyncEngine syncEngine;
   final ApiService apiService;
+  final EmployeeSession? initialSession;
 
   const OCIFieldMaintenanceApp({
     super.key,
     required this.syncEngine,
     required this.apiService,
+    this.initialSession,
   });
 
   @override
@@ -41,6 +55,7 @@ class OCIFieldMaintenanceApp extends StatelessWidget {
       home: HomeScreen(
         syncEngine: syncEngine,
         apiService: apiService,
+        initialSession: initialSession,
       ),
     );
   }

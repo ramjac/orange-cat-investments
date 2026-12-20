@@ -187,6 +187,22 @@ func TestWorkforcePayrollEndpoints(t *testing.T) {
 		assert.Equal(t, 2, pe.SalarySlipsCreated)
 	})
 
+	t.Run("Rejects Payroll Run With Malformed Employee ID", func(t *testing.T) {
+		payload := map[string]any{
+			"start_date": "2026-10-01",
+			"end_date":   "2026-10-31",
+			"employees":  []string{`x"]],["name","=","y`},
+		}
+		data, _ := json.Marshal(payload)
+
+		req := httptest.NewRequest("POST", "/api/v1/workforce/payroll/run", bytes.NewReader(data))
+		req = withMockSession(req, "emp-hr-01", "hr")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
 	t.Run("List Salary Slips for Employee", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/workforce/payroll/slips?employee_id=emp-human-bob", nil)
 		req = withMockSession(req, "emp-human-bob", "staff")

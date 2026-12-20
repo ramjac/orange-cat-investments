@@ -2,6 +2,7 @@ package workforce
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -679,6 +680,8 @@ type testHRClient struct {
 	approved []string
 	canceled []string
 	attended []*frappe.Attendance
+	finErr   error
+	finZero  bool
 }
 
 func (c *testHRClient) CreateTimesheet(ctx context.Context, ts *frappe.Timesheet) (*frappe.Timesheet, error) {
@@ -744,7 +747,17 @@ func (c *testHRClient) ListAttendance(ctx context.Context, employeeID string) ([
 	return nil, nil
 }
 
+func (c *testHRClient) ResolvePayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
+	if ociEmployeeID == "emp-oci-1" {
+		return "EMP-00001", nil
+	}
+	return "", nil
+}
+
 func (c *testHRClient) GetSalarySlips(ctx context.Context, employeeID string) ([]frappe.SalarySlip, error) {
+	if employeeID == "EMP-00001" {
+		return []frappe.SalarySlip{{Name: "SAL-1", Employee: "EMP-00001", EmployeeName: "Bob Builder", GrossPay: 5000}}, nil
+	}
 	return nil, nil
 }
 
@@ -760,7 +773,21 @@ func (c *testHRClient) CreatePayrollEntry(ctx context.Context, pe *frappe.Payrol
 	return pe, nil
 }
 
+func (c *testHRClient) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
+	return "EMP-00001-" + ociEmployeeID, nil
+}
+
+func (c *testHRClient) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmployee, company, fromDate string) error {
+	return nil
+}
+
 func (c *testHRClient) GetFinancialMetrics(ctx context.Context, period string) (*frappe.FinancialMetrics, error) {
+	if c.finErr != nil {
+		return nil, c.finErr
+	}
+	if c.finZero {
+		return &frappe.FinancialMetrics{Period: period, Currency: "USD"}, nil
+	}
 	return &frappe.FinancialMetrics{
 		Period:            period,
 		Currency:          "USD",
@@ -772,6 +799,18 @@ func (c *testHRClient) GetFinancialMetrics(ctx context.Context, period string) (
 		CashReserves:      9850000.0,
 		RunwayMonths:      12.96,
 	}, nil
+}
+
+func TestListSalarySlips_ResolvesFrappeEmployee(t *testing.T) {
+	svc := NewServiceWithIntegrations(workforce.NewMockRepository(), nil, &testHRClient{})
+	slips, err := svc.ListSalarySlips(context.Background(), "emp-oci-1")
+	assert.NoError(t, err)
+	assert.Len(t, slips, 1)
+	assert.Equal(t, "emp-oci-1", slips[0].EmployeeID)
+	assert.Equal(t, "EMP-00001", slips[0].Employee)
+	empty, err := svc.ListSalarySlips(context.Background(), "emp-unprovisioned")
+	assert.NoError(t, err)
+	assert.Empty(t, empty)
 }
 
 func TestTimesheets_SubmitAndGet(t *testing.T) {
@@ -1057,11 +1096,11 @@ func TestCalendarEvents_Service(t *testing.T) {
 
 	// Schedule new event
 	newEvent, err := svc.CreateCalendarEvent(ctx, nextcloud.CalendarEvent{
-		Calendar:    "Corporate Milestones",
-		Title:       "Board Meeting Q4",
-		Department:  "Executive Reporting & Finance",
-		Location:    "Executive Conference Room",
-		Organizer:   "emp-human-alice",
+		Calendar:   "Corporate Milestones",
+		Title:      "Board Meeting Q4",
+		Department: "Executive Reporting & Finance",
+		Location:   "Executive Conference Room",
+		Organizer:  "emp-human-alice",
 	})
 	assert.NoError(t, err)
 	assert.NotEmpty(t, newEvent.EventID)
@@ -1070,6 +1109,22 @@ func TestCalendarEvents_Service(t *testing.T) {
 	allAfter, err := svc.ListCalendarEvents(ctx, "Corporate Milestones", "", time.Time{}, time.Time{})
 	assert.NoError(t, err)
 	assert.True(t, len(allAfter) >= 2)
+}
+
+func TestGetFinancialMetrics_PropagatesHRClientErrorAndZeros(t *testing.T) {
+	repo := workforce.NewMockRepository()
+	ctx := context.Background()
+
+	errSvc := NewServiceWithIntegrations(repo, nil, &testHRClient{finErr: errors.New("erpnext unavailable")})
+	_, err := errSvc.GetFinancialMetrics(ctx, "2026-10")
+	require.ErrorContains(t, err, "erpnext unavailable")
+
+	zeroSvc := NewServiceWithIntegrations(repo, nil, &testHRClient{finZero: true})
+	fin, err := zeroSvc.GetFinancialMetrics(ctx, "2026-10")
+	require.NoError(t, err)
+	require.NotNil(t, fin)
+	assert.Zero(t, fin.TotalRevenue)
+	assert.Zero(t, fin.CashReserves)
 }
 
 func TestExecutiveReports_Service(t *testing.T) {
@@ -1115,5 +1170,3 @@ func TestExecutiveReports_Service(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rep.ReportID, byPeriod.ReportID)
 }
-
-

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -21,9 +23,25 @@ type Client struct {
 	httpClient *http.Client
 }
 
+// APIError represents a non-2xx response from the Frappe/ERPNext REST API.
+// The upstream body is retained for server-side logging only and must never
+// be surfaced to portal clients.
+type APIError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("frappe api error (status %d): %s", e.StatusCode, e.Body)
+}
+
+// DefaultCompany is the ERPNext Company document the payroll integration
+// targets when none is supplied.
+const DefaultCompany = "Orange Cat Investments LLC"
+
 // Config holds configuration parameters for the Frappe HR client.
 type Config struct {
-	BaseURL    string
+	BaseURL string
 	// SiteName is the Frappe site (e.g. erpnext.oci.local) targeted on
 	// multi-site hosts. It is sent as the X-Frappe-Site-Name header so
 	// in-cluster service-URL requests resolve to the correct site.
@@ -208,12 +226,27 @@ type PayrollEntry struct {
 	StartDate            string   `json:"start_date"`
 	EndDate              string   `json:"end_date"`
 	Department           string   `json:"department,omitempty"`
-	Status               string   `json:"status"` // "Draft", "Submitted", "Cancelled"
+	Status               string   `json:"status,omitempty"` // "Draft", "Submitted", "Cancelled" (computed server-side)
 	SalarySlipsCreated   int      `json:"salary_slips_created,omitempty"`
 	SalarySlipsSubmitted int      `json:"salary_slips_submitted,omitempty"`
 	TotalGrossPay        float64  `json:"total_gross_pay,omitempty"`
 	TotalNetPay          float64  `json:"total_net_pay,omitempty"`
-	Employees            []string `json:"employees,omitempty"`
+	// Employees carries OCI employee IDs supplied by the caller; it is
+	// input-only and never sent to Frappe as strings.
+	Employees []string `json:"-"`
+	// PayrollEmployeeDetails carries the "employees" child-table rows of
+	// the Payroll Entry doctype; each row references a Frappe Employee
+	// document name.
+	PayrollEmployeeDetails []PayrollEmployeeDetail `json:"employees,omitempty"`
+	// DisplayNames maps OCI employee IDs to display names for Frappe
+	// Employee creation. Populated in-process by internal-bll only; it
+	// never crosses the wire.
+	DisplayNames map[string]string `json:"-"`
+}
+
+// PayrollEmployeeDetail is one row of the Payroll Entry child table.
+type PayrollEmployeeDetail struct {
+	Employee string `json:"employee"`
 }
 
 func (p *PayrollEntry) Normalize() {
@@ -224,13 +257,16 @@ func (p *PayrollEntry) Normalize() {
 		p.Name = p.PayrollEntryID
 	}
 	if p.Company == "" {
-		p.Company = "Orange Cat Investments LLC"
+		p.Company = DefaultCompany
 	}
 	if p.Currency == "" {
 		p.Currency = "USD"
 	}
 	if p.PayrollFrequency == "" {
 		p.PayrollFrequency = "Monthly"
+	}
+	if p.PostingDate == "" {
+		p.PostingDate = time.Now().UTC().Format("2006-01-02")
 	}
 	if p.Status == "" {
 		p.Status = "Submitted"
@@ -310,7 +346,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("frappe api error (status %d): %s", resp.StatusCode, string(respBytes))
+		return &APIError{StatusCode: resp.StatusCode, Body: string(respBytes)}
 	}
 
 	if target != nil {
@@ -352,11 +388,13 @@ func (c *Client) GetTimesheet(ctx context.Context, name string) (*Timesheet, err
 	return &result, nil
 }
 
-// ApproveTimesheet submits and approves a timesheet in Frappe HR (docstatus 1).
+// ApproveTimesheet approves a timesheet by submitting it in Frappe
+// (docstatus 1). The ERPNext Timesheet "status" field is read-only and
+// computed server-side from the document workflow, so it must not be
+// written explicitly.
 func (c *Client) ApproveTimesheet(ctx context.Context, name string) (*Timesheet, error) {
 	updatePayload := map[string]any{
 		"docstatus": 1,
-		"status":    "Approved",
 	}
 	var result Timesheet
 	err := c.do(ctx, http.MethodPut, "/api/resource/Timesheet/"+name, updatePayload, &result)
@@ -367,11 +405,10 @@ func (c *Client) ApproveTimesheet(ctx context.Context, name string) (*Timesheet,
 	return &result, nil
 }
 
-// CancelTimesheet cancels a timesheet in Frappe HR (docstatus 2).
+// CancelTimesheet cancels a timesheet in Frappe (docstatus 2).
 func (c *Client) CancelTimesheet(ctx context.Context, name string) (*Timesheet, error) {
 	updatePayload := map[string]any{
 		"docstatus": 2,
-		"status":    "Cancelled",
 	}
 	var result Timesheet
 	err := c.do(ctx, http.MethodPut, "/api/resource/Timesheet/"+name, updatePayload, &result)
@@ -478,16 +515,217 @@ func (c *Client) CreateSalarySlip(ctx context.Context, slip *SalarySlip) (*Salar
 	return &result, nil
 }
 
-// CreatePayrollEntry creates and runs a Payroll Entry in Frappe HR.
+// CreatePayrollEntry creates a Payroll Entry in Frappe HR and submits it.
+// The entry is inserted as a draft (the "status" field is computed
+// server-side) and then submitted via docstatus=1 so the on_submit hook
+// generates the employee salary slips.
 func (c *Client) CreatePayrollEntry(ctx context.Context, pe *PayrollEntry) (*PayrollEntry, error) {
 	pe.Normalize()
-	var result PayrollEntry
-	err := c.do(ctx, http.MethodPost, "/api/resource/Payroll Entry", pe, &result)
-	if err != nil {
+
+	// Build the create payload from explicit doctype fields only. The
+	// requested employees go in the "employees" child table as row
+	// objects ({"employee": <Employee doc name>}); sending them under
+	// any other key leaves them out of the payroll run.
+	create := map[string]any{
+		"posting_date":      pe.PostingDate,
+		"company":           pe.Company,
+		"currency":          pe.Currency,
+		"payroll_frequency": pe.PayrollFrequency,
+		"start_date":        pe.StartDate,
+		"end_date":          pe.EndDate,
+	}
+	if pe.Department != "" {
+		create["department"] = pe.Department
+	}
+	details := pe.PayrollEmployeeDetails
+	if len(details) == 0 {
+		for _, empID := range pe.Employees {
+			details = append(details, PayrollEmployeeDetail{Employee: empID})
+		}
+	}
+	if len(details) > 0 {
+		rows := make([]map[string]any, 0, len(details))
+		for _, d := range details {
+			rows = append(rows, map[string]any{"employee": d.Employee})
+		}
+		create["employees"] = rows
+	}
+
+	// cost_center, payroll_payable_account and exchange_rate are mandatory
+	// on Payroll Entry and derive from the company record; resolve them
+	// per run instead of requiring the caller to know them.
+	var company struct {
+		CostCenter                  string `json:"cost_center"`
+		DefaultPayrollPayableAcct   string `json:"default_payroll_payable_account"`
+		DefaultCurrency             string `json:"default_currency"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/resource/Company/"+url.PathEscape(pe.Company), nil, &company); err != nil {
 		return nil, err
 	}
+	if company.CostCenter != "" {
+		create["cost_center"] = company.CostCenter
+	}
+	if company.DefaultPayrollPayableAcct != "" {
+		create["payroll_payable_account"] = company.DefaultPayrollPayableAcct
+	}
+	// Single-currency deployments (entry currency equals the company base
+	// currency) settle at a 1:1 rate; other rates are not resolvable from
+	// this service and must be provided by an upstream market data source.
+	if pe.Currency == company.DefaultCurrency {
+		create["exchange_rate"] = 1
+	}
+
+	var result PayrollEntry
+	if err := c.do(ctx, http.MethodPost, "/api/resource/Payroll Entry", create, &result); err != nil {
+		return nil, err
+	}
+	if result.Name == "" {
+		result.Name = result.PayrollEntryID
+	}
+	if result.Name == "" {
+		return nil, errors.New("frappe did not return a payroll entry name")
+	}
+
+	submitPayload := map[string]any{"docstatus": 1}
+	if err := c.do(ctx, http.MethodPut, "/api/resource/Payroll Entry/"+result.Name, submitPayload, &result); err != nil {
+		return nil, err
+	}
+	result.Status = "Submitted"
 	result.Normalize()
 	return &result, nil
+}
+
+// lookupPayrollEmployee returns the Frappe Employee document name mapped
+// to an OCI employee ID via the oci_employee_id custom field, or "" when
+// no such record exists.
+func (c *Client) lookupPayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
+	filterJSON, err := json.Marshal([][]any{{"oci_employee_id", "=", ociEmployeeID}})
+	if err != nil {
+		return "", err
+	}
+	path := "/api/resource/Employee?fields=[\"name\"]&filters=" + url.QueryEscape(string(filterJSON))
+	var rows []struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &rows); err != nil {
+		return "", err
+	}
+	if len(rows) > 0 {
+		return rows[0].Name, nil
+	}
+	return "", nil
+}
+
+// ResolvePayrollEmployee returns the Frappe Employee document name for an
+// OCI employee ID without creating a record; "" means unprovisioned.
+func (c *Client) ResolvePayrollEmployee(ctx context.Context, ociEmployeeID string) (string, error) {
+	return c.lookupPayrollEmployee(ctx, ociEmployeeID)
+}
+
+// EnsurePayrollEmployee returns the Frappe Employee document name for the
+// given OCI employee ID, creating the record when it does not exist yet.
+// dateOfBirth, dateOfJoining, and gender must be the employee's real
+// attributes; creation is rejected when dateOfJoining is missing rather
+// than writing invented personnel data into the HR system of record.
+func (c *Client) EnsurePayrollEmployee(ctx context.Context, ociEmployeeID, displayName, company, dateOfBirth, dateOfJoining, gender string) (string, error) {
+	if existing, err := c.lookupPayrollEmployee(ctx, ociEmployeeID); err != nil {
+		return "", err
+	} else if existing != "" {
+		return existing, nil
+	}
+
+	parts := strings.SplitN(strings.TrimSpace(displayName), " ", 2)
+	first := ociEmployeeID
+	if len(parts) > 0 && parts[0] != "" {
+		first = parts[0]
+	}
+	if strings.TrimSpace(dateOfJoining) == "" {
+		return "", errors.New("date_of_joining is required to provision a payroll employee")
+	}
+	doc := map[string]any{
+		"oci_employee_id": ociEmployeeID,
+		"first_name":      first,
+		"company":         company,
+		"date_of_joining": strings.TrimSpace(dateOfJoining),
+	}
+	if strings.TrimSpace(dateOfBirth) != "" {
+		doc["date_of_birth"] = strings.TrimSpace(dateOfBirth)
+	}
+	if strings.TrimSpace(gender) != "" {
+		doc["gender"] = strings.TrimSpace(gender)
+	}
+	if len(parts) > 1 && parts[1] != "" {
+		doc["last_name"] = parts[1]
+	}
+
+	var created struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/resource/Employee", doc, &created); err != nil {
+		return "", err
+	}
+	return created.Name, nil
+}
+
+// EnsureSalaryStructureAssignment guarantees an active Salary Structure
+// Assignment covering fromDate exists for the given Frappe employee,
+// creating one bound to the company's first active salary structure when
+// missing.
+func (c *Client) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmployee, company, fromDate string) error {
+	path := fmt.Sprintf("/api/resource/Salary Structure Assignment?fields=[\"name\",\"employee\",\"salary_structure\",\"from_date\",\"docstatus\"]&filters=[[\"employee\",\"=\",\"%s\"],[\"docstatus\",\"=\",1]]", frappeEmployee)
+	var rows []struct {
+		Name            string `json:"name"`
+		Employee        string `json:"employee"`
+		SalaryStructure string `json:"salary_structure"`
+		FromDate        string `json:"from_date"`
+		Docstatus       int    `json:"docstatus"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &rows); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		// Only submitted (docstatus=1) assignments are usable for payroll;
+		// drafts and cancelled rows must not satisfy this check.
+		if row.Docstatus == 1 && row.SalaryStructure != "" && row.FromDate <= fromDate {
+			return nil
+		}
+	}
+
+	var structures []struct {
+		Name    string `json:"name"`
+		Company string `json:"company"`
+	}
+	if err := c.do(ctx, http.MethodGet, `/api/resource/Salary Structure?fields=["name","company"]&filters=[["is_active","=","Yes"]]`, nil, &structures); err != nil {
+		return err
+	}
+	structure := ""
+	for _, s := range structures {
+		if s.Company == company {
+			structure = s.Name
+			break
+		}
+	}
+	if structure == "" {
+		return errors.New("no active salary structure found in ERPNext")
+	}
+
+	doc := map[string]any{
+		"employee":         frappeEmployee,
+		"company":          company,
+		"salary_structure": structure,
+		"from_date":        fromDate,
+	}
+	var created struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/resource/Salary Structure Assignment", doc, &created); err != nil {
+		return err
+	}
+	if created.Name == "" {
+		return errors.New("frappe did not return a salary structure assignment name")
+	}
+	// A draft assignment is not usable for payroll; submit it.
+	return c.do(ctx, http.MethodPut, "/api/resource/Salary Structure Assignment/"+created.Name, map[string]any{"docstatus": 1}, &created)
 }
 
 // FinancialMetrics represents ERPNext General Ledger & Profit & Loss aggregated metrics.
@@ -503,26 +741,129 @@ type FinancialMetrics struct {
 	RunwayMonths      float64 `json:"runway_months"`
 }
 
-// GetFinancialMetrics retrieves financial P&L, burn, and cash reserves from ERPNext.
+// fetchAllPages fetches every page of a Frappe list endpoint, appending
+// limit_start/limit_page_length until a short page is returned. Frappe
+// defaults to 20 rows per page, so a single request silently truncates.
+func fetchAllPages[T any](ctx context.Context, basePath string, pageSize int, do func(context.Context, string, string, any, any) error, dest *[]T) error {
+	sep := "?"
+	if strings.Contains(basePath, "?") {
+		sep = "&"
+	}
+	for start := 0; ; start += pageSize {
+		var page []T
+		path := fmt.Sprintf("%s%slimit_start=%d&limit_page_length=%d", basePath, sep, start, pageSize)
+		if err := do(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return err
+		}
+		*dest = append(*dest, page...)
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
+// periodRange converts a "YYYY-MM" period into inclusive start/end dates.
+func periodRange(period string) (string, string, error) {
+	t, err := time.Parse("2006-01", period)
+	if err != nil {
+		return "", "", err
+	}
+	return t.Format("2006-01-02"), t.AddDate(0, 1, -1).Format("2006-01-02"), nil
+}
+
+// GetFinancialMetrics aggregates P&L, burn, and cash-reserve metrics for the
+// given period ("YYYY-MM") from ERPNext general ledger entries, classified
+// by account type.
 func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*FinancialMetrics, error) {
 	if period == "" {
 		period = time.Now().UTC().Format("2006-01")
 	}
-
-	path := fmt.Sprintf("/api/v1/erpnext/financial-metrics?period=%s", period)
-	var resp struct {
-		Data *FinancialMetrics `json:"data"`
-		*FinancialMetrics
-	}
-	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	start, end, err := periodRange(period)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get financial metrics from ERPNext: %w", err)
+		return nil, fmt.Errorf("invalid period %q: %w", period, err)
 	}
-	if resp.Data != nil {
-		return resp.Data, nil
+
+	var accounts []struct {
+		Name        string `json:"name"`
+		AccountName string `json:"account_name"`
+		AccountType string `json:"account_type"`
+		RootType    string `json:"root_type"`
 	}
-	if resp.FinancialMetrics != nil && resp.FinancialMetrics.TotalRevenue > 0 {
-		return resp.FinancialMetrics, nil
+	if err := fetchAllPages(ctx, `/api/resource/Account?fields=["name","account_name","account_type","root_type"]`, 200, c.do, &accounts); err != nil {
+		return nil, fmt.Errorf("failed to list accounts from ERPNext: %w", err)
 	}
-	return nil, errors.New("no financial metrics data returned from ERPNext")
+
+	type glRow struct {
+		Account string  `json:"account"`
+		Debit   float64 `json:"debit"`
+		Credit  float64 `json:"credit"`
+	}
+	var rows []glRow
+	path := fmt.Sprintf(`/api/resource/GL Entry?fields=["account","debit","credit"]&filters=[["posting_date","between",["%s","%s"]]]`, start, end)
+	if err := fetchAllPages(ctx, path, 200, c.do, &rows); err != nil {
+		return nil, fmt.Errorf("failed to query GL entries from ERPNext: %w", err)
+	}
+	// Cash reserves are cumulative balances through the period end, not
+	// the month's movement, so fetch all postings up to end separately.
+	var cashRows []glRow
+	cashPath := fmt.Sprintf(`/api/resource/GL Entry?fields=["account","debit","credit"]&filters=[["posting_date","<=","%s"]]`, end)
+	if err := fetchAllPages(ctx, cashPath, 200, c.do, &cashRows); err != nil {
+		return nil, fmt.Errorf("failed to query GL entries for cash reserves from ERPNext: %w", err)
+	}
+
+	byName := make(map[string]struct {
+		accountName string
+		accountType string
+		rootType    string
+	}, len(accounts))
+	for _, acct := range accounts {
+		byName[acct.Name] = struct {
+			accountName string
+			accountType string
+			rootType    string
+		}{acct.AccountName, acct.AccountType, acct.RootType}
+	}
+
+	var revenue, opex, payroll, cash float64
+	for _, row := range rows {
+		info := byName[row.Account]
+		switch info.rootType {
+		case "Income":
+			revenue += row.Credit - row.Debit
+		case "Expense":
+			expense := row.Debit - row.Credit
+			name := strings.ToLower(info.accountName)
+			if strings.Contains(name, "payroll") || strings.Contains(name, "salary") || strings.Contains(name, "employee") {
+				payroll += expense
+			} else {
+				opex += expense
+			}
+		default:
+		}
+	}
+	for _, row := range cashRows {
+		switch byName[row.Account].accountType {
+		case "Cash", "Bank":
+			cash += row.Debit - row.Credit
+		}
+	}
+
+	burn := opex + payroll
+	netProfit := revenue - burn
+	runway := 0.0
+	if burn > 0 {
+		runway = cash / burn
+	}
+
+	return &FinancialMetrics{
+		Period:            period,
+		Currency:          "USD",
+		TotalRevenue:      revenue,
+		OperatingExpenses: opex,
+		PayrollExpenses:   payroll,
+		NetProfit:         netProfit,
+		OperationalBurn:   burn,
+		CashReserves:      cash,
+		RunwayMonths:      math.Round(runway*100) / 100,
+	}, nil
 }

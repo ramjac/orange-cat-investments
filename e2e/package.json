@@ -1,0 +1,15 @@
+{
+  "name": "oci-browser-e2e",
+  "version": "1.0.0",
+  "description": "Headless Chromium Playwright E2E suite for OCI Customer and Employee Portals",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

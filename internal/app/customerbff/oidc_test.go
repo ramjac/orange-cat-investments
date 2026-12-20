@@ -642,9 +642,113 @@ func TestResolveOIDCCustomerIDPrefersUsername(t *testing.T) {
 	assert.Equal(t, "platform-cust-id", resolveOIDCCustomerID(&oidcUserInfo{
 		Subject:           "zitadel-sub",
 		PreferredUsername: "platform-cust-id",
-	}))
+	}, ""))
 	assert.Equal(t, "zitadel-sub", resolveOIDCCustomerID(&oidcUserInfo{
 		Subject:           "zitadel-sub",
 		PreferredUsername: "  ",
+	}, ""))
+}
+
+func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
+	const custUUID = "11111111-1111-7111-8111-111111111111"
+	const subUUID = "22222222-2222-7222-8222-222222222222"
+
+	cases := []struct {
+		name      string
+		claims    oidcUserInfo
+		orgDomain string
+		want      string
+	}{
+		{
+			name:      "bare UUID preferred_username with configured org domain",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID},
+			orgDomain: "oci.dev.auth.oci.local",
+			want:      custUUID,
+		},
+		{
+			name:   "bare UUID preferred_username with unconfigured org domain falls back to subject",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID},
+			want:   subUUID,
+		},
+		{
+			name:      "UUID preferred_username with configured org domain suffix",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
+			orgDomain: "oci.dev.auth.oci.local",
+			want:      custUUID,
+		},
+		{
+			name:   "UUID preferred_username with foreign domain falls back to subject",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@other.example"},
+			want:   subUUID,
+		},
+		{
+			name:      "UUID preferred_username with unconfigured domain falls back to subject",
+			claims:    oidcUserInfo{Subject: subUUID, PreferredUsername: custUUID + "@oci.dev.auth.oci.local"},
+			orgDomain: "",
+			want:      subUUID,
+		},
+		{
+			name:   "email preferred_username falls back to UUID subject",
+			claims: oidcUserInfo{Subject: subUUID, PreferredUsername: "investor@example.test"},
+			want:   subUUID,
+		},
+		{
+			name:   "non-UUID preferred_username with non-UUID subject keeps preferred_username",
+			claims: oidcUserInfo{Subject: "non-uuid-sub", PreferredUsername: "investor@example.test"},
+			want:   "investor@example.test",
+		},
+		{
+			name:   "empty preferred_username falls back to subject",
+			claims: oidcUserInfo{Subject: " " + subUUID + " ", PreferredUsername: ""},
+			want:   subUUID,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, resolveOIDCCustomerID(&tc.claims, tc.orgDomain))
+		})
+	}
+}
+
+func TestOIDCBackchannelAppliesIssuerHost(t *testing.T) {
+	var seenTokenHost, seenUserinfoHost, seenTokenProto, seenUserinfoProto string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/v2/token":
+			seenTokenHost = r.Host
+			seenTokenProto = r.Header.Get("X-Forwarded-Proto")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok-1","id_token":"id-1","token_type":"Bearer","expires_in":300}`))
+		case "/oidc/v1/userinfo":
+			seenUserinfoHost = r.Host
+			seenUserinfoProto = r.Header.Get("X-Forwarded-Proto")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sub":"11111111-1111-7111-8111-111111111111","email":"arthur@oci.local","name":"Arthur"}`))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
+	defer srv.Close()
+
+	cfg := OIDCConfig{
+		Issuer:       "https://dev.auth.oci.local",
+		APIBase:      srv.URL,
+		ClientID:     "cid",
+		ClientSecret: "csecret",
+		PublicURL:    "https://dev.customer.oci.local",
+	}
+	b := &CustomerBFF{oidcHTTPClient: srv.Client()}
+
+	tokens, err := b.exchangeOIDCCode(context.Background(), cfg, "code-1", "verifier-1", "https://dev.customer.oci.local/api/v1/customer/auth/oidc/callback")
+	require.NoError(t, err)
+	assert.Equal(t, "tok-1", tokens.AccessToken)
+	assert.Equal(t, "dev.auth.oci.local", seenTokenHost)
+	assert.Equal(t, "https", seenTokenProto)
+
+	claims, err := b.fetchOIDCUserInfo(context.Background(), cfg, tokens.AccessToken)
+	require.NoError(t, err)
+	assert.Equal(t, "arthur@oci.local", claims.Email)
+	assert.Equal(t, "dev.auth.oci.local", seenUserinfoHost)
+	assert.Equal(t, "https", seenUserinfoProto)
 }

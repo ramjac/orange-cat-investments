@@ -5,6 +5,10 @@
   "description": "On-Call Alert Watch App for Pebble, written in Embedded JavaScript targeting the RePebble Alloy runtime.",
   "private": true,
   "type": "module",
+  "scripts": {
+    "lint": "node --check src/embeddedjs/alertCore.js && node --check src/embeddedjs/main.js && node --check src/pkjs/bridge.js && node --check src/pkjs/index.js",
+    "test": "node --test src/embeddedjs/alertCore.test.js src/embeddedjs/main.test.js src/pkjs/bridge.test.js"
+  },
   "pebble": {
     "uuid": "8f3b2a1c-4e5d-6f7a-8b9c-0d1e2f3a4b5c",
     "displayName": "OCI On-Call Alerts",
@@ -12,7 +16,14 @@
     "watchapp": {
       "watchface": false
     },
+    "capabilities": [
+      "configurable"
+    ],
     "targetPlatforms": [
+      "aplite",
+      "basalt",
+      "chalk",
+      "diorite",
       "emery",
       "gabbro"
     ],

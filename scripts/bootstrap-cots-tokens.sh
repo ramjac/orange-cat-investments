@@ -342,9 +342,11 @@ bench set-config -g db_port 5432 >/dev/null
 bench set-config -g redis_cache "redis://valkey-service.oci-core.svc.cluster.local:6379" >/dev/null
 bench set-config -g redis_queue "redis://valkey-service.oci-core.svc.cluster.local:6379" >/dev/null
 bench new-site "$SITE" --db-type postgres --db-name "$DB" \
-    --db-root-username oci_admin --db-root-password "$PGPW" \
-    --admin-password "$APW" --install-app erpnext --set-default \
-    >/tmp/new-site.log 2>&1 || { tail -5 /tmp/new-site.log; exit 1; }
+--db-root-username oci_admin --db-root-password "$PGPW" \
+--admin-password "$APW" --install-app erpnext --set-default \
+>/tmp/new-site.log 2>&1 || { tail -5 /tmp/new-site.log; exit 1; }
+# The frappe-core validate_link_filters PostgreSQL incompatibility is
+# patched by install_frappe_hrms (which runs after site provisioning).
 chown -R frappe:root /home/frappe/frappe-bench/sites
 '
         echo "  Frappe site ${site} created"
@@ -495,6 +497,248 @@ PYEOF
     echo "  seeded ${out#*SEEDED } Frappe Activity Type record(s) on ${site}"
 }
 seed_frappe_activity_types "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}" "${FRAPPE_API_KEY}" "${FRAPPE_API_SECRET}"
+
+# --- 3b. Frappe HR (hrms) app + payroll master data ------------------------
+# The internal-bll payroll integration targets ERPNext HR DocTypes (Salary
+# Slip, Payroll Entry, Employee, Salary Structure Assignment). The stock
+# frappe/erpnext image does not bundle the vendor hrms app, so install it
+# idempotently and seed the payroll master records once. The seed runs
+# in-process (bench env python) so Company.insert() executes the full
+# on_update hooks (chart of accounts, cost centers, departments).
+# The gunicorn serving Frappe runs as container PID 1 with --preload; its
+# long-lived workers keep whatever module state they imported at request
+# time. After an in-place hrms install (or a container restart followed by
+# bootstrap), workers can hold a missing or partial 'hrms' module
+# (e.g. an empty namespace package left by a failed import), which surfaces
+# later as AttributeError: module 'hrms' has no attribute 'refetch_resource'
+# on Employee saves. Recycle the workers (the master, PID 1, respawns them
+# and the fresh processes import hrms cleanly via the site-packages
+# symlink). Never touch PID 1 itself: restarting it would wipe the
+# container-layer state (sites, apps, patches) that bootstrap relies on.
+recycle_frappe_workers() {
+    local deploy="$1"
+    local out
+    local rc=0
+    # shellcheck disable=SC2016 # $vars expand in the remote sh, not locally
+    out="$(kubectl exec -n oci-internal "deployment/${deploy}" -- sh -c '
+killed=0
+for p in /proc/[0-9]*/; do
+    pid=${p#/proc/}; pid=${pid%/}
+    [ "$pid" = "1" ] && continue
+    cmd=$(tr "\0" " " < "$p/cmdline" 2>/dev/null) || continue
+    case "$cmd" in
+        *gunicorn*)
+            ppid=$(awk "{print \$4}" "$p/stat" 2>/dev/null)
+            if [ "$ppid" = "1" ]; then kill "$pid" 2>/dev/null && killed=$((killed+1)); fi
+            ;;
+    esac
+done
+echo "recycled ${killed} gunicorn worker(s)"
+' 2>&1)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "WARN: gunicorn worker recycle failed on ${deploy}: ${out}" >&2
+        return 0
+    fi
+    echo "  ${out} on ${deploy}"
+}
+
+install_frappe_hrms() {
+    local deploy="$1" site="$2"
+    local has_hrms
+    # shellcheck disable=SC2016  # python source; SITE comes via env, not shell expansion
+    # The DB alone is not proof: a pod recreation can drop the writable
+    # layer (apps/hrms, patched frappe core) while the DB still has the
+    # installed DocTypes. Require the on-disk app and the PostgreSQL
+    # patch marker too, so a lost layer triggers a reinstall.
+    has_hrms="$(kubectl exec -n oci-internal "deployment/${deploy}" -- \
+        env SITE="${site}" sh -c '
+test -d /home/frappe/frappe-bench/apps/hrms || { echo no; exit 0; }
+grep -q "isinstance(link_filters_value, str)" /home/frappe/frappe-bench/apps/frappe/frappe/core/doctype/doctype/doctype.py 2>/dev/null || { echo no; exit 0; }
+cd /home/frappe/frappe-bench/sites
+/home/frappe/frappe-bench/env/bin/python -c "
+import frappe, os
+frappe.init(site=os.environ[\"SITE\"])
+frappe.connect()
+print(\"yes\" if frappe.db.exists(\"DocType\", \"Salary Slip\") else \"no\")
+" 2>/dev/null || echo no')"
+    if [[ "${has_hrms}" == "yes" ]]; then
+        echo "  hrms app already installed on ${site}"
+        recycle_frappe_workers "${deploy}"
+        return 0
+    fi
+
+    echo "  installing frappe/hrms (version-15) on ${deploy}..."
+    local out
+    local rc=0
+    # shellcheck disable=SC2016  # $SITE expands in the pod's sh
+    out="$(kubectl exec -i -n oci-internal "deployment/${deploy}" -- \
+        env SITE="${site}" sh -c '
+set -e
+cd /home/frappe/frappe-bench
+if [ ! -d apps/hrms ]; then
+    bench get-app https://github.com/frappe/hrms --branch version-15 --skip-assets >/tmp/hrms-get.log 2>&1 || { tail -15 /tmp/hrms-get.log; exit 1; }
+    chown -R frappe:root apps/hrms
+fi
+cat > /tmp/hrms-pg-patch.py
+/home/frappe/frappe-bench/env/bin/python /tmp/hrms-pg-patch.py
+bench --site "$SITE" install-app hrms --force >/tmp/hrms-install.log 2>&1 || { tail -15 /tmp/hrms-install.log; exit 1; }
+# The long-running gunicorn (container PID 1, --preload) has a frozen
+# sys.path: .pth files written by get-app only take effect at interpreter
+# startup. Expose the hrms package inside site-packages (live-picked-up
+# by the running workers) and drop the module-map cache so the workers
+# rebuild it with hrms.
+ln -sfn /home/frappe/frappe-bench/apps/hrms/hrms /home/frappe/frappe-bench/env/lib/python3.11/site-packages/hrms
+cd /home/frappe/frappe-bench/sites
+/home/frappe/frappe-bench/env/bin/python -c "
+import frappe
+frappe.init(site=\"$SITE\")
+frappe.connect()
+cache = frappe.cache()
+cache.delete_value(\"app_modules\")
+cache.delete_value(\"installed_app_modules\")
+"
+cd /home/frappe/frappe-bench
+chown -R frappe:root /home/frappe/frappe-bench/sites
+echo "HRMS_INSTALLED"
+' 2>&1 < "${SCRIPT_DIR}/frappe-hrms-postgres-patch.py")" || rc=$?
+    if [[ "${out}" != *"HRMS_INSTALLED"* ]]; then
+        echo "ERROR: hrms install failed on ${deploy}:" >&2
+        echo "${out}" >&2
+        return 1
+    fi
+    echo "  hrms app installed"
+    recycle_frappe_workers "${deploy}"
+}
+install_frappe_hrms "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}"
+
+seed_frappe_payroll_master() {
+    local deploy="$1" site="$2"
+    local pyfile out rc
+    pyfile="$(mktemp)"
+    cat > "${pyfile}" <<'PYEOF'
+import os
+
+import frappe
+
+frappe.init(site=os.environ["SITE"], sites_path="/home/frappe/frappe-bench/sites")
+frappe.connect()
+
+COMPANY = "Orange Cat Investments LLC"
+COMPONENTS = [
+    ("Base Salary", "Earning", 5000),
+    ("Federal Tax", "Deduction", 800),
+    ("Social Security", "Deduction", 400),
+]
+STRUCTURE = "OCI Standard Monthly"
+
+created = []
+
+if not frappe.db.exists("Warehouse Type", "Transit"):
+    # The setup wizard normally seeds this; Company.on_update's default
+    # warehouse "Goods In Transit" links to it, so create it first.
+    frappe.get_doc({"doctype": "Warehouse Type", "name": "Transit"}).insert(ignore_permissions=True)
+    created.append("Warehouse Type Transit")
+
+for gname in ["Female", "Male", "Other", "Transgender", "Non-Conforming"]:
+    # The setup wizard normally seeds Gender records; Employee.gender is a
+    # Link to this doctype, so payroll employee creation fails without them.
+    if not frappe.db.exists("Gender", gname):
+        frappe.get_doc({"doctype": "Gender", "gender": gname}).insert(ignore_permissions=True)
+        created.append("Gender " + gname)
+
+if not frappe.db.exists("Custom Field", {"dt": "Employee", "fieldname": "oci_employee_id"}):
+    # The Employee doctype has no built-in field to store the OCI employee
+    # ID; the payroll bridge keys EnsurePayrollEmployee lookups on this.
+    frappe.get_doc({
+        "doctype": "Custom Field",
+        "dt": "Employee",
+        "fieldname": "oci_employee_id",
+        "fieldtype": "Data",
+        "label": "OCI Employee ID",
+        "insert_after": "employee_name",
+        "read_only": 1,
+    }).insert(ignore_permissions=True)
+    created.append("Custom Field Employee.oci_employee_id")
+
+if not frappe.db.exists("Company", COMPANY):
+    frappe.get_doc({
+        "doctype": "Company",
+        "company_name": COMPANY,
+        "company_abbr": "OCI",
+        "country": "United States",
+        "default_currency": "USD",
+        "chart_of_accounts": "Standard",
+        "disabled": 0,
+    }).insert(ignore_permissions=True)
+    created.append("Company " + COMPANY)
+
+for comp, ctype, _amount in COMPONENTS:
+    if not frappe.db.exists("Salary Component", comp):
+        frappe.get_doc({
+            "doctype": "Salary Component",
+            "salary_component": comp,
+            "type": ctype,
+            "disabled": 0,
+        }).insert(ignore_permissions=True)
+        created.append("Salary Component " + comp)
+
+def build_structure():
+    return {
+        "doctype": "Salary Structure",
+        "company": COMPANY,
+        "payroll_frequency": "Monthly",
+        "salary_slip_based_on_timesheet": 0,
+        "is_active": "Yes",
+        "earnings": [
+            {"salary_component": "Base Salary", "amount": 5000},
+        ],
+        "deductions": [
+            {"salary_component": "Federal Tax", "amount": 800},
+            {"salary_component": "Social Security", "amount": 400},
+        ],
+    }
+
+if not frappe.db.exists("Salary Structure", STRUCTURE):
+    # Salary Structure autoname is "prompt": the document name must be
+    # set explicitly.
+    structure = frappe.get_doc(build_structure())
+    structure.name = STRUCTURE
+    structure.insert(ignore_permissions=True)
+    structure.submit()
+    created.append("Salary Structure " + structure.name)
+elif frappe.db.get_value("Salary Structure", STRUCTURE, "docstatus") != 1:
+    # HRMS only accepts submitted structures for salary slips; submit a
+    # draft left by an earlier run instead of leaving it unusable.
+    structure = frappe.get_doc("Salary Structure", STRUCTURE)
+    structure.flags.ignore_permissions = True
+    structure.submit()
+    created.append("Salary Structure " + STRUCTURE + " submitted")
+
+if not frappe.db.count("Account", filters={"company": COMPANY}):
+    # Company.on_update normally creates the chart of accounts on insert;
+    # re-run it once if the first pass was skipped for any reason.
+    company = frappe.get_doc("Company", COMPANY)
+    company.flags.ignore_permissions = True
+    company.run_method("on_update")
+    created.append("Company " + COMPANY + " accounts")
+
+frappe.db.commit()
+print("SEEDED " + str(len(created)))
+for item in created:
+    print("  - " + item)
+PYEOF
+    rc=0
+    out="$(kubectl exec -i -n oci-internal "deployment/${deploy}" -- \
+        env SITE="${site}" sh -c 'mkdir -p /home/frappe/logs && cd /home/frappe/frappe-bench/sites && exec /home/frappe/frappe-bench/env/bin/python -' < "${pyfile}" 2>&1)" || rc=$?
+    rm -f "${pyfile}"
+    if [[ ${rc} -ne 0 || "${out}" != *"SEEDED "* ]]; then
+        echo "ERROR: Frappe payroll master seed failed on ${site}:" >&2
+        echo "${out}" >&2
+        return 1
+    fi
+    echo "  seeded Frappe payroll master data: ${out#*SEEDED } record(s)"
+}
+seed_frappe_payroll_master "${FRAPPE_DEPLOY}" "${FRAPPE_SITE}"
 
 # --- 4. Snipe-IT users, token, deploy-pool asset ----------------------------
 echo "[4/5] Provisioning Snipe-IT machine user, token, and deploy-pool asset..."

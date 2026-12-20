@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/orange-cat-investments/oci/pkg/httputil"
 	"github.com/orange-cat-investments/oci/pkg/session"
 )
@@ -135,7 +136,7 @@ func (b *CustomerBFF) handleOIDCCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	custID := resolveOIDCCustomerID(claims)
+	custID := resolveOIDCCustomerID(claims, cfg.OrgDomain)
 	name := strings.TrimSpace(claims.Name)
 	if name == "" {
 		name = claims.Subject
@@ -196,6 +197,7 @@ func (b *CustomerBFF) exchangeOIDCCode(ctx context.Context, cfg OIDCConfig, code
 	if err != nil {
 		return nil, fmt.Errorf("failed to build token request: %w", err)
 	}
+	cfg.applyIssuerHost(req)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.SetBasicAuth(cfg.ClientID, cfg.ClientSecret)
@@ -245,6 +247,7 @@ func (b *CustomerBFF) fetchOIDCUserInfo(ctx context.Context, cfg OIDCConfig, acc
 	if err != nil {
 		return nil, fmt.Errorf("failed to build userinfo request: %w", err)
 	}
+	cfg.applyIssuerHost(req)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 
@@ -272,14 +275,36 @@ func (b *CustomerBFF) fetchOIDCUserInfo(ctx context.Context, cfg OIDCConfig, acc
 // resolveOIDCCustomerID maps the authenticated ZITADEL identity onto the
 // platform customer ID. The bootstrap seeds investor accounts with their
 // canonical platform customer ID as the ZITADEL username (exposed as the
-// OIDC preferred_username claim), so seeded investors keep their portfolios;
-// accounts without a seeded username fall back to the ZITADEL subject, which
-// is the external customer identity column in core_invest.
-func resolveOIDCCustomerID(claims *oidcUserInfo) string {
+// OIDC preferred_username claim), so seeded investors keep their portfolios.
+// A <uuid>@<domain> username is only unwrapped when the domain matches the
+// configured orgDomain exactly; any other domain falls through to the
+// subject, so an identity at a foreign domain cannot claim another
+// customer's UUID. A bare UUID username is likewise only trusted when
+// orgDomain is configured (provisioned in the BFF manifests): bootstrap
+// seeds the canonical customer ID as the username, but ZITADEL usernames
+// are unique only per organization, so an unconfigured deployment must
+// not let a bare UUID claim another customer. Accounts with a non-UUID
+// email username fall back to a UUID subject when available, and otherwise
+// preserve the username/subject.
+func resolveOIDCCustomerID(claims *oidcUserInfo, orgDomain string) string {
+	sub := strings.TrimSpace(claims.Subject)
 	if u := strings.TrimSpace(claims.PreferredUsername); u != "" {
+		if orgDomain != "" {
+			if _, err := uuid.Parse(u); err == nil {
+				return u
+			}
+		}
+		if local, domain, ok := strings.Cut(u, "@"); ok && strings.EqualFold(domain, strings.TrimSpace(orgDomain)) && orgDomain != "" {
+			if _, err := uuid.Parse(local); err == nil {
+				return local
+			}
+		}
+		if _, err := uuid.Parse(sub); err == nil {
+			return sub
+		}
 		return u
 	}
-	return claims.Subject
+	return sub
 }
 
 func (b *CustomerBFF) redirectWithAuthError(w http.ResponseWriter, r *http.Request, reason string) {

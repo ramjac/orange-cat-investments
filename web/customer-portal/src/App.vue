@@ -17,10 +17,10 @@
         {{ authError }}
       </div>
       <div style="display: flex; gap: 0.75rem; justify-content: center; margin-top: 1rem;">
-        <button class="btn-primary" style="width: auto; padding: 0.7rem 1.5rem;" @click="startOidcLogin">
+        <button data-testid="customer-oidc-login-btn" class="btn-primary" style="width: auto; padding: 0.7rem 1.5rem;" @click="startOidcLogin">
           🔐 Sign in with ZITADEL
         </button>
-        <button class="btn-secondary" style="width: auto; padding: 0.7rem 1.5rem;" @click="showRegisterModal = true">
+        <button data-testid="customer-register-btn" class="btn-secondary" style="width: auto; padding: 0.7rem 1.5rem;" @click="showRegisterModal = true">
           ✨ Register New Account
         </button>
       </div>
@@ -70,7 +70,7 @@
         <a href="https://status.oci.local" target="_blank" class="switch-persona-btn" style="text-decoration: none; color: #4ade80; display: inline-flex; align-items: center; gap: 4px;" title="Real-Time System Uptime & Status">
           🟢 Status
         </a>
-        <button class="switch-persona-btn" style="margin-right: 0.5rem;" @click="handleSignOut">
+        <button data-testid="customer-signout-btn" class="switch-persona-btn" style="margin-right: 0.5rem;" @click="handleSignOut">
           Sign Out
         </button>
       </div>
@@ -78,31 +78,31 @@
 
     <!-- Navigation Tabs -->
     <nav class="nav-tabs">
-      <button :class="['tab-btn', { active: currentTab === 'portfolio' }]" @click="currentTab = 'portfolio'">
+      <button data-testid="tab-portfolio" :class="['tab-btn', { active: currentTab === 'portfolio' }]" @click="currentTab = 'portfolio'">
         📈 Portfolio & Performance
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'stream' }]" @click="currentTab = 'stream'">
+      <button data-testid="tab-stream" :class="['tab-btn', { active: currentTab === 'stream' }]" @click="currentTab = 'stream'">
         📹 Live Habitat Stream (WebRTC)
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'trading' }]" @click="currentTab = 'trading'">
+      <button data-testid="tab-trading" :class="['tab-btn', { active: currentTab === 'trading' }]" @click="currentTab = 'trading'">
         ⚡ Active Trading & Zoomie Index
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'deposits' }]" @click="currentTab = 'deposits'">
+      <button data-testid="tab-deposits" :class="['tab-btn', { active: currentTab === 'deposits' }]" @click="currentTab = 'deposits'">
         🏦 Recurring Deposits (ACH)
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'developer' }]" @click="currentTab = 'developer'">
+      <button data-testid="tab-developer" :class="['tab-btn', { active: currentTab === 'developer' }]" @click="currentTab = 'developer'">
         🔑 API Keys & Webhooks
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'esg' }]" @click="currentTab = 'esg'">
+      <button data-testid="tab-esg" :class="['tab-btn', { active: currentTab === 'esg' }]" @click="currentTab = 'esg'">
         🌿 Feline Welfare & ESG Dashboard
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'support' }]" @click="currentTab = 'support'">
+      <button data-testid="tab-support" :class="['tab-btn', { active: currentTab === 'support' }]" @click="currentTab = 'support'">
         🎧 Support & Inquiries
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'statements' }]" @click="currentTab = 'statements'">
+      <button data-testid="tab-statements" :class="['tab-btn', { active: currentTab === 'statements' }]" @click="currentTab = 'statements'">
         📄 Statements & Tax Forms
       </button>
-      <button :class="['tab-btn', { active: currentTab === 'privacy' }]" @click="currentTab = 'privacy'">
+      <button data-testid="tab-privacy" :class="['tab-btn', { active: currentTab === 'privacy' }]" @click="currentTab = 'privacy'">
         🔒 Account & GDPR Privacy
       </button>
     </nav>
@@ -116,11 +116,11 @@
         <div class="metrics-grid">
           <div class="metric-box">
             <span class="metric-label">Total Portfolio Value</span>
-            <span class="metric-value">${{ portfolio.total_balance_usd.toLocaleString('en-US', {minimumFractionDigits: 2}) }}</span>
+            <span class="metric-value">${{ (portfolio.total_balance_usd ?? 0).toLocaleString('en-US', {minimumFractionDigits: 2}) }}</span>
           </div>
           <div class="metric-box">
             <span class="metric-label">Cash Balance</span>
-            <span class="metric-value">${{ portfolio.cash_balance_usd.toLocaleString('en-US', {minimumFractionDigits: 2}) }}</span>
+            <span class="metric-value">${{ (portfolio.cash_balance_usd ?? 0).toLocaleString('en-US', {minimumFractionDigits: 2}) }}</span>
           </div>
           <div class="metric-box">
             <span class="metric-label">Total Return (YTD)</span>
@@ -144,9 +144,9 @@
               <tr v-for="holding in portfolio.holdings" :key="holding.symbol">
                 <td><strong>{{ holding.symbol }}</strong></td>
                 <td>{{ holding.quantity }}</td>
-                <td>${{ holding.avg_price.toFixed(2) }}</td>
-                <td>${{ holding.current_price.toFixed(2) }}</td>
-                <td><strong>${{ holding.market_value.toLocaleString('en-US', {minimumFractionDigits: 2}) }}</strong></td>
+                <td>${{ ((holding.avg_price ?? holding.avg_price_usd) ?? 0).toFixed(2) }}</td>
+                <td>${{ ((holding.current_price ?? holding.current_price_usd) ?? 0).toFixed(2) }}</td>
+                <td><strong>${{ ((holding.market_value ?? holding.market_value_usd) ?? 0).toLocaleString('en-US', {minimumFractionDigits: 2}) }}</strong></td>
               </tr>
             </tbody>
           </table>
@@ -281,7 +281,7 @@
             <h3>🚀 {{ zoomieIndex.momentum_level }}</h3>
             <p>Leader: <strong>{{ zoomieIndex.feline_leader }}</strong> | Signal: <strong class="positive-text">{{ zoomieIndex.trading_signal }}</strong> ({{ zoomieIndex.recommended_multiplier }}x Multiplier)</p>
           </div>
-          <button class="btn-primary-glow" @click="executeQuickTrade">
+          <button data-testid="zoomie-pounce-btn" class="btn-primary-glow" @click="executeQuickTrade">
             🔥 1-Click Zoomie Pounce Execution
           </button>
         </div>
@@ -303,7 +303,7 @@
         <form @submit.prevent="submitOrder">
           <div class="form-group">
             <label>Symbol</label>
-            <select class="form-control" v-model="orderForm.symbol" required>
+            <select data-testid="order-symbol" class="form-control" v-model="orderForm.symbol" required>
               <option value="AAPL">AAPL — Apple Inc.</option>
               <option value="NVDA">NVDA — NVIDIA Corp.</option>
               <option value="MSFT">MSFT — Microsoft Corp.</option>
@@ -313,7 +313,7 @@
 
           <div class="form-group">
             <label>Action</label>
-            <select class="form-control" v-model="orderForm.side" required>
+            <select data-testid="order-side" class="form-control" v-model="orderForm.side" required>
               <option value="buy">BUY</option>
               <option value="sell">SELL</option>
             </select>
@@ -321,7 +321,7 @@
 
           <div class="form-group">
             <label>Quantity</label>
-            <input type="number" class="form-control" v-model.number="orderForm.quantity" min="1" required />
+            <input data-testid="order-quantity" type="number" class="form-control" v-model.number="orderForm.quantity" min="1" required />
           </div>
 
           <div class="form-group">
@@ -333,7 +333,7 @@
             </select>
           </div>
 
-          <button type="submit" class="btn-primary" :disabled="isSubmittingOrder">
+          <button data-testid="order-submit-btn" type="submit" class="btn-primary" :disabled="isSubmittingOrder">
             {{ isSubmittingOrder ? '⌛ Routing Order...' : '🚀 Submit Order' }}
           </button>
         </form>
@@ -693,6 +693,7 @@
               </div>
             </div>
             <button
+              data-testid="generate-monthly-btn"
               class="btn-primary"
               :disabled="isGeneratingMonthly"
               @click="generateMonthlyStatementWorkflow"
@@ -716,6 +717,7 @@
               </select>
             </div>
             <button
+              data-testid="generate-1099b-btn"
               class="btn-primary"
               :disabled="isGeneratingTax"
               @click="generateForm1099BWorkflow"
@@ -751,15 +753,16 @@
             <tbody>
               <tr v-for="stmt in statements" :key="stmt.statement_id">
                 <td>
-                  <span :class="['badge', stmt.statement_type === '1099_b' ? 'badge-ack' : 'badge-open']">
-                    {{ stmt.statement_type === '1099_b' ? 'FORM 1099-B' : 'MONTHLY' }}
+                  <span :class="['badge', (stmt.statement_type === 'form_1099b' || stmt.statement_type === '1099_b') ? 'badge-ack' : 'badge-open']">
+                    {{ (stmt.statement_type === 'form_1099b' || stmt.statement_type === '1099_b') ? 'FORM 1099-B' : 'MONTHLY' }}
                   </span>
                 </td>
-                <td><strong>{{ stmt.period_label }}</strong></td>
-                <td style="color: #94a3b8; font-size: 0.75rem;">{{ formatDate(stmt.created_at) }}</td>
+                <td><strong>{{ stmt.period || stmt.period_label }}</strong></td>
+                <td style="color: #94a3b8; font-size: 0.75rem;">{{ formatDate(stmt.generated_at || stmt.created_at) }}</td>
                 <td style="color: #94a3b8; font-size: 0.75rem;">{{ stmt.file_size_bytes ? (stmt.file_size_bytes / 1024).toFixed(1) + ' KB' : 'N/A' }}</td>
                 <td style="text-align: right;">
                   <button
+                    data-testid="statement-download-btn"
                     class="btn-secondary"
                     style="font-size: 0.75rem; padding: 0.3rem 0.6rem; background: #0284c7;"
                     @click="downloadStatement(stmt)"
@@ -862,6 +865,7 @@
         </div>
 
         <button
+          data-testid="gdpr-open-btn"
           class="btn-primary"
           style="background: #991b1b;"
           @click="showGDPRModal = true"
@@ -870,22 +874,23 @@
         </button>
 
         <!-- Erasure Certificate Display if created -->
-        <div v-if="erasureCertificate" style="margin-top: 1.5rem; background: var(--background-color, #0f172a); border: 1px solid #0284c7; padding: 1.25rem; border-radius: 0.5rem;">
+        <div v-if="erasureCertificate" data-testid="gdpr-certificate-card" style="margin-top: 1.5rem; background: var(--background-color, #0f172a); border: 1px solid #0284c7; padding: 1.25rem; border-radius: 0.5rem;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
             <h4 style="margin: 0; color: #38bdf8;">📜 Tamper-Evident Deletion Certificate</h4>
             <span class="badge" style="background: #0284c7; color: white;">HMAC-SHA256 VERIFIED</span>
           </div>
           <div style="display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.8rem;">
-            <div>Certificate ID: <code class="code-font">{{ erasureCertificate.certificate_id }}</code></div>
-            <div>Issued At: <strong>{{ formatDate(erasureCertificate.issued_at) }}</strong></div>
-            <div>Scrubbed Entities: <span class="activity-chip">{{ erasureCertificate.entities_affected?.join(', ') }}</span></div>
+            <div>Certificate ID: <code data-testid="gdpr-certificate-id" class="code-font">{{ erasureCertificate.certificate_id }}</code></div>
+            <div>Issued At: <strong>{{ formatDate(erasureCertificate.erasure_timestamp || erasureCertificate.issued_at) }}</strong></div>
+            <div>Scrubbed Entities: <span class="activity-chip">{{ (erasureCertificate.tables_scrubbed || erasureCertificate.entities_affected || []).join(', ') }}</span></div>
             <div>Cryptographic Signature:</div>
             <code class="code-font" style="font-size: 0.75rem; color: #6ee7b7; word-break: break-all; background: #020617; padding: 0.4rem; border-radius: 0.25rem;">
-              {{ erasureCertificate.hmac_signature }}
+              {{ erasureCertificate.digital_signature || erasureCertificate.hmac_signature }}
             </code>
           </div>
           <div style="margin-top: 1rem; display: flex; justify-content: flex-end;">
             <button
+              data-testid="gdpr-cert-download-btn"
               class="btn-secondary"
               style="background: #0284c7; font-size: 0.8rem; padding: 0.5rem 1rem;"
               @click="downloadGDPRCertificate(erasureCertificate.certificate_id)"
@@ -946,6 +951,7 @@
         <div style="background: var(--background-color, #0f172a); padding: 1rem; border-radius: 0.5rem; border: 1px solid #334155; margin-bottom: 1rem; font-size: 0.85rem;">
           <p style="margin: 0 0 0.5rem 0; color: #94a3b8;">To prevent accidental data loss, please type <strong style="color: #f87171;">DELETE</strong> to confirm:</p>
           <input
+            data-testid="gdpr-confirm-input"
             v-model="gdprConfirmText"
             class="form-control"
             placeholder="Type DELETE to confirm"
@@ -956,6 +962,7 @@
         <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
           <button type="button" class="btn-secondary" @click="showGDPRModal = false">Cancel</button>
           <button
+            data-testid="gdpr-submit-btn"
             type="button"
             class="btn-primary"
             style="background: #991b1b; width: auto; padding: 0.6rem 1.25rem;"
@@ -999,17 +1006,17 @@
       <form @submit.prevent="handleRegisterCustomer" style="display: flex; flex-direction: column; gap: 0.85rem;">
         <div class="form-group" style="margin: 0;">
           <label>Legal Full Name *</label>
-          <input v-model="registerForm.full_name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
+          <input data-testid="register-fullname" v-model="registerForm.full_name" required class="form-control" placeholder="e.g. Arthur Pendelton" />
         </div>
 
         <div class="form-group" style="margin: 0;">
           <label>Email Address *</label>
-          <input v-model="registerForm.email" type="email" required class="form-control" placeholder="e.g. arthur@investor.com" />
+          <input data-testid="register-email" v-model="registerForm.email" type="email" required class="form-control" placeholder="e.g. arthur@investor.com" />
         </div>
 
         <div class="form-group" style="margin: 0;">
           <label>Password (NIST 800-63B standard) *</label>
-          <input v-model="registerForm.password" type="password" required class="form-control" placeholder="At least 8 chars, mixed case, number, symbol" />
+          <input data-testid="register-password" v-model="registerForm.password" type="password" required class="form-control" placeholder="At least 8 chars, mixed case, number, symbol" />
           <div style="display: flex; gap: 0.5rem; margin-top: 0.35rem; align-items: center; font-size: 0.75rem;">
             <span style="color: #94a3b8;">Strength:</span>
             <span :style="{ color: passwordStrengthColor, fontWeight: 'bold' }">{{ passwordStrengthLabel }}</span>
@@ -1045,7 +1052,7 @@
 
         <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 0.5rem;">
           <button type="button" class="btn-secondary" @click="showRegisterModal = false">Cancel</button>
-          <button type="submit" class="btn-primary" :disabled="isRegistering || !isPasswordValid" style="width: auto; padding: 0.6rem 1.25rem;">
+          <button data-testid="register-submit-btn" type="submit" class="btn-primary" :disabled="isRegistering || !isPasswordValid" style="width: auto; padding: 0.6rem 1.25rem;">
             {{ isRegistering ? 'Creating Account...' : '🚀 Create Account' }}
           </button>
         </div>
@@ -1053,13 +1060,22 @@
     </div>
   </div>
 
-  <div v-if="toastMessage" class="alert-toast">
+  <div v-if="toastMessage" data-testid="toast-banner" class="alert-toast">
     {{ toastMessage }}
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import {
+  readCsrfCookie as readCustomerCsrfCookie,
+  generateIdempotencyKey,
+  isPasswordValid as checkPasswordPolicy,
+  normalizeStatements,
+  extractErasureCertificate,
+  buildMonthlyStatementPayload,
+  buildForm1099BPayload,
+} from './lib/api.js';
 
 // Auth state (README 7.53): ZITADEL OIDC is the exclusive sign-in path.
 // The browser only ever holds the opaque __Host-customer-session cookie;
@@ -1243,10 +1259,7 @@ const gdprConfirmText = ref('');
 const isErasingData = ref(false);
 const erasureCertificate = ref(null);
 
-const isPasswordValid = computed(() => {
-  const p = registerForm.value.password || '';
-  return p.length >= 8 && /[A-Z]/.test(p) && /[a-z]/.test(p) && /[0-9]/.test(p) && /[^A-Za-z0-9]/.test(p);
-});
+const isPasswordValid = computed(() => checkPasswordPolicy(registerForm.value.password));
 
 const passwordStrengthPct = computed(() => {
   const p = registerForm.value.password || '';
@@ -1488,8 +1501,7 @@ const userInitials = computed(() => {
 });
 
 function readCsrfCookie() {
-  const match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : '';
+  return readCustomerCsrfCookie(typeof document !== 'undefined' ? document.cookie : '');
 }
 
 // checkSession resolves the opaque session cookie against the BFF. The
@@ -1691,17 +1703,6 @@ async function fetchTickerData() {
       }
     }
   } catch (e) {}
-}
-
-function generateIdempotencyKey() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
 }
 
 async function executeQuickTrade() {
@@ -2005,10 +2006,10 @@ async function submitTicketComment() {
 
 async function fetchStatements() {
   try {
-    const res = await fetch('/api/v1/customer/statements');
+    const res = await fetch('/api/v1/customer/statements', { credentials: 'same-origin' });
     if (res.ok) {
       const data = await res.json();
-      statements.value = data.items || [];
+      statements.value = normalizeStatements(data);
     }
   } catch (e) {}
 }
@@ -2018,15 +2019,12 @@ async function generateMonthlyStatementWorkflow() {
   try {
     const res = await fetch('/api/v1/customer/statements/generate', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken.value
       },
-      body: JSON.stringify({
-        type: 'monthly',
-        period_month: parseInt(statementMonth.value),
-        period_year: parseInt(statementYear.value)
-      })
+      body: JSON.stringify(buildMonthlyStatementPayload(statementMonth.value, statementYear.value))
     });
     if (res.ok) {
       const created = await res.json();
@@ -2048,14 +2046,12 @@ async function generateForm1099BWorkflow() {
   try {
     const res = await fetch('/api/v1/customer/statements/generate', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken.value
       },
-      body: JSON.stringify({
-        type: '1099_b',
-        tax_year: parseInt(taxYear.value)
-      })
+      body: JSON.stringify(buildForm1099BPayload(taxYear.value))
     });
     if (res.ok) {
       const created = await res.json();
@@ -2205,7 +2201,7 @@ async function handleGDPRErasureWorkflow() {
     });
     if (res.ok) {
       const data = await res.json();
-      erasureCertificate.value = data;
+      erasureCertificate.value = extractErasureCertificate(data);
       showGDPRModal.value = false;
       gdprConfirmText.value = '';
       showToast('GDPR Erasure completed. Personal data permanently scrubbed.');

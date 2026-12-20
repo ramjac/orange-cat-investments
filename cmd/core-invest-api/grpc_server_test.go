@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	core_invest_repo "github.com/orange-cat-investments/oci/internal/repository/core_invest"
+	core_invest_svc "github.com/orange-cat-investments/oci/internal/service/core_invest"
+	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,4 +78,67 @@ func TestToProtoBacktestRun_NonJSONResultsIgnored(t *testing.T) {
 	assert.Equal(t, "bt-legacy-01", proto.RunID)
 	assert.Zero(t, proto.SharpeRatio)
 	assert.Zero(t, proto.MaxDrawdown)
+}
+
+type customerFallbackPortfolioRepo struct {
+	core_invest_repo.Repository
+	custID      string
+	portfolioID string
+}
+
+func (r *customerFallbackPortfolioRepo) GetPortfolioByCustomerID(_ context.Context, id string) (*core_invest_repo.Portfolio, error) {
+	if id == r.custID {
+		return &core_invest_repo.Portfolio{
+			PortfolioID: r.portfolioID,
+			CustomerID:  r.custID,
+			Status:      "active",
+		}, nil
+	}
+	return nil, errors.New("no rows in result set")
+}
+
+func (r *customerFallbackPortfolioRepo) GetPortfolioByID(_ context.Context, id string) (*core_invest_repo.Portfolio, error) {
+	if id == r.portfolioID {
+		return &core_invest_repo.Portfolio{
+			PortfolioID: r.portfolioID,
+			CustomerID:  r.custID,
+			Status:      "active",
+		}, nil
+	}
+	return nil, errors.New("no rows in result set")
+}
+
+func TestGetPortfolio_FallsBackToCustomerID(t *testing.T) {
+	repo := &customerFallbackPortfolioRepo{
+		Repository:  core_invest_repo.NewMockRepository(),
+		custID:      "018e0000-0000-7000-8000-000000000098",
+		portfolioID: "018f3a9a-2222-7000-8000-000000000003",
+	}
+	svc := core_invest_svc.NewService(repo)
+	srv := &CoreInvestGRPCServer{svc: svc, repo: repo}
+
+	resp, err := srv.GetPortfolio(context.Background(), &coreinvestv1.GetPortfolioRequest{
+		PortfolioID: "port-018e0000-0000-7000-8000-000000000098",
+		CustomerID:  "018e0000-0000-7000-8000-000000000098",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp.Portfolio)
+	assert.Equal(t, "018e0000-0000-7000-8000-000000000098", resp.Portfolio.CustomerID)
+	assert.Equal(t, "018f3a9a-2222-7000-8000-000000000003", resp.Portfolio.PortfolioID)
+}
+
+func TestGetPortfolio_ExplicitUnknownIDDoesNotFallBack(t *testing.T) {
+	repo := &customerFallbackPortfolioRepo{
+		Repository:  core_invest_repo.NewMockRepository(),
+		custID:      "018e0000-0000-7000-8000-000000000098",
+		portfolioID: "018f3a9a-2222-7000-8000-000000000003",
+	}
+	svc := core_invest_svc.NewService(repo)
+	srv := &CoreInvestGRPCServer{svc: svc, repo: repo}
+
+	_, err := srv.GetPortfolio(context.Background(), &coreinvestv1.GetPortfolioRequest{
+		PortfolioID: "018f3a9a-2222-7000-8000-000000000099",
+		CustomerID:  "018e0000-0000-7000-8000-000000000098",
+	})
+	require.Error(t, err)
 }

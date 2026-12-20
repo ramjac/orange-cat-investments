@@ -69,10 +69,24 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	if s.ciClient == nil {
 		return nil, status.Error(codes.Unavailable, "core-invest-api is not configured; account state unavailable for pre-trade authorization")
 	}
-	portResp, pErr := s.ciClient.GetPortfolio(ctx, &coreinvestv1.GetPortfolioRequest{PortfolioID: in.PortfolioID})
+	portResp, pErr := s.ciClient.GetPortfolio(ctx, &coreinvestv1.GetPortfolioRequest{
+		PortfolioID: in.PortfolioID,
+		CustomerID:  in.CustomerID,
+	})
 	if pErr != nil || portResp == nil || portResp.Portfolio == nil || portResp.Portfolio.Status == "" {
 		s.log().Error("pre-trade portfolio lookup failed; failing closed", "error", pErr, "portfolio_id", in.PortfolioID)
 		return nil, status.Error(codes.Unavailable, "account state unavailable for pre-trade authorization; failing closed")
+	}
+	if in.CustomerID != "" && portResp.Portfolio.CustomerID != "" && portResp.Portfolio.CustomerID != in.CustomerID {
+		s.log().Warn("pre-trade portfolio ownership mismatch; denying order",
+			"customer_id", in.CustomerID,
+			"portfolio_id", portResp.Portfolio.PortfolioID,
+		)
+		return nil, status.Error(codes.PermissionDenied, "portfolio does not belong to authenticated customer")
+	}
+	resolvedPortfolioID := in.PortfolioID
+	if portResp.Portfolio.PortfolioID != "" {
+		resolvedPortfolioID = portResp.Portfolio.PortfolioID
 	}
 	accountStatus := portResp.Portfolio.Status
 	buyingPower := portResp.Portfolio.CashBalanceUSD
@@ -138,12 +152,12 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 		}
 		s.log().Warn("OPA trading policy denied order",
 			"customer_id", in.CustomerID,
-			"portfolio_id", in.PortfolioID,
+			"portfolio_id", resolvedPortfolioID,
 			"feline_id", targetFeline,
 			"medical_hold", medicalHoldActive,
 			"reason", reason,
 		)
-		s.recordAudit(ctx, in.CustomerID, "customer", "authz.policy.denied", "trading_order", in.PortfolioID, map[string]any{
+		s.recordAudit(ctx, in.CustomerID, "customer", "authz.policy.denied", "trading_order", resolvedPortfolioID, map[string]any{
 			"policy":                 tradeDec.Policy,
 			"symbol":                 in.Symbol,
 			"side":                   in.Side,
@@ -164,7 +178,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	if s.brokerClient == nil {
 		if s.ciClient != nil {
 			res, err := s.ciClient.CreateOrder(ctx, &coreinvestv1.CreateOrderRequest{
-				PortfolioID: in.PortfolioID,
+				PortfolioID: resolvedPortfolioID,
 				Symbol:      in.Symbol,
 				Side:        in.Side,
 				Quantity:    in.Quantity,
@@ -194,7 +208,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 
 	clientOrderID := "ord-" + watermill.NewUUID()[:8]
 	brokerCtx, brokerCancel := s.withUpstreamTimeout(ctx)
-	brokerResp, err := s.brokerClient.CreateOrder(brokerCtx, in.PortfolioID, alpaca.CreateOrderRequest{
+	brokerResp, err := s.brokerClient.CreateOrder(brokerCtx, resolvedPortfolioID, alpaca.CreateOrderRequest{
 		Symbol:        in.Symbol,
 		Qty:           in.Quantity,
 		Side:          in.Side,
@@ -205,7 +219,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	})
 	brokerCancel()
 	if err != nil {
-		s.log().Error("broker order execution failed", "error", sanitizeVendorNames(err.Error()), "portfolio_id", in.PortfolioID)
+		s.log().Error("broker order execution failed", "error", sanitizeVendorNames(err.Error()), "portfolio_id", resolvedPortfolioID)
 		return nil, mapUpstreamError("broker", err)
 	}
 	recordUpstreamSuccess(ctx, "broker")
@@ -236,7 +250,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	result := &customerbllv1.ValidateAndExecuteOrderResponse{
 		OrderID:     orderID,
 		CustomerID:  in.CustomerID,
-		PortfolioID: in.PortfolioID,
+		PortfolioID: resolvedPortfolioID,
 		BrokerName:  "OCI Smart Execution Router",
 		Symbol:      in.Symbol,
 		Side:        in.Side,
@@ -250,7 +264,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	persistedViaOutbox := false
 	if s.ciClient != nil {
 		_, err := s.ciClient.CreateOrder(ctx, &coreinvestv1.CreateOrderRequest{
-			PortfolioID: in.PortfolioID,
+			PortfolioID: resolvedPortfolioID,
 			Symbol:      in.Symbol,
 			Side:        in.Side,
 			Quantity:    in.Quantity,
@@ -275,7 +289,7 @@ func (s *Server) ValidateAndExecuteOrder(ctx context.Context, in *customerbllv1.
 	// 5. Publish transactional trade_executed notification for async SMTP
 	// confirmation (Phase 11 / 7.45). Only confirmed fills qualify; mere
 	// submissions must not report executions at $0 or the limit price.
-	s.notifyOrderExecution(ctx, orderID, in.CustomerID, in.PortfolioID, in.Symbol, in.Side, in.Quantity, executedPrice, orderStatus, nowStr)
+	s.notifyOrderExecution(ctx, orderID, in.CustomerID, resolvedPortfolioID, in.Symbol, in.Side, in.Quantity, executedPrice, orderStatus, nowStr)
 
 	return result, nil
 }

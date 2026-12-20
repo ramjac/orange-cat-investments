@@ -53,11 +53,20 @@ class MaintenanceLog {
     );
   }
 
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static bool isUuid(String? value) {
+    return value != null && _uuidPattern.hasMatch(value.trim());
+  }
+
   Map<String, dynamic> toJson() {
     return {
-      'ticket_id': ticketId,
+      'client_log_id': id,
+      if (isUuid(ticketId)) 'ticket_id': ticketId!.trim(),
       'asset_id': assetId,
-      'technician_id': technicianId ?? 'emp-human-bob',
+      if (isUuid(technicianId)) 'technician_id': technicianId!.trim(),
       'qr_code_scanned': qrCodeScanned,
       'action_taken': actionTaken,
       'notes': notes,

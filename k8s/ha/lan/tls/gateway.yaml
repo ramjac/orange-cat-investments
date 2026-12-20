@@ -542,16 +542,120 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
-    - name: https-dev
+    - name: https-dev-api
       protocol: HTTPS
       port: 443
-      hostname: "*.dev.oci.local"
+      hostname: "dev.api.oci.local"
       tls:
         mode: Terminate
         certificateRefs:
           - group: ""
             kind: Secret
-            name: oci-dev-lan-tls
+            name: oci-dev-api-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-customer
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.customer.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-customer-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-customer-bff
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.customer-bff.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-customer-bff-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-employee
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.employee.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-employee-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-employee-bff
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.employee-bff.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-employee-bff-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-pebble-proxy
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.pebble-proxy.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-pebble-proxy-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-auth
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.auth.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-auth-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-s3
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.s3.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-s3-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+    - name: https-dev-mail
+      protocol: HTTPS
+      port: 443
+      hostname: "dev.mail.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-mail-lan-tls
       allowedRoutes:
         namespaces:
           from: All
@@ -578,6 +682,22 @@ spec:
           - group: ""
             kind: Secret
             name: oci-core-lan-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: GRPCRoute
+    - name: grpc-dev-tls
+      protocol: HTTPS
+      port: 8443
+      hostname: "dev.auth.oci.local"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: oci-dev-auth-grpc-lan-tls
       allowedRoutes:
         namespaces:
           from: All

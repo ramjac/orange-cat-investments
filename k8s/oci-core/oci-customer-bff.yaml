@@ -77,6 +77,8 @@ spec:
             # login still blocked in production) until they are provisioned.
             - name: ZITADEL_ISSUER
               value: "https://auth.oci.local"
+            - name: ZITADEL_ORG_DOMAIN
+              value: "auth.oci.local"
             # Server-side token/userinfo backchannel. The BFF NetworkPolicy
             # permits ZITADEL pod egress on 8080 only (not the edge gateway on
             # 443), so the browser keeps the public issuer while the BFF's

@@ -13,11 +13,10 @@ import (
 )
 
 var validIncidentCategories = map[string]bool{
-	"scratching":          true,
-	"unauthorized_perch":  true,
-	"hairball_emergency":  true,
-	"habitat_disruption":  true,
-	"medical_hold_breach": true,
+	"perch_dispute":      true,
+	"spillage":           true,
+	"unauthorized_treat": true,
+	"habitat_disruption": true,
 }
 
 func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncidentRequest) (*workforcev1.CreateIncidentResponse, error) {
@@ -28,7 +27,7 @@ func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncid
 	if category == "" {
 		category = "habitat_disruption"
 	} else if !validIncidentCategories[category] {
-		return nil, status.Error(codes.InvalidArgument, "invalid incident category: must be scratching, unauthorized_perch, hairball_emergency, habitat_disruption, or medical_hold_breach")
+		return nil, status.Error(codes.InvalidArgument, "invalid incident category: must be perch_dispute, spillage, unauthorized_treat, or habitat_disruption")
 	}
 	severity := in.Severity
 	if severity == "" {
@@ -101,13 +100,13 @@ func (s *Server) BroadcastPebbleIncidentAlert(ctx context.Context, in *internalb
 		Title:          fmt.Sprintf("[Feline Incident] %s", in.Title),
 		Body:           fmt.Sprintf("Category: %s | Description: %s", in.Category, in.Description),
 		Severity:       sev,
-		Category:       "feline_safety",
-		Source:         "workforce_incident",
+		Category:       "habitat",
+		Source:         "system",
 		AuthorUsername: "safety-monitor",
 		IsUrgent:       true,
 	})
 	if err != nil {
-		return nil, s.logDomainError("workforce-api", "CreateIncident", err)
+		return nil, s.logDomainError("ops-api", "CreateTicket", err)
 	}
 	ticketID := ""
 	if resp.Ticket != nil {

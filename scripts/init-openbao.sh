@@ -304,6 +304,13 @@ HCL
     if [[ -z "${CORE_INTERNAL_SVC_KEY}" ]]; then
         CORE_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
+    CORE_PEBBLE_GW_TOKEN="$(read_bao_kv_field "secret/oci-core/config" "PEBBLE_GATEWAY_TOKEN")"
+    if [[ -z "${CORE_PEBBLE_GW_TOKEN}" ]]; then
+        CORE_PEBBLE_GW_TOKEN=$(read_secret_key "oci-core" "oci-core-secrets" "PEBBLE_GATEWAY_TOKEN" "")
+    fi
+    if [[ -z "${CORE_PEBBLE_GW_TOKEN}" ]]; then
+        CORE_PEBBLE_GW_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
     CORE_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-core/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
         CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
@@ -354,7 +361,8 @@ HCL
         BACKUP_S3_SECRET_KEY="${INT_BACKUP_S3_SECRET}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" \
-        INTERNAL_SERVICE_KEY="${CORE_INTERNAL_SVC_KEY}"
+        INTERNAL_SERVICE_KEY="${CORE_INTERNAL_SVC_KEY}" \
+        PEBBLE_GATEWAY_TOKEN="${CORE_PEBBLE_GW_TOKEN}"
 
     # Dedicated narrow KV for the external-sim mock credentials: the
     # eso-sim-reader role is scoped to secret/external-sim/* only, so the
@@ -414,6 +422,14 @@ HCL
         echo "Provisioning a dedicated oci-dev INTERNAL_SERVICE_KEY (separate from oci-core)."
         DEV_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
+    DEV_PEBBLE_GW_TOKEN="$(read_bao_kv_field "secret/oci-dev/config" "PEBBLE_GATEWAY_TOKEN")"
+    if [[ -z "${DEV_PEBBLE_GW_TOKEN}" ]]; then
+        DEV_PEBBLE_GW_TOKEN=$(read_secret_key "oci-dev" "oci-dev-secrets" "PEBBLE_GATEWAY_TOKEN" "")
+    fi
+    if [[ -z "${DEV_PEBBLE_GW_TOKEN}" || "${DEV_PEBBLE_GW_TOKEN}" == "${CORE_PEBBLE_GW_TOKEN}" ]]; then
+        echo "Provisioning a dedicated oci-dev PEBBLE_GATEWAY_TOKEN (separate from oci-core)."
+        DEV_PEBBLE_GW_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
 
     kv_merge_put secret/oci-dev/config \
         DATABASE_URL="postgres://${DEV_PG_USER}:${DEV_PG_PASS}@postgres-dev-service.oci-dev.svc.cluster.local:5432/${DEV_PG_DB}?sslmode=disable" \
@@ -438,7 +454,8 @@ HCL
         PGBACKREST_REPO1_CIPHER_PASS="${DEV_PGBR_CIPHER}" \
         NEXTCLOUD_ADMIN_USER="${INT_NC_USER}" \
         NEXTCLOUD_ADMIN_PASS="${INT_NC_PASS}" \
-        INTERNAL_SERVICE_KEY="${DEV_INTERNAL_SVC_KEY}"
+        INTERNAL_SERVICE_KEY="${DEV_INTERNAL_SVC_KEY}" \
+        PEBBLE_GATEWAY_TOKEN="${DEV_PEBBLE_GW_TOKEN}"
 
     kv_merge_put secret/external-sim/dev \
         RABBITMQ_URL="amqp://${DEV_RMQ_USER}:${DEV_RMQ_PASS}@rabbitmq-service.oci-dev.svc.cluster.local:5672/" \

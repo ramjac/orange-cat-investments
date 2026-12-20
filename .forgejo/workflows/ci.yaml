@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - planning-next
+      - 'fix/**'
+      - 'feat/**'
   pull_request:
     branches:
       - main
@@ -25,9 +27,14 @@ jobs:
         run: |
           if ! command -v go &>/dev/null; then
             echo "Installing Go..."
-            GO_VERSION=$(cat .go-version)
+            GO_VERSION=$(awk '/^toolchain / {gsub(/^go/, "", $2); print $2; exit}' go.mod)
+            [ -z "${GO_VERSION:-}" ] && GO_VERSION=$(cat .go-version)
             curl -fsSL https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz | tar -C /usr/local -xz
             echo "/usr/local/go/bin" >> $GITHUB_PATH
+          fi
+          TOOLCHAIN=$(awk '/^toolchain / {print $2; exit}' go.mod)
+          if [ -n "${TOOLCHAIN:-}" ]; then
+            echo "GOTOOLCHAIN=${TOOLCHAIN}" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Python & Dependencies
@@ -36,6 +43,8 @@ jobs:
 
       - name: Install & Run Supply Chain SAST, Vulnerability, Linter & Secret Scanners (7.30)
         run: |
+          TOOLCHAIN=$(awk '/^toolchain / {print $2; exit}' go.mod)
+          [ -n "${TOOLCHAIN:-}" ] && export GOTOOLCHAIN="${TOOLCHAIN}"
           export PATH="$(go env GOPATH)/bin:${PATH}"
           if ! command -v govulncheck &>/dev/null; then
             go install golang.org/x/vuln/cmd/govulncheck@latest
@@ -84,7 +93,10 @@ jobs:
           else
             echo "Baseline '${BASE_BRANCH}' has no buf.yaml yet; proto breaking-change checks activate once the baseline adopts the contract config."
           fi
-          oasdiff breaking "origin/${BASE_BRANCH}:api/openapi.yaml" api/openapi.yaml
+          BASE_OPENAPI="$(mktemp /tmp/base-openapi.XXXXXX.yaml)"
+          trap 'rm -f "${BASE_OPENAPI}"' EXIT
+          git show "origin/${BASE_BRANCH}:api/openapi.yaml" > "${BASE_OPENAPI}"
+          oasdiff breaking "${BASE_OPENAPI}" api/openapi.yaml
 
       - name: Verify CI Contracts
         run: ./scripts/verify-ci-contracts.sh
@@ -128,6 +140,27 @@ jobs:
         run: |
           (cd web/customer-portal && npm ci && npm test)
           (cd web/employee-portal && npm ci && npm test)
+
+      - name: Run Pebble Companion Lint & Unit Tests
+        run: |
+          (cd embedded/pebble && npm run lint)
+          (cd embedded/pebble && npm test)
+
+      - name: Validate Playwright E2E Suite Contract
+        run: |
+          (cd e2e && npm ci && npx playwright test --list)
+
+      - name: Run Flutter Mobile Static Analysis & Unit Tests
+        run: |
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqlite3-0 libsqlite3-dev xz-utils
+          cleanup_flutter() { rm -rf /tmp/flutter "${HOME}/.pub-cache" "${HOME}/.flutter" "${HOME}/.flutter_settings" /root/.pub-cache; }
+          trap cleanup_flutter EXIT
+          FLUTTER_URL="$(python3 -c 'import json, urllib.request; d = json.load(urllib.request.urlopen("https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json")); h = d["current_release"]["stable"]; rel = next(r for r in d["releases"] if r["hash"] == h); print(d["base_url"] + "/" + rel["archive"])')"
+          curl -fsSL "${FLUTTER_URL}" | tar -xJ -C /tmp
+          git config --global --add safe.directory /tmp/flutter
+          export PATH="/tmp/flutter/bin:${PATH}"
+          (cd mobile/flutter_app && flutter pub get && flutter analyze --no-fatal-infos && flutter test)
 
   deploy-oci-dev:
     name: Deploy Staging Build to oci-dev
@@ -258,7 +291,15 @@ jobs:
 
           kubectl apply -f k8s/external-sim/network-policies.yaml
           kubectl apply -f k8s/external-sim/http-routes.yaml
+          kubectl apply -f k8s/external-sim/external-secrets.yaml || true
           kubectl apply -f k8s/external-sim/cosign-pub-configmap.yaml
+          kubectl apply -f k8s/external-sim/cosign-pub-dev-configmap.yaml
+          if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
+            echo "${COSIGN_PRIVATE_KEY}" > /tmp/cosign-dev.key
+            chmod 600 /tmp/cosign-dev.key
+            COSIGN_KEY_FILE=/tmp/cosign-dev.key ./scripts/generate-cosign-sim-key.sh --sync-dev
+            rm -f /tmp/cosign-dev.key
+          fi
           kubectl apply -f k8s/external-sim/mock-hardware-dev.yaml
           kubectl set image deployment/mock-hardware-dev mock-hardware-dev=localhost:32000/mock-hardware:sha-${COMMIT_SHA} -n external-sim
           kubectl rollout status deployment/mock-hardware-dev -n external-sim --timeout=120s
@@ -286,25 +327,80 @@ jobs:
         run: |
           if ! command -v go &>/dev/null; then
             echo "Installing Go..."
-            GO_VERSION=$(cat .go-version)
+            GO_VERSION=$(awk '/^toolchain / {gsub(/^go/, "", $2); print $2; exit}' go.mod)
+            [ -z "${GO_VERSION:-}" ] && GO_VERSION=$(cat .go-version)
             curl -fsSL https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz | tar -C /usr/local -xz
             echo "/usr/local/go/bin" >> $GITHUB_PATH
           fi
+          TOOLCHAIN=$(awk '/^toolchain / {print $2; exit}' go.mod)
+          if [ -n "${TOOLCHAIN:-}" ]; then
+            echo "GOTOOLCHAIN=${TOOLCHAIN}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure LAN CA Trust & Dev Fixtures for oci-dev
+        run: |
+          set -euo pipefail
+          if [ -f /data/kubeconfig ]; then
+            export KUBECONFIG=/data/kubeconfig
+            echo "KUBECONFIG=/data/kubeconfig" >> "${GITHUB_ENV}"
+          fi
+          if ! command -v certutil &>/dev/null || ! command -v kubectl &>/dev/null; then
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends libnss3-tools ca-certificates curl
+            if ! command -v kubectl &>/dev/null; then
+              curl -fsSL https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl -o /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl
+            fi
+          fi
+          cp k8s/ha/lan/tls/oci-lan-root-ca.crt /usr/local/share/ca-certificates/oci-lan-root-ca.crt
+          update-ca-certificates
+          echo "OCI_CA_CERT_FILE=${PWD}/k8s/ha/lan/tls/oci-lan-root-ca.crt" >> "${GITHUB_ENV}"
+          GATEWAY_IP="${OCI_INGRESS_IP:-}"
+          if [ -z "${GATEWAY_IP}" ] && command -v kubectl &>/dev/null; then
+            GATEWAY_IP="$(kubectl get svc -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=oci-edge-gateway -o jsonpath='{.items[0].status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+            if [ -z "${GATEWAY_IP}" ]; then
+              GATEWAY_IP="$(kubectl get svc -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=oci-edge-gateway -o jsonpath='{.items[0].spec.clusterIP}' 2>/dev/null || true)"
+            fi
+          fi
+          if [ -n "${GATEWAY_IP}" ]; then
+            echo "OCI_INGRESS_IP=${GATEWAY_IP}" >> "${GITHUB_ENV}"
+            printf '%s dev.api.oci.local dev.customer.oci.local dev.employee.oci.local dev.auth.oci.local dev.pebble-proxy.oci.local dev.mail.oci.local forgejo.oci.local broker-api-dev.sim.oci.local data-api-dev.sim.oci.local bank-api-dev.sim.oci.local plaid-api-dev.sim.oci.local\n' "${GATEWAY_IP}" >> /etc/hosts
+          fi
+          ./scripts/provision-e2e-identities.sh --out "${PWD}/e2e-credentials.json"
+          echo "E2E_CREDENTIALS_FILE=${PWD}/e2e-credentials.json" >> "${GITHUB_ENV}"
+          kubectl -n oci-dev exec postgres-dev-0 -c postgres -- sh -c 'psql -U "${POSTGRES_USER:-oci_admin}" -d "${POSTGRES_DB:-oci_db}" -c "UPDATE core_invest.investment_portfolios SET status = '\''active'\'', cash_balance_usd = 15400.00, total_balance_usd = 85200.00 WHERE portfolio_id = '\''018f3a9a-2222-7000-8000-000000000003'\'';"' >/dev/null
+          kubectl -n oci-dev exec deploy/valkey -c valkey -- valkey-cli FLUSHDB >/dev/null
+
+      - name: Run Playwright Full-Stack Browser E2E Gate against oci-dev
+        run: |
+          set -euo pipefail
+          (cd e2e && npm ci && npx playwright install chromium && E2E_USE_PROXY=0 E2E_INSECURE_TLS=0 npx playwright test)
 
       - name: Run Full Persona Live Simulation Suite against oci-dev
         run: |
-          STAGING_URL="${STAGING_URL:-http://dev.api.oci.local}"
-          echo "Executing automated live simulation against oci-dev endpoints (${STAGING_URL})..."
+          set -euo pipefail
+          ./scripts/provision-forgejo-sim-tokens.sh "${PWD}/forgejo-sim-tokens.json"
+          kubectl -n oci-dev exec postgres-dev-0 -c postgres -- sh -c 'psql -U "${POSTGRES_USER:-oci_admin}" -d "${POSTGRES_DB:-oci_db}" -c "UPDATE core_invest.investment_portfolios SET status = '\''active'\'', cash_balance_usd = 15400.00, total_balance_usd = 85200.00 WHERE portfolio_id = '\''018f3a9a-2222-7000-8000-000000000003'\'';"' >/dev/null
+          kubectl -n oci-dev exec deploy/valkey -c valkey -- valkey-cli FLUSHDB >/dev/null
+          STAGING_URL="${STAGING_URL:-https://dev.api.oci.local}"
+          CUST_STAGING_URL="${CUST_STAGING_URL:-https://dev.api.oci.local}"
+          FORGEJO_STAGING_URL="${FORGEJO_STAGING_URL:-https://forgejo.oci.local}"
+          BROKER_STAGING_URL="${BROKER_STAGING_URL:-https://broker-api-dev.sim.oci.local}"
+          BANK_STAGING_URL="${BANK_STAGING_URL:-https://bank-api-dev.sim.oci.local}"
+          MAILPIT_STAGING_URL="${MAILPIT_STAGING_URL:-https://dev.mail.oci.local}"
+          SIM_TOKENS_FILE="${SIM_TOKENS_FILE:-forgejo-sim-tokens.json}"
+          echo "Executing automated live simulation against oci-dev HTTPS endpoints (${STAGING_URL})..."
           if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
             COSIGN_KEY_FILE="$(mktemp)"
             export COSIGN_KEY_FILE
             export COSIGN_PASSWORD="${COSIGN_PASSWORD:-}"
             echo "${COSIGN_PRIVATE_KEY}" > "${COSIGN_KEY_FILE}"
             chmod 600 "${COSIGN_KEY_FILE}"
-            trap 'rm -f "${COSIGN_KEY_FILE}"' EXIT
+            trap 'rm -f "${COSIGN_KEY_FILE}" "${PWD}/e2e-credentials.json" "${PWD}/forgejo-sim-tokens.json"' EXIT
+          else
+            ./scripts/generate-cosign-sim-key.sh --sync-dev
+            export COSIGN_KEY_FILE="${PWD}/.cosign-sim.key"
+            trap 'rm -f "${PWD}/e2e-credentials.json" "${PWD}/forgejo-sim-tokens.json"' EXIT
           fi
-          go run ./simulation/cmd/simulator -mode live -bff-url "${STAGING_URL}" -cust-bff-url "${STAGING_URL}" || \
-          (echo "Simulation regression detected in oci-dev! Halting production promotion gate." && exit 1)
+          go run ./simulation/cmd/simulator -mode live -bff-url "${STAGING_URL}" -cust-bff-url "${CUST_STAGING_URL:-https://dev.api.oci.local}" -forgejo-url "${FORGEJO_STAGING_URL:-https://forgejo.oci.local}" -broker-url "${BROKER_STAGING_URL:-https://broker-api-dev.sim.oci.local}" -bank-url "${BANK_STAGING_URL:-https://bank-api-dev.sim.oci.local}" -mailpit-url "${MAILPIT_STAGING_URL:-https://dev.mail.oci.local}" -tokens-file "${SIM_TOKENS_FILE:-forgejo-sim-tokens.json}" -ca-cert "${OCI_CA_CERT_FILE:-k8s/ha/lan/tls/oci-lan-root-ca.crt}" || (echo "Simulation regression detected in oci-dev! Halting production promotion gate." && exit 1)
 
   promote-oci-core:
     name: Gated Production Promotion to oci-core

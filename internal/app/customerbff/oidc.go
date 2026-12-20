@@ -42,6 +42,12 @@ type OIDCConfig struct {
 	PublicURL string
 	// Scopes requested at the authorize endpoint (default "openid profile email").
 	Scopes string
+	// OrgDomain is the ZITADEL organization domain (e.g. the org primary
+	// domain). A UUID preferred_username is only unwrapped from a
+	// <uuid>@<domain> form when the domain matches this value exactly;
+	// when empty, no suffix is ever stripped. This prevents an identity
+	// at a foreign domain from claiming another customer's UUID.
+	OrgDomain string
 
 	// Endpoint path overrides (rarely needed; defaults target ZITADEL v2's
 	// OIDC surface: /oauth/v2/authorize, /oauth/v2/token, /oidc/v1/userinfo,
@@ -127,6 +133,23 @@ func (c OIDCConfig) tokenURL() string {
 // backchannel (in-cluster APIBase when configured, else the public issuer).
 func (c OIDCConfig) userinfoURL() string {
 	return c.apiBase() + c.userinfoPath()
+}
+
+// applyIssuerHost sets the HTTP Host (and X-Forwarded-Proto) header to the
+// configured public Issuer host when backchannel calls traverse the internal
+// APIBase service URL, so ZITADEL routes virtual-host OIDC requests properly.
+func (c OIDCConfig) applyIssuerHost(req *http.Request) {
+	if strings.TrimSpace(c.APIBase) == "" || strings.TrimSpace(c.Issuer) == "" {
+		return
+	}
+	u, err := url.Parse(c.issuerBase())
+	if err != nil || u.Host == "" {
+		return
+	}
+	req.Host = u.Host
+	if u.Scheme != "" {
+		req.Header.Set("X-Forwarded-Proto", u.Scheme)
+	}
 }
 
 // endSessionURL builds the RP-initiated logout URL. ZITADEL requires the

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -290,11 +291,55 @@ func (h *WorkforceHandler) getSalarySlip(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp.SalarySlip)
 }
 
+func validEmployeeID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, c := range id {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (h *WorkforceHandler) processPayrollRun(w http.ResponseWriter, r *http.Request) {
-	var pe frappe.PayrollEntry
-	if err := json.NewDecoder(r.Body).Decode(&pe); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
+	}
+	var pe frappe.PayrollEntry
+	if err := json.Unmarshal(body, &pe); err != nil {
+		// PayrollEntry.Employees is input-only (json:"-"), while the
+		// child-table field also uses the "employees" JSON key, so a
+		// plain string-ID list fails to decode. Extract it first.
+		var raw map[string]json.RawMessage
+		if jerr := json.Unmarshal(body, &raw); jerr != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
+		var employeeIDs []string
+		if v, ok := raw["employees"]; ok {
+			if jerr := json.Unmarshal(v, &employeeIDs); jerr != nil {
+				writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+				return
+			}
+			delete(raw, "employees")
+		}
+		restored, merr := json.Marshal(raw)
+		if merr != nil || json.Unmarshal(restored, &pe) != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
+		pe.Employees = employeeIDs
+	}
+	for _, id := range pe.Employees {
+		if !validEmployeeID(id) {
+			writeError(w, http.StatusBadRequest, "invalid employee id: "+id)
+			return
+		}
 	}
 
 	sess := session.EmployeeFromContext(r.Context())

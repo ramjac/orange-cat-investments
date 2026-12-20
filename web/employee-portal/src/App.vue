@@ -16,19 +16,19 @@
       <p class="subtext">Sign in with your OCI employee identity (Forgejo).</p>
       <div v-if="authError" class="auth-error-banner" role="alert">{{ authError }}</div>
       <div class="auth-gate-actions">
-        <button class="btn-primary" @click="startForgejoLogin">🔐 Sign in with Forgejo</button>
-        <button class="btn-secondary" @click="showCredentialLogin = !showCredentialLogin">🔑 Username &amp; Password</button>
+        <button data-testid="employee-forgejo-login-btn" class="btn-primary" @click="startForgejoLogin">🔐 Sign in with Forgejo</button>
+        <button data-testid="employee-cred-toggle-btn" class="btn-secondary" @click="showCredentialLogin = !showCredentialLogin">🔑 Username &amp; Password</button>
       </div>
       <form v-if="showCredentialLogin" class="auth-credential-form" @submit.prevent="submitCredentialLogin">
         <div class="form-group">
           <label>Forgejo Username</label>
-          <input type="text" class="form-control" v-model="credentialForm.username" autocomplete="username" required />
+          <input data-testid="employee-cred-username" type="text" class="form-control" v-model="credentialForm.username" autocomplete="username" required />
         </div>
         <div class="form-group">
           <label>Password</label>
-          <input type="password" class="form-control" v-model="credentialForm.password" autocomplete="current-password" required />
+          <input data-testid="employee-cred-password" type="password" class="form-control" v-model="credentialForm.password" autocomplete="current-password" required />
         </div>
-        <button type="submit" class="btn-primary" :disabled="isCredentialLoginPending">
+        <button data-testid="employee-cred-submit-btn" type="submit" class="btn-primary" :disabled="isCredentialLoginPending">
           {{ isCredentialLoginPending ? '⌛ Signing in…' : 'Sign In' }}
         </button>
       </form>
@@ -58,7 +58,7 @@
           <h4>{{ session?.name || 'OCI Employee' }}</h4>
           <span>{{ session?.role || 'staff' }}{{ session?.department ? ' · ' + session.department : '' }}</span>
         </div>
-        <button class="sign-out-btn" @click="handleSignOut">Sign Out</button>
+        <button data-testid="employee-signout-btn" class="sign-out-btn" @click="handleSignOut">Sign Out</button>
       </div>
     </header>
 
@@ -106,7 +106,7 @@
     </div>
 
     <!-- Real-Time Pub/Sub Workplace Incident Alert Banner -->
-    <div v-if="activeEmergencyAlert" class="emergency-alert-banner" :class="activeEmergencyAlert.severity" role="alert" aria-live="assertive">
+    <div v-if="activeEmergencyAlert" data-testid="emergency-alert-banner" class="emergency-alert-banner" :class="activeEmergencyAlert.severity" role="alert" aria-live="assertive">
       <div class="alert-content">
         <span class="alert-icon">🚨</span>
         <div class="alert-text">
@@ -120,7 +120,7 @@
         </div>
       </div>
       <div class="alert-actions">
-        <button class="btn-alert-ack" @click="acknowledgeEmergencyAlert">✓ Acknowledge</button>
+        <button data-testid="emergency-alert-ack-btn" class="btn-alert-ack" @click="acknowledgeEmergencyAlert">✓ Acknowledge</button>
         <button class="btn-alert-view" @click="currentTab = 'incidents'">View Registry</button>
         <button class="btn-alert-dismiss" @click="dismissEmergencyAlert">✕</button>
       </div>
@@ -129,6 +129,7 @@
     <!-- Navigation Tabs -->
     <nav class="nav-tabs">
       <button
+        data-testid="tab-care"
         :class="['tab-btn', { active: currentTab === 'care' }]"
         @click="currentTab = 'care'"
       >
@@ -153,12 +154,14 @@
         📁 Knowledge Base & Intranet
       </button>
       <button
+        data-testid="tab-timesheets"
         :class="['tab-btn', { active: currentTab === 'timesheets' }]"
         @click="currentTab = 'timesheets'"
       >
         ⏱️ Timesheets & Attendance
       </button>
       <button
+        data-testid="tab-payroll"
         :class="['tab-btn', { active: currentTab === 'payroll' }]"
         @click="currentTab = 'payroll'"
       >
@@ -183,12 +186,14 @@
         📋 Review Cycles & Assessments
       </button>
       <button
+        data-testid="tab-vhr"
         :class="['tab-btn', { active: currentTab === 'vhr' }]"
         @click="currentTab = 'vhr'"
       >
         🩺 Electronic Veterinary Health Records (VHR)
       </button>
       <button
+        data-testid="tab-incidents"
         :class="['tab-btn', { active: currentTab === 'incidents' }]"
         @click="currentTab = 'incidents'"
       >
@@ -232,13 +237,14 @@
           <span class="feline-id-badge">ID: {{ selectedFelineId }}</span>
         </div>
 
-        <div :class="['hold-banner', currentSchedule.emergency_medical_hold ? 'active' : 'inactive']">
+        <div data-testid="medical-hold-banner" :class="['hold-banner', currentSchedule.emergency_medical_hold ? 'active' : 'inactive']">
           <div>
             <strong>Emergency Medical Trading Hold: </strong>
             <span v-if="currentSchedule.emergency_medical_hold">🚨 ACTIVE (Trading Triggers Paused)</span>
             <span v-else>✅ INACTIVE (Trading Active)</span>
           </div>
           <button
+            data-testid="medical-hold-toggle-btn"
             :class="['hold-toggle-btn', currentSchedule.emergency_medical_hold ? 'btn-deactivate' : 'btn-activate']"
             @click="toggleMedicalHold"
           >
@@ -277,7 +283,7 @@
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn-primary">💾 Save Care Schedule</button>
+            <button data-testid="save-care-schedule-btn" type="submit" class="btn-primary">💾 Save Care Schedule</button>
           </div>
         </form>
       </div>
@@ -326,7 +332,7 @@
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn-primary">💾 Save VHR Clinical Chart</button>
+            <button data-testid="vhr-submit-btn" type="submit" class="btn-primary">💾 Save VHR Clinical Chart</button>
           </div>
         </form>
       </div>
@@ -412,7 +418,7 @@
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn-primary">🚨 Log Incident Report</button>
+            <button data-testid="incident-submit-btn" type="submit" class="btn-primary">🚨 Log Incident Report</button>
           </div>
         </form>
       </div>
@@ -619,7 +625,7 @@
           </div>
 
           <div class="form-actions">
-            <button type="submit" class="btn-primary" :disabled="isSubmittingTimesheet">
+            <button data-testid="timesheet-submit-btn" type="submit" class="btn-primary" :disabled="isSubmittingTimesheet">
               {{ isSubmittingTimesheet ? '⌛ Logging Shift...' : '⏱️ Submit Timesheet' }}
             </button>
           </div>
@@ -719,7 +725,7 @@
         <div style="margin-top: 1.5rem;">
           <h4>🏢 HR Payroll Entry Run</h4>
           <p class="subtext">Execute automated monthly payroll run for all active staff and care personnel.</p>
-          <button class="btn-primary" style="width: 100%;" :disabled="isExecutingPayrollRun" @click="executePayrollRun">
+          <button data-testid="payroll-run-btn" class="btn-primary" style="width: 100%;" :disabled="isExecutingPayrollRun" @click="executePayrollRun">
             {{ isExecutingPayrollRun ? '⌛ Processing Payroll...' : '💸 Execute Monthly Payroll Run' }}
           </button>
         </div>
@@ -2594,7 +2600,7 @@
       </div>
     </div>
 
-    <div v-if="toastMessage" class="alert-toast">
+    <div v-if="toastMessage" data-testid="toast-banner" class="alert-toast">
       {{ toastMessage }}
     </div>
   </div>
@@ -2602,6 +2608,12 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import {
+  MUTATING_METHODS,
+  readCsrfCookie as readEmployeeCsrfCookie,
+  normalizeCareSchedule,
+  parseIncidentEvent,
+} from './lib/api.js';
 
 // Auth state (README 7.54): Forgejo is the exclusive employee sign-in path —
 // OAuth2 Authorization Code redirect or credential login. The browser only
@@ -2616,7 +2628,9 @@ const isCredentialLoginPending = ref(false);
 const credentialForm = ref({ username: '', password: '' });
 const csrfToken = ref('');
 
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+function readCsrfCookie() {
+  return readEmployeeCsrfCookie(typeof document !== 'undefined' ? document.cookie : '');
+}
 
 const userInitials = computed(() => {
   const name = (session.value && session.value.name) || '';
@@ -2625,14 +2639,6 @@ const userInitials = computed(() => {
   if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 });
-
-function readCsrfCookie() {
-  const match = document.cookie.match(/(?:^|;\s*)employee_csrf_token=([^;]+)/);
-  if (match) return decodeURIComponent(match[1]);
-  const hostMatch = document.cookie.match(/(?:^|;\s*)__Host-employee-csrf-token=([^;]+)/);
-  if (hostMatch) return decodeURIComponent(hostMatch[1]);
-  return '';
-}
 
 async function ensureCsrfToken() {
   if (csrfToken.value) return csrfToken.value;
@@ -3044,27 +3050,8 @@ async function submitOffboardingEngine() {
   }
 }
 
-const selectedFelineId = ref('emp-feline-garfield');
-const schedules = ref({
-  'emp-feline-garfield': {
-    schedule_id: 'cs-garfield-01',
-    feline_id: 'emp-feline-garfield',
-    dietary_plan: 'High-protein salmon pate & prescription kibble',
-    feeding_times: ['08:00 AM', '12:00 PM', '06:00 PM'],
-    special_medical_needs: 'Daily joint vitamin supplement with morning feeding',
-    preferred_perch_zone: 'Alpha Perch Suite - Zone 1',
-    emergency_medical_hold: false
-  },
-  'emp-feline-barneby': {
-    schedule_id: 'cs-barneby-01',
-    feline_id: 'emp-feline-barneby',
-    dietary_plan: 'Grain-free organic turkey pate',
-    feeding_times: ['07:30 AM', '05:30 PM'],
-    special_medical_needs: 'Hydration fountain monitoring',
-    preferred_perch_zone: 'Perch Zone B - West Tower',
-    emergency_medical_hold: false
-  }
-});
+const selectedFelineId = ref('');
+const schedules = ref({});
 
 const newTimeInput = ref('');
 const toastMessage = ref('');
@@ -3365,7 +3352,8 @@ function initIncidentSSE() {
     incidentEventSource = new EventSource('/api/v1/employee/incidents/stream');
     incidentEventSource.addEventListener('incident', (event) => {
       try {
-        const payload = JSON.parse(event.data);
+        const payload = parseIncidentEvent(event.data);
+        if (!payload) return;
         activeEmergencyAlert.value = payload;
         if (payload.incident_id && !incidentLogs.value.some(i => i.incident_id === payload.incident_id)) {
           incidentLogs.value.unshift(payload);
@@ -3433,8 +3421,26 @@ function showToast(msg) {
   setTimeout(() => { toastMessage.value = ''; }, 3500);
 }
 
+async function fetchCareSchedule(felineId) {
+  if (!felineId) return;
+  try {
+    const res = await apiFetch(`/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}`);
+    if (res.ok) {
+      const data = await res.json();
+      schedules.value[felineId] = normalizeCareSchedule(felineId, data);
+      return;
+    }
+  } catch (e) {
+    // Fall through to empty editable schedule
+  }
+  if (!schedules.value[felineId]) {
+    schedules.value[felineId] = normalizeCareSchedule(felineId);
+  }
+}
+
 function selectFeline(id) {
   selectedFelineId.value = id;
+  fetchCareSchedule(id);
 }
 
 function getStaffName(empId) {
@@ -3519,13 +3525,73 @@ function removeFeedingTime(idx) {
 }
 
 async function toggleMedicalHold() {
-  const newState = !currentSchedule.value.emergency_medical_hold;
-  currentSchedule.value.emergency_medical_hold = newState;
-  showToast(`Emergency Medical Hold ${newState ? 'ACTIVATED' : 'CLEARED'} for ${selectedFeline.value.name}`);
+  if (!selectedFelineId.value || !currentSchedule.value) return;
+  const felineId = selectedFelineId.value;
+  const schedule = currentSchedule.value;
+  const newState = !schedule.emergency_medical_hold;
+  try {
+    const res = await apiFetch(
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}/medical-hold`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ emergency_medical_hold: newState })
+      }
+    );
+    if (res.ok) {
+      const updated = await res.json().catch(() => null);
+      if (updated && typeof updated === 'object') {
+        schedules.value[felineId] = normalizeCareSchedule(felineId, updated);
+      } else {
+        schedule.emergency_medical_hold = newState;
+      }
+      const effectiveState = schedules.value[felineId]?.emergency_medical_hold ?? newState;
+      const felineName = felineRoster.value.find(c => c.id === felineId)?.name || felineId;
+      showToast(`Emergency Medical Hold ${effectiveState ? 'ACTIVATED' : 'CLEARED'} for ${felineName}`);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Failed to update Emergency Medical Hold (HTTP ${res.status})`);
+    }
+  } catch (e) {
+    showToast('Unable to reach workforce service to update Emergency Medical Hold.');
+  }
 }
 
 async function saveSchedule() {
-  showToast(`Care Schedule saved for ${selectedFeline.value.name}`);
+  if (!selectedFelineId.value || !currentSchedule.value) return;
+  const felineId = selectedFelineId.value;
+  const schedule = currentSchedule.value;
+  const payload = {
+    dietary_plan: schedule.dietary_plan,
+    feeding_times: Array.isArray(schedule.feeding_times) ? schedule.feeding_times : [],
+    special_medical_needs: schedule.special_medical_needs || '',
+    preferred_perch_zone: schedule.preferred_perch_zone || '',
+    emergency_medical_hold: Boolean(schedule.emergency_medical_hold)
+  };
+  if (schedule.caretaker_id) {
+    payload.caretaker_id = schedule.caretaker_id;
+  }
+  try {
+    const res = await apiFetch(
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }
+    );
+    if (res.ok) {
+      const updated = await res.json().catch(() => null);
+      if (updated && typeof updated === 'object') {
+        schedules.value[felineId] = normalizeCareSchedule(felineId, updated);
+      }
+      const felineName = felineRoster.value.find(c => c.id === felineId)?.name || felineId;
+      showToast(`Care Schedule saved for ${felineName}`);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      showToast(err.error || `Failed to save Care Schedule (HTTP ${res.status})`);
+    }
+  } catch (e) {
+    showToast('Unable to reach workforce service to save Care Schedule.');
+  }
 }
 
 async function fetchEmployees() {
@@ -3574,8 +3640,31 @@ async function fetchEmployees() {
             icon: icon
           });
         }
-        if (fetchedFelines.length > 0) felineRoster.value = fetchedFelines;
-        if (fetchedStaff.length > 0) staffList.value = fetchedStaff;
+        if (fetchedFelines.length > 0) {
+          felineRoster.value = fetchedFelines;
+          if (!selectedFelineId.value || !fetchedFelines.some(f => f.id === selectedFelineId.value)) {
+            selectedFelineId.value = fetchedFelines[0].id;
+          }
+          if (!vhrForm.value.feline_id || !fetchedFelines.some(f => f.id === vhrForm.value.feline_id)) {
+            vhrForm.value.feline_id = fetchedFelines[0].id;
+          }
+          if (incidentForm.value.involved_feline_id && !fetchedFelines.some(f => f.id === incidentForm.value.involved_feline_id)) {
+            incidentForm.value.involved_feline_id = fetchedFelines[0].id;
+          }
+          await fetchCareSchedule(selectedFelineId.value);
+        }
+        if (fetchedStaff.length > 0) {
+          staffList.value = fetchedStaff;
+          if (!timesheetForm.value.employee_id || !fetchedStaff.some(e => e.id === timesheetForm.value.employee_id)) {
+            timesheetForm.value.employee_id = fetchedStaff[0].id;
+          }
+          if (!leaveForm.value.employee_id || !fetchedStaff.some(e => e.id === leaveForm.value.employee_id)) {
+            leaveForm.value.employee_id = fetchedStaff[0].id;
+          }
+          if (!reviewForm.value.employee_id || !fetchedStaff.some(e => e.id === reviewForm.value.employee_id)) {
+            reviewForm.value.employee_id = fetchedStaff[0].id;
+          }
+        }
       }
     }
   } catch (e) {
@@ -4038,6 +4127,7 @@ async function executePayrollRun() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        posting_date: today.toISOString().substring(0, 10),
         start_date: startDate,
         end_date: endDate,
         employees: [selectedPayrollEmployee.value, 'emp-human-alice', 'emp-human-bob', 'emp-human-rick']

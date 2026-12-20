@@ -6,12 +6,14 @@ class SyncResult {
   final int syncedCount;
   final int remainingPending;
   final bool isSuccess;
+  final bool requiresAuth;
   final String? errorMessage;
 
   SyncResult({
     required this.syncedCount,
     required this.remainingPending,
     required this.isSuccess,
+    this.requiresAuth = false,
     this.errorMessage,
   });
 }
@@ -50,11 +52,16 @@ class SyncEngine {
           isSuccess: true,
         );
       } else {
+        final statusCode = apiService.lastSyncStatusCode;
+        final needsAuth = statusCode == 401 || statusCode == 403;
         return SyncResult(
           syncedCount: 0,
           remainingPending: unsynced.length,
           isSuccess: false,
-          errorMessage: 'Server synchronization failed or device is offline.',
+          requiresAuth: needsAuth,
+          errorMessage: needsAuth
+              ? 'Session expired or unauthorized (HTTP $statusCode). Please sign in again.'
+              : 'Server synchronization failed or device is offline.',
         );
       }
     } catch (e) {

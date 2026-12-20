@@ -356,9 +356,9 @@ func (r *pgxRepository) UpdateWorkplaceIncidentStatus(ctx context.Context, id, s
 	}
 
 	query := `UPDATE workforce.incidents
-	          SET status = $2,
+	          SET status = $2::text,
 	              resolution_notes = CASE WHEN $3 <> '' THEN $3 ELSE resolution_notes END,
-	              resolved_at = CASE WHEN $2 = 'resolved' THEN CURRENT_TIMESTAMP ELSE resolved_at END
+	              resolved_at = CASE WHEN $2::text = 'resolved' THEN CURRENT_TIMESTAMP ELSE resolved_at END
 	          WHERE incident_id::text = $1
 	          RETURNING incident_id::text, title, category, involved_feline_id::text, involved_human_id::text, severity, status, description, resolution_notes, reported_at, resolved_at`
 	var res WorkplaceIncident

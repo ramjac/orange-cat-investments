@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -52,18 +53,53 @@ type TokenState struct {
 	EmployeeSessions map[string]string `json:"employee_sessions,omitempty"`
 }
 
+// buildTLSConfig returns a strict TLS configuration verifying certificates against
+// the provided PEM CA file (or OCI_CA_CERT_FILE) when configured. When neither is
+// set, it falls back to trusting local dev clusters via InsecureSkipVerify: true.
+func buildTLSConfig(caCertFile string) (*tls.Config, error) {
+	caPath := strings.TrimSpace(caCertFile)
+	if caPath == "" {
+		caPath = strings.TrimSpace(os.Getenv("OCI_CA_CERT_FILE"))
+	}
+	if caPath == "" {
+		return &tls.Config{InsecureSkipVerify: true}, nil
+	}
+	pemBytes, err := os.ReadFile(caPath)
+	if err != nil {
+		return nil, fmt.Errorf("read CA certificate file %q: %w", caPath, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("no valid PEM certificates found in %q", caPath)
+	}
+	return &tls.Config{
+		RootCAs:            pool,
+		InsecureSkipVerify: false,
+		MinVersion:         tls.VersionTLS12,
+	}, nil
+}
+
 // NewClient constructs a new simulation client configured to communicate with a running OCI stack.
 func NewClient(cfg *Config) (*Client, error) {
-	ingressIP := os.Getenv("OCI_INGRESS_IP")
+	tlsCfg, err := buildTLSConfig(cfg.CACertFile)
+	if err != nil {
+		return nil, err
+	}
+	ingressIP := strings.TrimSpace(os.Getenv("OCI_INGRESS_IP"))
+	gatewayPort := strings.TrimSpace(os.Getenv("GATEWAY_PORT"))
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig: tlsCfg,
 	}
 	if ingressIP != "" {
 		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err == nil && (strings.HasSuffix(host, ".oci.local") || host == "oci.local") {
-				return dialer.DialContext(ctx, network, net.JoinHostPort(ingressIP, port))
+				targetPort := port
+				if gatewayPort != "" && port == "443" {
+					targetPort = gatewayPort
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ingressIP, targetPort))
 			}
 			return dialer.DialContext(ctx, network, addr)
 		}
