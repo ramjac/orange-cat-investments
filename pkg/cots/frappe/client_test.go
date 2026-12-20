@@ -498,3 +498,33 @@ func TestFrappeClient_EnsureSalaryStructureAssignment(t *testing.T) {
 		t.Errorf("expected list+create+submit, got %v", calls)
 	}
 }
+
+func TestFrappeClient_EnsureSalaryStructureAssignment_NoCompanyMatch(t *testing.T) {
+	created := false
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure Assignment":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/resource/Salary Structure":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"name": "SAL-ST-OTHER", "company": "Other Co"},
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/resource/Salary Structure Assignment":
+			created = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "SSA-1"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockServer.Close()
+
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	err := client.EnsureSalaryStructureAssignment(context.Background(), "EMP-00042", "Orange Cat Investments LLC", "2026-10-01")
+	if err == nil || !strings.Contains(err.Error(), "no active salary structure") {
+		t.Fatalf("expected no-active-salary-structure error, got %v", err)
+	}
+	if created {
+		t.Error("must not create an assignment from another company's structure")
+	}
+}

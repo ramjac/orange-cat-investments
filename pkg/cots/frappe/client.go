@@ -705,9 +705,6 @@ func (c *Client) EnsureSalaryStructureAssignment(ctx context.Context, frappeEmpl
 			break
 		}
 	}
-	if structure == "" && len(structures) > 0 {
-		structure = structures[0].Name
-	}
 	if structure == "" {
 		return errors.New("no active salary structure found in ERPNext")
 	}
