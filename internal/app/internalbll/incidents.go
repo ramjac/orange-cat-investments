@@ -100,13 +100,13 @@ func (s *Server) BroadcastPebbleIncidentAlert(ctx context.Context, in *internalb
 		Title:          fmt.Sprintf("[Feline Incident] %s", in.Title),
 		Body:           fmt.Sprintf("Category: %s | Description: %s", in.Category, in.Description),
 		Severity:       sev,
-		Category:       "feline_safety",
-		Source:         "workforce_incident",
+		Category:       "habitat",
+		Source:         "system",
 		AuthorUsername: "safety-monitor",
 		IsUrgent:       true,
 	})
 	if err != nil {
-		return nil, s.logDomainError("workforce-api", "CreateIncident", err)
+		return nil, s.logDomainError("ops-api", "CreateTicket", err)
 	}
 	ticketID := ""
 	if resp.Ticket != nil {

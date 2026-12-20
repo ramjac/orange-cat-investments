@@ -69,8 +69,12 @@ starter-admin-credentials.txt
 .starter-admin-credentials.json
 .starter-admin-password.txt
 
-# Forgejo simulation tokens (provisioned locally, never committed)
+# Forgejo simulation tokens & E2E credentials (provisioned locally, never committed)
 forgejo-sim-tokens.json
+e2e-credentials.json
+e2e/.auth/
+e2e/playwright-report/
+e2e/test-results/
 .cosign-sim.key
 .cosign-sim.pub
 MEMORY.md

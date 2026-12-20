@@ -32,9 +32,11 @@ func (m *mockWFForIncident) CreateIncident(_ context.Context, in *workforcev1.Cr
 
 type mockOpsForIncident struct {
 	opsv1.OpsServiceClient
+	lastTicketReq *opsv1.CreateTicketRequest
 }
 
 func (m *mockOpsForIncident) CreateTicket(_ context.Context, in *opsv1.CreateTicketRequest) (*opsv1.CreateTicketResponse, error) {
+	m.lastTicketReq = in
 	return &opsv1.CreateTicketResponse{
 		Ticket: &opsv1.ITTicket{
 			TicketID: "tick-meili-001",
@@ -49,7 +51,8 @@ func (d *dummyPub) Publish(_ string, _ any) error { return nil }
 
 func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	meiliClient := meilisearch.NewClient("http://127.0.0.1:7700", "test-key")
-	s := NewServer(&mockWFForIncident{}, nil, &mockOpsForIncident{}, &dummyPub{}, nil, Config{
+	opsMock := &mockOpsForIncident{}
+	s := NewServer(&mockWFForIncident{}, nil, opsMock, &dummyPub{}, nil, Config{
 		SearchClient: meiliClient,
 	})
 
@@ -82,6 +85,9 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "broadcasted", bResp.Status)
+	require.NotNil(t, opsMock.lastTicketReq)
+	assert.Equal(t, "habitat", opsMock.lastTicketReq.Category)
+	assert.Equal(t, "system", opsMock.lastTicketReq.Source)
 
 	searchRes2, err := meiliClient.Search(ctx, "employee_knowledge", "Scratching post", meilisearch.SearchOptions{})
 	require.NoError(t, err)

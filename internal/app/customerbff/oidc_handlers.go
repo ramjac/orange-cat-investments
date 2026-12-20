@@ -197,6 +197,7 @@ func (b *CustomerBFF) exchangeOIDCCode(ctx context.Context, cfg OIDCConfig, code
 	if err != nil {
 		return nil, fmt.Errorf("failed to build token request: %w", err)
 	}
+	cfg.applyIssuerHost(req)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.SetBasicAuth(cfg.ClientID, cfg.ClientSecret)
@@ -246,6 +247,7 @@ func (b *CustomerBFF) fetchOIDCUserInfo(ctx context.Context, cfg OIDCConfig, acc
 	if err != nil {
 		return nil, fmt.Errorf("failed to build userinfo request: %w", err)
 	}
+	cfg.applyIssuerHost(req)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 

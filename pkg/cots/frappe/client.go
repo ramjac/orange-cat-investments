@@ -262,6 +262,9 @@ func (p *PayrollEntry) Normalize() {
 	if p.PayrollFrequency == "" {
 		p.PayrollFrequency = "Monthly"
 	}
+	if p.PostingDate == "" {
+		p.PostingDate = time.Now().UTC().Format("2006-01-02")
+	}
 	if p.Status == "" {
 		p.Status = "Submitted"
 	}

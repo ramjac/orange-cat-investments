@@ -129,6 +129,23 @@ func (c OIDCConfig) userinfoURL() string {
 	return c.apiBase() + c.userinfoPath()
 }
 
+// applyIssuerHost sets the HTTP Host (and X-Forwarded-Proto) header to the
+// configured public Issuer host when backchannel calls traverse the internal
+// APIBase service URL, so ZITADEL routes virtual-host OIDC requests properly.
+func (c OIDCConfig) applyIssuerHost(req *http.Request) {
+	if strings.TrimSpace(c.APIBase) == "" || strings.TrimSpace(c.Issuer) == "" {
+		return
+	}
+	u, err := url.Parse(c.issuerBase())
+	if err != nil || u.Host == "" {
+		return
+	}
+	req.Host = u.Host
+	if u.Scheme != "" {
+		req.Header.Set("X-Forwarded-Proto", u.Scheme)
+	}
+}
+
 // endSessionURL builds the RP-initiated logout URL. ZITADEL requires the
 // post_logout_redirect_uri to be registered on the OIDC application.
 func (c OIDCConfig) endSessionURL(idTokenHint, postLogoutRedirect string) string {

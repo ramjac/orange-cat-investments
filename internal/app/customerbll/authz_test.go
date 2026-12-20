@@ -32,12 +32,20 @@ func (w *opaTestWFClient) GetCareSchedule(_ context.Context, in *workforcev1.Get
 type opaTestCIClient struct {
 	coreinvestv1.CoreInvestServiceClient
 	accountStatus string
+	ownerID       string
+	lastReq       *coreinvestv1.GetPortfolioRequest
 }
 
 func (c *opaTestCIClient) GetPortfolio(_ context.Context, in *coreinvestv1.GetPortfolioRequest) (*coreinvestv1.GetPortfolioResponse, error) {
+	c.lastReq = in
+	owner := c.ownerID
+	if owner == "" {
+		owner = in.CustomerID
+	}
 	return &coreinvestv1.GetPortfolioResponse{
 		Portfolio: &coreinvestv1.Portfolio{
 			PortfolioID: in.PortfolioID,
+			CustomerID:  owner,
 			Status:      c.accountStatus,
 		},
 	}, nil
@@ -108,7 +116,8 @@ func TestCustomerBLL_OPATradingPolicyAndAuditDenials(t *testing.T) {
 
 	t.Run("active medical hold denied with FailedPrecondition and audited", func(t *testing.T) {
 		s.SetWorkforceClient(&opaTestWFClient{medicalHold: true})
-		s.SetCoreInvestClient(&opaTestCIClient{accountStatus: "active"})
+		ciClient := &opaTestCIClient{accountStatus: "active"}
+		s.SetCoreInvestClient(ciClient)
 
 		_, err := s.ValidateAndExecuteOrder(context.Background(), &customerbllv1.ValidateAndExecuteOrderRequest{
 			CustomerID:  "cust-active-chloe",
@@ -122,6 +131,8 @@ func TestCustomerBLL_OPATradingPolicyAndAuditDenials(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 		assert.Contains(t, err.Error(), "emergency medical hold active")
+		require.NotNil(t, ciClient.lastReq)
+		assert.Equal(t, "cust-active-chloe", ciClient.lastReq.CustomerID)
 	})
 
 	denials, err := opsRepo.ListAuditLogs(context.Background(), "", "authz.policy.denied", 20, 0)
@@ -132,4 +143,22 @@ func TestCustomerBLL_OPATradingPolicyAndAuditDenials(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, verify.Valid)
 	assert.Equal(t, int64(3), verify.VerifiedRecords)
+
+	t.Run("mismatched portfolio customer ownership denied with PermissionDenied", func(t *testing.T) {
+		s.SetWorkforceClient(&opaTestWFClient{medicalHold: false})
+		s.SetCoreInvestClient(&opaTestCIClient{accountStatus: "active", ownerID: "cust-other"})
+
+		_, err := s.ValidateAndExecuteOrder(context.Background(), &customerbllv1.ValidateAndExecuteOrderRequest{
+			CustomerID:  "cust-active-chloe",
+			PortfolioID: "port-other",
+			Symbol:      "NVDA",
+			Side:        "buy",
+			Quantity:    5,
+			OrderType:   "limit",
+			LimitPrice:  100.0,
+		})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.Contains(t, err.Error(), "does not belong to authenticated customer")
+	})
 }

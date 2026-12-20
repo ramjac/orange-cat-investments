@@ -87,6 +87,9 @@ func TestFrappeClient_CreateAndApproveTimesheet(t *testing.T) {
 			if raw["cost_center"] == nil || raw["payroll_payable_account"] == nil || raw["exchange_rate"] == nil {
 				t.Errorf("create payload missing company-derived mandatory fields: %v", raw)
 			}
+			if pd, _ := raw["posting_date"].(string); pd == "" {
+				t.Errorf("create payload missing mandatory posting_date: %v", raw)
+			}
 			pe := PayrollEntry{}
 			_ = json.Unmarshal(rawBody, &pe)
 			pe.Name = "PAY-2026-10"

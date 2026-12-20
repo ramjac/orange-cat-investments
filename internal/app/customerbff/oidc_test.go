@@ -691,3 +691,45 @@ func TestResolveOIDCCustomerIDDomainSuffixAndUUIDSubject(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCBackchannelAppliesIssuerHost(t *testing.T) {
+	var seenTokenHost, seenUserinfoHost, seenTokenProto, seenUserinfoProto string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/v2/token":
+			seenTokenHost = r.Host
+			seenTokenProto = r.Header.Get("X-Forwarded-Proto")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"tok-1","id_token":"id-1","token_type":"Bearer","expires_in":300}`))
+		case "/oidc/v1/userinfo":
+			seenUserinfoHost = r.Host
+			seenUserinfoProto = r.Header.Get("X-Forwarded-Proto")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sub":"11111111-1111-7111-8111-111111111111","email":"arthur@oci.local","name":"Arthur"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := OIDCConfig{
+		Issuer:       "https://dev.auth.oci.local",
+		APIBase:      srv.URL,
+		ClientID:     "cid",
+		ClientSecret: "csecret",
+		PublicURL:    "https://dev.customer.oci.local",
+	}
+	b := &CustomerBFF{oidcHTTPClient: srv.Client()}
+
+	tokens, err := b.exchangeOIDCCode(context.Background(), cfg, "code-1", "verifier-1", "https://dev.customer.oci.local/api/v1/customer/auth/oidc/callback")
+	require.NoError(t, err)
+	assert.Equal(t, "tok-1", tokens.AccessToken)
+	assert.Equal(t, "dev.auth.oci.local", seenTokenHost)
+	assert.Equal(t, "https", seenTokenProto)
+
+	claims, err := b.fetchOIDCUserInfo(context.Background(), cfg, tokens.AccessToken)
+	require.NoError(t, err)
+	assert.Equal(t, "arthur@oci.local", claims.Email)
+	assert.Equal(t, "dev.auth.oci.local", seenUserinfoHost)
+	assert.Equal(t, "https", seenUserinfoProto)
+}
