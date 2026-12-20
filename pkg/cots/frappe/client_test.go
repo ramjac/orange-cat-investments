@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -322,6 +323,49 @@ func TestFrappeClient_GetFinancialMetrics(t *testing.T) {
 	_, err = errorClient.GetFinancialMetrics(ctx, "2026-10")
 	if err == nil {
 		t.Fatalf("expected error from unreachable endpoint, got nil")
+	}
+}
+
+func TestFrappeClient_GetFinancialMetrics_Paginates(t *testing.T) {
+	page := func(items []map[string]any, r *http.Request) []map[string]any {
+		start, _ := strconv.Atoi(r.URL.Query().Get("limit_start"))
+		length, _ := strconv.Atoi(r.URL.Query().Get("limit_page_length"))
+		if start >= len(items) {
+			return []map[string]any{}
+		}
+		end := start + length
+		if end > len(items) {
+			end = len(items)
+		}
+		return items[start:end]
+	}
+	accounts := make([]map[string]any, 0, 201)
+	for i := 0; i < 200; i++ {
+		accounts = append(accounts, map[string]any{"name": "acc-" + strconv.Itoa(i), "account_name": "Misc - OCI", "account_type": "Expense"})
+	}
+	accounts = append(accounts, map[string]any{"name": "acc-income-last", "account_name": "Income - OCI", "account_type": "Income"})
+	rows := []map[string]any{
+		{"account": "acc-income-last", "debit": 0.0, "credit": 42.0},
+	}
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/resource/Account":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": page(accounts, r)})
+		case "/api/resource/GL Entry":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": page(rows, r)})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockServer.Close()
+	client := NewClient(Config{BaseURL: mockServer.URL})
+	metrics, err := client.GetFinancialMetrics(context.Background(), "2026-10")
+	if err != nil {
+		t.Fatalf("failed: %v", err)
+	}
+	if metrics.TotalRevenue != 42.0 {
+		t.Errorf("expected revenue from second account page 42, got %v", metrics.TotalRevenue)
 	}
 }
 

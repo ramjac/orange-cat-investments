@@ -722,6 +722,27 @@ type FinancialMetrics struct {
 	RunwayMonths      float64 `json:"runway_months"`
 }
 
+// fetchAllPages fetches every page of a Frappe list endpoint, appending
+// limit_start/limit_page_length until a short page is returned. Frappe
+// defaults to 20 rows per page, so a single request silently truncates.
+func fetchAllPages[T any](ctx context.Context, basePath string, pageSize int, do func(context.Context, string, string, any, any) error, dest *[]T) error {
+	sep := "?"
+	if strings.Contains(basePath, "?") {
+		sep = "&"
+	}
+	for start := 0; ; start += pageSize {
+		var page []T
+		path := fmt.Sprintf("%s%slimit_start=%d&limit_page_length=%d", basePath, sep, start, pageSize)
+		if err := do(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return err
+		}
+		*dest = append(*dest, page...)
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
 // periodRange converts a "YYYY-MM" period into inclusive start/end dates.
 func periodRange(period string) (string, string, error) {
 	t, err := time.Parse("2006-01", period)
@@ -748,7 +769,7 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 		AccountName string `json:"account_name"`
 		AccountType string `json:"account_type"`
 	}
-	if err := c.do(ctx, http.MethodGet, `/api/resource/Account?fields=["name","account_name","account_type"]`, nil, &accounts); err != nil {
+	if err := fetchAllPages(ctx, `/api/resource/Account?fields=["name","account_name","account_type"]`, 200, c.do, &accounts); err != nil {
 		return nil, fmt.Errorf("failed to list accounts from ERPNext: %w", err)
 	}
 
@@ -759,7 +780,7 @@ func (c *Client) GetFinancialMetrics(ctx context.Context, period string) (*Finan
 	}
 	var rows []glRow
 	path := fmt.Sprintf(`/api/resource/GL Entry?fields=["account","debit","credit"]&filters=[["posting_date","between",["%s","%s"]]]`, start, end)
-	if err := c.do(ctx, http.MethodGet, path, nil, &rows); err != nil {
+	if err := fetchAllPages(ctx, path, 200, c.do, &rows); err != nil {
 		return nil, fmt.Errorf("failed to query GL entries from ERPNext: %w", err)
 	}
 
