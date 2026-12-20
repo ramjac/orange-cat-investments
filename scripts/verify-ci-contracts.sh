@@ -2359,6 +2359,33 @@ for ci_gate_pat in "npm run lint" "npx playwright test --list" "npx playwright t
   fi
 done
 
+# 54. Verify Phase 15 (7.61) Demo Workstation Bootstrap, Hardware Walkthrough & Docs Sync
+echo "Verifying Phase 15 (7.61) Demo Workstation Bootstrap, Walkthrough & Docs Sync..."
+if [ ! -x "scripts/setup-demo-workstation.sh" ] || [ ! -x "scripts/check-markdown-links.sh" ]; then
+  echo "ERROR: scripts/setup-demo-workstation.sh and scripts/check-markdown-links.sh must be executable"
+  failed=1
+fi
+if [ ! -f "docs/DEMO_WALKTHROUGH.md" ]; then
+  echo "ERROR: docs/DEMO_WALKTHROUGH.md is missing"
+  failed=1
+fi
+if ! grep -q "DEMO_WALKTHROUGH.md" README.md || ! grep -q "DEMO_WALKTHROUGH.md" docs/README.md; then
+  echo "ERROR: README.md and docs/README.md must link DEMO_WALKTHROUGH.md"
+  failed=1
+fi
+if ! grep -q "^### 5\.34 " README.md; then
+  echo "ERROR: README.md must promote Phase 15 into Section 5.34"
+  failed=1
+fi
+if grep -q "^### Phase 15:" README.md; then
+  echo "ERROR: README.md must remove completed Phase 15 section from Future Work (Section 7)"
+  failed=1
+fi
+if ! ./scripts/check-markdown-links.sh; then
+  echo "ERROR: scripts/check-markdown-links.sh reported broken markdown links"
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

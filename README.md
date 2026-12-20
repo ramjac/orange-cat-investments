@@ -8,6 +8,7 @@ An end-to-end architecture specification, domain-driven design blueprint, and pr
 > * [Data Flow & Storage Lifecycle](docs/architecture/data-flow-and-storage.md)
 > * [Security, Compliance & Audit Reference](docs/architecture/security-and-compliance.md)
 > * [Observability & Day-2 Operations](docs/operations/observability-and-day2-operations.md)
+> * [Live Demo & Hardware Walkthrough](docs/DEMO_WALKTHROUGH.md)
 
 ---
 
@@ -347,6 +348,12 @@ Orange Cat Investments leverages Valkey 7.2 in namespace `oci-core` (`valkey-ser
 ### 5.33 Demo Observability Showcase: Grafana Dashboards, Alertmanager & Full Probe Coverage
 * **Provisioned Grafana Executive/SRE Dashboards & `grafana.oci.local` HTTPS Route (`7.56`):** Exposed `https://grafana.oci.local` via Gateway API `HTTPRoute/grafana-http-route` on `oci-edge-gateway` hardened by default-deny `k8s/monitoring/network-policies.yaml`. Enriched `pkg/telemetry/metrics.go` with OTel instruments for OPA policy evaluations/denials, SPIFFE SVID/CA hot-reloads and SAN denials, `ops.audit_logs` chain integrity/appends, Zoomie Index, and habitat HVAC/Lux/dB telemetry, and auto-provisioned 4 ConfigMap JSON dashboards (`oci-red-multi-tier`, `oci-zero-trust-security`, `oci-quant-zoomie-habitat`, `oci-stateful-data-plane`) validated by Check #48 in `scripts/verify-ci-contracts.sh`.
 * **Alertmanager Notification Routing & Phase 8–11 Prometheus / Gatus Coverage (`7.57`):** Deployed `k8s/monitoring/alertmanager.yaml` wired to `k8s/monitoring/prometheus.yaml` routing firing alerts to Mailpit (`mailpit-service.oci-internal.svc.cluster.local:1025` $\rightarrow$ `https://mail.oci.local`) and `severity: critical` webhooks to `oci-employee-bff` (SSE banner) and `oci-pebble-proxy` (wearable alert + urgent IT ticket) authenticated via OpenBao/ESO `INTERNAL_SERVICE_KEY` with Alertmanager v4 payload translation. Added `pgbouncer-exporter` (`:9127`) sidecars across `oci-core`/`oci-dev`/`oci-internal`, OpenBao Prometheus telemetry, `Service/oci-edge-gateway-proxy`, 7 new Prometheus scrape jobs + 10 Phase 8–11 alert rules (Envoy `5xx`/xDS NACKs, PgBouncer saturation, Garage S3 health/errors, OpenBao seal / ESO sync errors, Coraza WAF attack spikes, OPA denial spikes), and 6 new Gatus probes (**25 total**: `mailpit`, `grafana`, `openbao`, `garage`, `pgbouncer`, `oci-edge-gateway`) validated by Check #49 in `scripts/verify-ci-contracts.sh`.
+
+### 5.34 End-to-End Platform Quality, Mobile/Watch Clients, CI/CD Gates & Demo Readiness
+* **Vitest Component Tests & Headless Playwright Browser E2E Suite (`7.58`):** Wired Vitest (`npm test`) into both `web/customer-portal` and `web/employee-portal`, resolved OIDC virtual-host routing (`applyIssuerHost`), portfolio ownership/fallback validation (`cmd/core-invest-api`, `internal/app/customerbll`), incident categorization (`internal/app/internalbll`), pgx cast & Frappe `posting_date` normalization defects, and delivered a headless Chromium Playwright E2E suite (`e2e/`) exercising ZITADEL OIDC, trading, Emergency Medical Hold halt enforcement, COTS/HR mutations, SSE incident ACKs, and PDF/GDPR downloads against `oci-dev`.
+* **Flutter Mobile Auth/CSRF/CA Alignment & Pebble Gateway Token Hardening (`7.59`):** Replaced static placeholder CSRF headers in `mobile/flutter_app` with `OciTlsClient` embedding `OciLanRootCA`, real Forgejo cookie/CSRF persistence (`CookieJar`, `EmployeeSession`), configurable LAN server settings, and offline-first SQLite mutation sync. Added fail-closed `PEBBLE_GATEWAY_TOKEN` bearer authentication in `cmd/pebble-proxy` + OpenBao (`scripts/init-openbao.sh`), hardened `embedded/pebble/src/embeddedjs/main.js` ESLint & unit tests (`embedded/pebble/src/c/mdbl.c` C stub retained), and added `e2e/tests/pebble-roundtrip.spec.ts`.
+* **Forgejo Actions CI Pipeline Completion (`7.60`):** Upgraded `.forgejo/workflows/ci.yaml` to align Go toolchain installation from `go.mod`, run Pebble lint/unit tests, `e2e` contract listing, `flutter analyze && flutter test`, strict-TLS Envoy HTTPS simulation (`-ca-cert` / `OCI_CA_CERT_FILE`), and Playwright `integration-test-gate` prior to `promote-oci-core`.
+* **Turnkey Demo Workstation Bootstrap, Hardware Walkthrough & Docs Sync (`7.61`):** Delivered `scripts/setup-demo-workstation.sh` (CA trust, Chromium NSS DB, `/etc/hosts` management, and read-only Envoy HTTPS probes), `scripts/check-markdown-links.sh`, and [`docs/DEMO_WALKTHROUGH.md`](docs/DEMO_WALKTHROUGH.md) covering mobile iOS/Android CA setup, Pebble overhead camera framing, and a 5-act scripted live demo runbook.
 
 ---
 
@@ -727,6 +734,14 @@ go run ./simulation/cmd/simulator \
 
 ### 6.7 Functional Verification & Health Checks
 
+For full presenter laptop, smartphone (iOS/Android Flutter), and physical Pebble watch setup instructions plus a 5-act scripted runbook, see the **[Live Demo & Hardware Walkthrough](docs/DEMO_WALKTHROUGH.md)**.
+
+Bootstrap and pre-flight check your workstation CA trust, `/etc/hosts` entries, and Envoy Gateway HTTPS endpoints using [`scripts/setup-demo-workstation.sh`](scripts/setup-demo-workstation.sh):
+
+```bash
+./scripts/setup-demo-workstation.sh --check-only --ip 192.168.1.246 --port 32061
+```
+
 Once services are running behind Envoy Gateway (with `k8s/ha/lan/tls/oci-lan-root-ca.crt` trusted or passed via `--cacert`), verify system operation using `curl`:
 
 **1. Health Check:**
@@ -788,14 +803,17 @@ curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt -b cookies.txt \
 ```
 
 **7. Pebble Watch Companion Gateway Alert & ACK:**
+When `PEBBLE_GATEWAY_TOKEN` is enabled on `oci-pebble-proxy` (sourced from OpenBao), pass `-H "Authorization: Bearer ${PEBBLE_GATEWAY_TOKEN}"` on Pebble API requests:
 ```bash
 # Check pending watch alerts:
 curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt \
+  -H "Authorization: Bearer ${PEBBLE_GATEWAY_TOKEN}" \
   https://pebble-proxy.oci.local/api/v1/ops/pebble/alerts | jq .
 
 # Submit Pebble watch physical button ACK:
 curl -s --cacert k8s/ha/lan/tls/oci-lan-root-ca.crt \
   -X POST https://pebble-proxy.oci.local/api/v1/ops/pebble/ack \
+  -H "Authorization: Bearer ${PEBBLE_GATEWAY_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
     "ticket_id": "018e0000-0000-7000-8000-000000000003",
@@ -836,7 +854,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 14`: steps `7.1`–`7.57`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
+Completed roadmap work (`Phase 1`–`Phase 15`: steps `7.1`–`7.61`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -850,67 +868,13 @@ Completed roadmap work (`Phase 1`–`Phase 14`: steps `7.1`–`7.57`) has been p
 
 ### Execution Phases
 
-1. **Phase 15 — Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`):** Vitest + headless Playwright browser E2E suite for both Vue portals, Flutter mobile auth/CSRF & physical Pebble watch PKJS companion readiness, full Forgejo Actions CI gate completion, and turnkey demo workstation + smartphone/physical Pebble close-up camera setup guide.
-   - [ ] **7.58** Vitest Component Tests & Headless Playwright Browser E2E Suite
-   - [ ] **7.59** Mobile Field App (`Flutter`) Auth/CSRF Alignment & Physical Pebble Watch Companion Readiness
-   - [ ] **7.60** Forgejo Actions CI Pipeline Completion (Envoy HTTPS Sim Gate, Playwright, Flutter & Pebble)
-   - [ ] **7.61** Turnkey Demo Workstation Bootstrap, Smartphone + Physical Pebble Camera Setup Guide & Documentation Sync
-2. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
+1. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
    - [ ] **7.62** Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
    - [ ] **7.63** Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
    - [ ] **7.64** Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
    - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
    - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
    - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
-
----
-
-### Phase 15: Real-Browser E2E Testing, Smartphone + Physical Pebble Hardware Readiness & CI Gate Completion (`7.58`–`7.61`)
-
-Closes remaining automated test coverage gaps across browsers, mobile, and wearable clients, aligns Forgejo CI with Envoy HTTPS, and delivers a turnkey presenter setup and live hardware demo walkthrough.
-
-#### 7.58 Vitest Component Tests & Headless Playwright Browser E2E Suite
-* **Depends On:** `7.53`, `7.54`.
-* **Current Codebase State:** `npm test` in both `web/customer-portal` and `web/employee-portal` only runs `npm run generate-theme && vite build`, with zero Vitest or Playwright browser tests.
-* **PR Scope:**
-  1. Add Vitest component/unit tests in both Vue portals wired into `npm test`.
-  2. Add a headless Chromium **Playwright** E2E suite testing real browser flows against `oci-dev`: full ZITADEL OIDC customer login/logout, trade execution, registration + PDF statement/1099-B/GDPR download, Forgejo employee login, care-schedule Emergency Medical Hold toggle (verifying trade halt), VHR/timesheet/payroll mutations with Double-Submit CSRF, and SSE workplace incident banner ACK.
-* **Verification Gate:**
-  * [offline] `npm test` runs Vitest + Vite build cleanly in both portals.
-  * [cluster] `npx playwright test` passes 100% of specs against `https://dev.customer.oci.local` and `https://dev.employee.oci.local` with zero `401`/`403` CSRF regressions.
-
-#### 7.59 Mobile Field App (`Flutter`) Auth/CSRF Alignment & Physical Pebble Watch Companion Readiness
-* **Depends On:** `7.48`, `7.54`.
-* **Current Codebase State:** `mobile/flutter_app/lib/services/api_service.dart` sends unauthenticated requests with hardcoded `'X-CSRF-Token': 'mobile-field-app-csrf'`, and `embedded/pebble` + `oci-pebble-proxy` lack verified LAN HTTPS/CA configuration for pairing a physical smartphone and physical Pebble watch during live hardware demos.
-* **PR Scope:**
-  1. Update `mobile/flutter_app` (`api_service.dart`, login/server-config screen, and `test/` suite) to authenticate via Forgejo credentials (`/api/v1/employee/auth/forgejo/login`), store session + dynamic CSRF cookies, support configurable LAN server URLs (`https://employee.oci.local`), and trust `oci-lan-root-ca.crt`.
-  2. Verify and harden the `embedded/pebble` PKJS companion bridge (`src/` $\leftrightarrow$ `https://pebble-proxy.oci.local` `:443`) with configurable gateway URL/auth token in Pebble Clay/companion settings so a physical Pebble watch paired via Bluetooth to the demonstrator's phone receives live vibrating alerts and sends physical watch-button ACKs (`/ops/pebble/alerts`, `/ops/pebble/ack`).
-* **Verification Gate:**
-  * [offline] `flutter analyze` + `flutter test` pass in `mobile/flutter_app`, and ESLint/syntax + PKJS message-bridge unit tests pass in `embedded/pebble`.
-  * [cluster] End-to-end integration test verifies authenticated HTTPS mobile offline-log sync and Pebble proxy alert/ACK round-trip against `oci-dev`.
-
-#### 7.60 Forgejo Actions CI Pipeline Completion (Envoy HTTPS Sim Gate, Playwright, Flutter & Pebble)
-* **Depends On:** `7.48`, `7.52`, `7.58`, `7.59`.
-* **Current Codebase State:** `.forgejo/workflows/ci.yaml` (`integration-test-gate`) runs the simulator over legacy HTTP (`http://dev.api.oci.local`) omitting `-forgejo-url`, `-broker-url`, `-bank-url`, `-tokens-file`, `COSIGN_KEY_FILE`, and `MAILPIT_URL`, and never executes Playwright, `flutter test`, or Pebble checks.
-* **PR Scope:**
-  1. Update `integration-test-gate` in `.forgejo/workflows/ci.yaml` to trust `oci-lan-root-ca.crt`, target `https://dev.api.oci.local` via Envoy Gateway with all explicit COTS/mock/Mailpit/Cosign flags, and run the Playwright E2E gate prior to `promote-oci-core`.
-  2. Add `flutter test` (`mobile/flutter_app`) and `embedded/pebble` validation steps to `validate-and-test` in `.forgejo/workflows/ci.yaml` and `scripts/verify-ci-contracts.sh`.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` validates `.forgejo/workflows/ci.yaml` flags and executes all offline contract checks cleanly.
-  * [cluster] Pushing a branch to Forgejo completes a green CI pipeline through `integration-test-gate`.
-
-#### 7.61 Turnkey Demo Workstation Bootstrap, Smartphone + Physical Pebble Camera Setup Guide & Documentation Sync
-* **Depends On:** `7.53`, `7.54`, `7.56`, `7.59`.
-* **Current Codebase State:** `README.md` §6.7 still shows pre-auth/pre-CSRF `localhost:8081` `curl` snippets, and there is no presenter setup script or hardware setup guide for configuring a demo laptop, smartphone, and physical Pebble watch (shown via close-up camera) against `oci-core`.
-* **PR Scope:**
-  1. Create `scripts/setup-demo-workstation.sh` to verify/configure `/etc/hosts` (or LAN DNS) for `*.oci.local`, verify host/browser trust of `k8s/ha/lan/tls/oci-lan-root-ca.crt`, and run a pre-demo `oci-core` health check across all portals, ZITADEL, Forgejo, Mailpit, Gatus, and Grafana.
-  2. Author `docs/DEMO_WALKTHROUGH.md` covering:
-     - **Smartphone & Physical Pebble Watch Hardware Setup:** Connecting the demonstrator's iOS/Android phone to LAN Wi-Fi + LAN DNS resolver, installing and enabling full trust for `oci-lan-root-ca.crt` on the phone OS, installing/configuring the Flutter Field Maintenance app (`https://employee.oci.local`), pairing the physical Pebble watch via Bluetooth in the Rebble/Pebble companion app with Developer Connection enabled, building and installing the `.pbw` (`pebble build && pebble install --phone <PHONE_LAN_IP>`), configuring `https://pebble-proxy.oci.local` in watchapp settings, and framing the physical Pebble under a close-up/overhead camera.
-     - **Scripted End-to-End Live Demo Runbook:** Step-by-step presenter narrative across Marketing, Customer Portal (real ZITADEL OIDC login, live WebRTC stream, Zoomie trade, PDF statement/1099-B & GDPR erasure), Employee Portal (Forgejo login, Emergency Medical Hold, OnboardingSaga, triggering an urgent workplace incident that vibrates the physical Pebble on camera and ACKs via physical watch button, followed by QR maintenance log sync from the phone), Mailpit, Gatus, and Grafana.
-  3. Update `README.md` §6.7 `curl` verification examples for Envoy HTTPS + session/CSRF headers and link `docs/DEMO_WALKTHROUGH.md`.
-* **Verification Gate:**
-  * [offline] `scripts/setup-demo-workstation.sh --check-only` and markdown/link checks pass.
-  * [cluster] Dry-run the presenter pre-flight and API/UI walkthrough steps against `thinker` with zero broken links, untrusted TLS errors, or failed actions.
 
 ---
 

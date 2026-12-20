@@ -15,6 +15,7 @@ Start here to understand the platform's 5-tier microservices architecture, domai
 5. [Platform Simulator Guide](../simulation/README.md) — 13-persona end-to-end simulation driver, action catalog, and CLI flags.
 6. [Corporate & Customer Personas](../personas/) — Specifications for all 13 human, feline, and retail investor personas.
 7. [API & Contract Specifications](../api/openapi.yaml) & [Protobuf Definitions](../proto/oci/) — OpenAPI 3.1 REST specification and gRPC service contracts.
+8. [Live Demo & Hardware Walkthrough](DEMO_WALKTHROUGH.md) — Workstation CA/hosts bootstrap, mobile iOS/Android & Flutter setup, Pebble watch setup with overhead camera framing, and 5-act scripted live demo runbook.
 
 ---
 
