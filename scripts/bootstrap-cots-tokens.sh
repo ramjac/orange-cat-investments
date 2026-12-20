@@ -519,6 +519,7 @@ recycle_frappe_workers() {
     local deploy="$1"
     local out
     local rc=0
+    # shellcheck disable=SC2016 # $vars expand in the remote sh, not locally
     out="$(kubectl exec -n oci-internal "deployment/${deploy}" -- sh -c '
 killed=0
 for p in /proc/[0-9]*/; do
