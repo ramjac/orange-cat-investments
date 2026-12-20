@@ -10,14 +10,18 @@ import (
 )
 
 // requirePebbleGatewayAuth enforces bearer or X-Pebble-Token authentication on
-// companion endpoints (/ops/pebble/alerts, /ops/pebble/ack) when
-// PEBBLE_GATEWAY_TOKEN is configured. When PEBBLE_GATEWAY_TOKEN is unset, it
-// preserves backward-compatible unauthenticated access in local dev setups.
+// companion endpoints (/ops/pebble/alerts, /ops/pebble/ack). When
+// PEBBLE_GATEWAY_TOKEN is unset it fails closed, unless the explicit
+// development-only opt-in PEBBLE_GATEWAY_AUTH_DISABLED=true is set.
 func requirePebbleGatewayAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("PEBBLE_GATEWAY_AUTH_DISABLED")), "true") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		expected := strings.TrimSpace(os.Getenv("PEBBLE_GATEWAY_TOKEN"))
 		if expected == "" {
-			next.ServeHTTP(w, r)
+			httputil.WriteError(w, http.StatusServiceUnavailable, "pebble gateway authentication is not configured")
 			return
 		}
 

@@ -11,8 +11,18 @@ import (
 func TestPebbleGatewayAuth(t *testing.T) {
 	router := NewRouter(nil, nil)
 
-	t.Run("passes through when PEBBLE_GATEWAY_TOKEN is unset", func(t *testing.T) {
+	t.Run("fails closed when PEBBLE_GATEWAY_TOKEN is unset", func(t *testing.T) {
 		t.Setenv("PEBBLE_GATEWAY_TOKEN", "")
+		t.Setenv("PEBBLE_GATEWAY_AUTH_DISABLED", "")
+		req := httptest.NewRequest(http.MethodGet, "/ops/pebble/alerts", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	})
+
+	t.Run("passes through when auth explicitly disabled for development", func(t *testing.T) {
+		t.Setenv("PEBBLE_GATEWAY_TOKEN", "")
+		t.Setenv("PEBBLE_GATEWAY_AUTH_DISABLED", "true")
 		req := httptest.NewRequest(http.MethodGet, "/ops/pebble/alerts", nil)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)

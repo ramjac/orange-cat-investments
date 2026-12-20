@@ -68,7 +68,6 @@ spec:
                 secretKeyRef:
                   name: oci-dev-secrets
                   key: PEBBLE_GATEWAY_TOKEN
-                  optional: true
           volumeMounts:
             - name: tls-certs
               mountPath: /etc/tls/certs
