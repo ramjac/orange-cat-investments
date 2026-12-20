@@ -50,17 +50,6 @@ spec:
       containers:
         - name: frappe-hr
           image: frappe/erpnext:v15
-          volumeMounts:
-            - name: bench-data
-              mountPath: /home/frappe/frappe-bench/sites
-              subPath: sites
-            - name: bench-data
-              mountPath: /home/frappe/frappe-bench/apps
-              subPath: apps
-      volumes:
-        - name: bench-data
-          persistentVolumeClaim:
-            claimName: frappe-hr-bench-data
           # The image CMD runs gunicorn with 2 workers x 4 threads, which
           # saturates under 32-way concurrent onboarding webhooks. Run the
           # same server with double the slot count (4 workers x 4 threads);
@@ -97,6 +86,17 @@ spec:
             limits:
               cpu: "2"
               memory: 3Gi
+          volumeMounts:
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/sites
+              subPath: sites
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/apps
+              subPath: apps
+      volumes:
+        - name: bench-data
+          persistentVolumeClaim:
+            claimName: frappe-hr-bench-data
 ---
 apiVersion: v1
 kind: Service

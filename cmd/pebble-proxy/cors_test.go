@@ -19,6 +19,7 @@ func (s *stubCORSBLL) ListAlerts(_ context.Context, _ *opsv1.ListAlertsRequest) 
 }
 
 func TestPebbleCORSPreflightAndHeaders(t *testing.T) {
+	t.Setenv("PEBBLE_GATEWAY_AUTH_DISABLED", "true")
 	router := NewRouter(&stubCORSBLL{}, nil)
 
 	t.Run("OPTIONS preflight on /ops/pebble/ack returns 204 with CORS headers", func(t *testing.T) {

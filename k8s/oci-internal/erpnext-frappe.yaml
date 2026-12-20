@@ -50,17 +50,6 @@ spec:
       containers:
         - name: erpnext
           image: frappe/erpnext:v15
-          volumeMounts:
-            - name: bench-data
-              mountPath: /home/frappe/frappe-bench/sites
-              subPath: sites
-            - name: bench-data
-              mountPath: /home/frappe/frappe-bench/apps
-              subPath: apps
-      volumes:
-        - name: bench-data
-          persistentVolumeClaim:
-            claimName: erpnext-frappe-bench-data
           ports:
             - containerPort: 8000
               name: http
@@ -80,6 +69,17 @@ spec:
             limits:
               cpu: "1"
               memory: 2Gi
+          volumeMounts:
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/sites
+              subPath: sites
+            - name: bench-data
+              mountPath: /home/frappe/frappe-bench/apps
+              subPath: apps
+      volumes:
+        - name: bench-data
+          persistentVolumeClaim:
+            claimName: erpnext-frappe-bench-data
 ---
 apiVersion: v1
 kind: Service
