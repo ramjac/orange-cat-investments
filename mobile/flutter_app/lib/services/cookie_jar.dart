@@ -25,6 +25,9 @@ class CookieJar {
 
   String? operator [](String name) => _cookies[name];
 
+  static final RegExp _cookieStartPattern =
+      RegExp(r"^\s*[!#$%&'*+\-.^_`|~0-9A-Za-z]+=");
+
   /// Splits a combined comma-joined Set-Cookie header without breaking on
   /// RFC-1123 Expires dates such as "Wed, 21 Oct 2026 07:28:00 GMT".
   static List<String> splitCombinedSetCookieHeader(String rawHeader) {
@@ -32,16 +35,16 @@ class CookieJar {
     if (rawHeader.trim().isEmpty) return result;
 
     var start = 0;
-    var inExpires = false;
     for (var i = 0; i < rawHeader.length; i++) {
-      final ch = rawHeader[i];
-      if (!inExpires &&
-          i + 8 <= rawHeader.length &&
-          rawHeader.substring(i, i + 8).toLowerCase() == 'expires=') {
-        inExpires = true;
-      } else if (inExpires && ch == ';') {
-        inExpires = false;
-      } else if (!inExpires && ch == ',') {
+      if (rawHeader[i] != ',') continue;
+      final rest = rawHeader.substring(i + 1);
+      final nextSemi = rest.indexOf(';');
+      final nextComma = rest.indexOf(',');
+      var end = rest.length;
+      if (nextSemi >= 0 && nextSemi < end) end = nextSemi;
+      if (nextComma >= 0 && nextComma < end) end = nextComma;
+      final candidate = rest.substring(0, end);
+      if (_cookieStartPattern.hasMatch(candidate)) {
         final slice = rawHeader.substring(start, i).trim();
         if (slice.contains('=')) {
           result.add(slice);
