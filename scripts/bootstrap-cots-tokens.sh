@@ -703,7 +703,15 @@ if not frappe.db.exists("Salary Structure", STRUCTURE):
     structure = frappe.get_doc(build_structure())
     structure.name = STRUCTURE
     structure.insert(ignore_permissions=True)
+    structure.submit()
     created.append("Salary Structure " + structure.name)
+elif frappe.db.get_value("Salary Structure", STRUCTURE, "docstatus") != 1:
+    # HRMS only accepts submitted structures for salary slips; submit a
+    # draft left by an earlier run instead of leaving it unusable.
+    structure = frappe.get_doc("Salary Structure", STRUCTURE)
+    structure.flags.ignore_permissions = True
+    structure.submit()
+    created.append("Salary Structure " + STRUCTURE + " submitted")
 
 if not frappe.db.count("Account", filters={"company": COMPANY}):
     # Company.on_update normally creates the chart of accounts on insert;
