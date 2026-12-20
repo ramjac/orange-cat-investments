@@ -108,10 +108,15 @@ void main() {
         if (request.url.path == '/api/v1/employee/auth/forgejo/login') {
           return http.Response(
             jsonEncode({
-              'employee_id': 'emp-1',
-              'name': 'Field Tech',
-              'email': 'tech@oci.local',
-              'role': 'facilities',
+              'status': 'authenticated',
+              'session': {
+                'employee_id': 'emp-1',
+                'name': 'Field Tech',
+                'email': 'tech@oci.local',
+                'role': 'facilities',
+                'department': 'Facilities',
+              },
+              'csrf_token': 'csrf-new',
             }),
             200,
             headers: {

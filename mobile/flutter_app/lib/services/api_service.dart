@@ -197,7 +197,14 @@ class ApiService {
     try {
       final decoded = jsonDecode(response.body);
       if (decoded is Map<String, dynamic>) {
-        payload = decoded;
+        // The BFF wraps employee fields in `session` alongside
+        // status/csrf_token; unwrap so the model sees the fields.
+        final inner = decoded['session'];
+        payload = inner is Map<String, dynamic> ? inner : decoded;
+        if (decoded['csrf_token'] != null &&
+            decoded['csrf_token'].toString().isNotEmpty) {
+          csrfToken = decoded['csrf_token'].toString();
+        }
       }
     } catch (_) {}
 
