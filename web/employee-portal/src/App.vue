@@ -3558,19 +3558,21 @@ async function toggleMedicalHold() {
 
 async function saveSchedule() {
   if (!selectedFelineId.value || !currentSchedule.value) return;
+  const felineId = selectedFelineId.value;
+  const schedule = currentSchedule.value;
   const payload = {
-    dietary_plan: currentSchedule.value.dietary_plan,
-    feeding_times: Array.isArray(currentSchedule.value.feeding_times) ? currentSchedule.value.feeding_times : [],
-    special_medical_needs: currentSchedule.value.special_medical_needs || '',
-    preferred_perch_zone: currentSchedule.value.preferred_perch_zone || '',
-    emergency_medical_hold: Boolean(currentSchedule.value.emergency_medical_hold)
+    dietary_plan: schedule.dietary_plan,
+    feeding_times: Array.isArray(schedule.feeding_times) ? schedule.feeding_times : [],
+    special_medical_needs: schedule.special_medical_needs || '',
+    preferred_perch_zone: schedule.preferred_perch_zone || '',
+    emergency_medical_hold: Boolean(schedule.emergency_medical_hold)
   };
-  if (currentSchedule.value.caretaker_id) {
-    payload.caretaker_id = currentSchedule.value.caretaker_id;
+  if (schedule.caretaker_id) {
+    payload.caretaker_id = schedule.caretaker_id;
   }
   try {
     const res = await apiFetch(
-      `/api/v1/workforce/care-schedules/${encodeURIComponent(selectedFelineId.value)}`,
+      `/api/v1/workforce/care-schedules/${encodeURIComponent(felineId)}`,
       {
         method: 'PUT',
         body: JSON.stringify(payload)
@@ -3579,9 +3581,10 @@ async function saveSchedule() {
     if (res.ok) {
       const updated = await res.json().catch(() => null);
       if (updated && typeof updated === 'object') {
-        schedules.value[selectedFelineId.value] = normalizeCareSchedule(selectedFelineId.value, updated);
+        schedules.value[felineId] = normalizeCareSchedule(felineId, updated);
       }
-      showToast(`Care Schedule saved for ${selectedFeline.value?.name || selectedFelineId.value}`);
+      const felineName = felineRoster.value.find(c => c.id === felineId)?.name || felineId;
+      showToast(`Care Schedule saved for ${felineName}`);
     } else {
       const err = await res.json().catch(() => ({}));
       showToast(err.error || `Failed to save Care Schedule (HTTP ${res.status})`);
