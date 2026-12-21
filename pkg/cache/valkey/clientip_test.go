@@ -17,7 +17,7 @@ func TestClientIP_IgnoresSpoofedHeadersFromUntrustedPeer(t *testing.T) {
 }
 
 func TestClientIP_RightmostUntrustedHopFromTrustedProxy(t *testing.T) {
-	t.Setenv("TRUSTED_PROXY_CIDRS", "")
+	t.Setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
 	req, _ := http.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443"
 	// Leftmost entries are client-supplied; the gateway appended the
@@ -29,12 +29,32 @@ func TestClientIP_RightmostUntrustedHopFromTrustedProxy(t *testing.T) {
 }
 
 func TestClientIP_AllTrustedChainFallsBackToLeftmost(t *testing.T) {
-	t.Setenv("TRUSTED_PROXY_CIDRS", "")
+	t.Setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/8,192.168.0.0/16")
 	req, _ := http.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "192.168.1.10:443"
 	req.Header.Set("X-Forwarded-For", "10.0.0.5, 10.0.0.6")
 	if got := ClientIP(req); got != "10.0.0.5" {
 		t.Fatalf("ClientIP = %q, want leftmost 10.0.0.5", got)
+	}
+}
+
+func TestClientIP_PrivatePeerUntrustedWithoutExplicitConfig(t *testing.T) {
+	t.Setenv("TRUSTED_PROXY_CIDRS", "")
+	req, _ := http.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.50:443"
+	req.Header.Set("X-Forwarded-For", "198.51.100.7, 192.168.1.50")
+	if got := ClientIP(req); got != "192.168.1.50" {
+		t.Fatalf("ClientIP = %q, want direct peer 192.168.1.50", got)
+	}
+}
+
+func TestClientIP_ExplicitConfigReplacesDefaults(t *testing.T) {
+	t.Setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/8")
+	req, _ := http.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.10:443"
+	req.Header.Set("X-Forwarded-For", "198.51.100.7, 192.168.1.50")
+	if got := ClientIP(req); got != "192.168.1.10" {
+		t.Fatalf("ClientIP = %q, want direct peer 192.168.1.10 (192.168 not configured)", got)
 	}
 }
 

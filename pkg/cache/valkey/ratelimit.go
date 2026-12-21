@@ -183,21 +183,14 @@ func (rl *RateLimiter) allowMemory(key string, limit int, window time.Duration) 
 	return true, remaining, 0, nil
 }
 
-// trustedProxyCIDRs returns the CIDR ranges treated as trusted forward
-// proxies (Envoy Gateway and in-cluster hops). Private, loopback, and
-// link-local ranges are trusted by default; TRUSTED_PROXY_CIDRS adds
-// comma-separated CIDRs (or bare IPs) for the deployment's gateway ranges.
+// trustedProxyCIDRs returns only the explicitly configured trusted forward
+// proxy ranges from TRUSTED_PROXY_CIDRS (comma-separated CIDRs or bare IPs).
+// There are no implicit defaults: trusting private ranges by default would
+// let a LAN client's own address be skipped as a "trusted hop", exposing
+// spoofed leftmost X-Forwarded-For entries. When unset or empty, no peer is
+// trusted and forwarding headers are ignored (fail closed).
 func trustedProxyCIDRs() []*net.IPNet {
-	nets := []*net.IPNet{
-		{IP: net.ParseIP("10.0.0.0"), Mask: net.CIDRMask(8, 32)},
-		{IP: net.ParseIP("172.16.0.0"), Mask: net.CIDRMask(12, 32)},
-		{IP: net.ParseIP("192.168.0.0"), Mask: net.CIDRMask(16, 32)},
-		{IP: net.ParseIP("127.0.0.0"), Mask: net.CIDRMask(8, 32)},
-		{IP: net.ParseIP("169.254.0.0"), Mask: net.CIDRMask(16, 32)},
-		{IP: net.ParseIP("::1"), Mask: net.CIDRMask(128, 128)},
-		{IP: net.ParseIP("fc00::"), Mask: net.CIDRMask(7, 128)},
-		{IP: net.ParseIP("fe80::"), Mask: net.CIDRMask(10, 128)},
-	}
+	var nets []*net.IPNet
 	for _, entry := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
