@@ -206,7 +206,7 @@ func (s *OnboardingSaga) Execute(ctx context.Context, req OnboardingRequest) (*O
 		Message:        "Employee onboarding saga completed successfully",
 	}
 
-	s.publishOnboardingEvent(req, result)
+	s.publishOnboardingEvent(ctx, req, result)
 
 	telemetry.RecordOnboardingAttempt(ctx, true)
 	return result, nil
@@ -346,7 +346,7 @@ func publishWithRetry(logger *slog.Logger, pub message.Publisher, topic string, 
 	logger.Error("event publish failed after retries", "topic", topic, "event_id", msg.UUID, "error", err)
 }
 
-func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *OnboardingResult) {
+func (s *OnboardingSaga) publishOnboardingEvent(ctx context.Context, req OnboardingRequest, result *OnboardingResult) {
 	if s.publisher == nil {
 		return
 	}
@@ -354,7 +354,7 @@ func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *O
 	// downstream notification handlers can resolve a verified recipient.
 	// OnboardingResult is a domain aggregate with no contact fields, and
 	// emitting it caused consumers to silently skip the notification.
-	compliant := envelope.NewCompliantEventEnvelope(context.Background(), "events.workforce.employee_onboarded.v1", "", envelope.EmployeeOnboardedPayload{
+	compliant := envelope.NewCompliantEventEnvelope(ctx, "events.workforce.employee_onboarded.v1", "", envelope.EmployeeOnboardedPayload{
 		EmployeeID:   result.EmployeeID,
 		EmployeeType: req.EmployeeType,
 		FirstName:    req.FirstName,
@@ -372,5 +372,6 @@ func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *O
 	}
 	data, _ := json.Marshal(event)
 	msg := message.NewMessage(event.EventID, data)
+	msg.SetContext(ctx)
 	publishWithRetry(s.logger, s.publisher, "events.workforce.employee_onboarded.v1", msg)
 }
