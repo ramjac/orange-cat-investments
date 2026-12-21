@@ -57,6 +57,26 @@ allow if {
 	input.actor.role in {"hr", "admin", "manager", "veterinary"}
 }
 
+allow if {
+	input.action == "create_incident"
+	input.actor.role != ""
+}
+
+allow if {
+	input.action == "update_incident_status"
+	input.actor.role in {"ops", "admin", "veterinary"}
+}
+
+allow if {
+	input.action == "create_firmware_release"
+	input.actor.role in {"facilities", "engineering", "admin"}
+}
+
+allow if {
+	input.action == "trigger_ota_rollout"
+	input.actor.role in {"facilities", "engineering", "admin"}
+}
+
 deny_reasons contains msg if {
 	input.actor.role == ""
 	msg := "authenticated actor role is required"
@@ -109,4 +129,22 @@ deny_reasons contains msg if {
 	input.action == "manage_review_cycle"
 	not input.actor.role in {"hr", "admin", "manager", "veterinary"}
 	msg := sprintf("role %q is not authorized to create or modify review cycles", [input.actor.role])
+}
+
+deny_reasons contains msg if {
+	input.action == "update_incident_status"
+	not input.actor.role in {"ops", "admin", "veterinary"}
+	msg := sprintf("role %q is not authorized to change incident status (ops, admin, or veterinary role required)", [input.actor.role])
+}
+
+deny_reasons contains msg if {
+	input.action == "create_firmware_release"
+	not input.actor.role in {"facilities", "engineering", "admin"}
+	msg := sprintf("role %q is not authorized to publish firmware releases (facilities, engineering, or admin role required)", [input.actor.role])
+}
+
+deny_reasons contains msg if {
+	input.action == "trigger_ota_rollout"
+	not input.actor.role in {"facilities", "engineering", "admin"}
+	msg := sprintf("role %q is not authorized to trigger OTA rollouts (facilities, engineering, or admin role required)", [input.actor.role])
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/orange-cat-investments/oci/pkg/cots/nextcloud"
+	"github.com/orange-cat-investments/oci/pkg/envelope"
 )
 
 func (s *workforceService) ListGroupFolders(ctx context.Context) ([]nextcloud.GroupFolder, error) {
@@ -163,7 +164,7 @@ func (s *workforceService) CreateCalendarEvent(ctx context.Context, event nextcl
 	defer s.memMu.Unlock()
 
 	if event.EventID == "" {
-		event.EventID = fmt.Sprintf("evt-%d", time.Now().UnixNano())
+		event.EventID = envelope.NewEventID()
 	}
 	if event.Calendar == "" {
 		event.Calendar = "Shift Rotations"

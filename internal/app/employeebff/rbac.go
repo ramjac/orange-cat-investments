@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/orange-cat-investments/oci/pkg/grpcutil"
 	"github.com/orange-cat-investments/oci/pkg/session"
 	sessionvalkey "github.com/orange-cat-investments/oci/pkg/session/valkey"
 )
@@ -80,8 +81,8 @@ func SessionAuthMiddleware(store SessionStore) func(http.Handler) http.Handler {
 			// 2. Check Authorization Bearer header
 			if token == "" {
 				authHeader := r.Header.Get("Authorization")
-				if strings.HasPrefix(authHeader, "Bearer ") {
-					token = strings.TrimPrefix(authHeader, "Bearer ")
+				if t, ok := strings.CutPrefix(authHeader, "Bearer "); ok {
+					token = t
 				}
 			}
 
@@ -177,6 +178,41 @@ func CSRFProtectMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// handleProtected registers handler behind session authentication, role
+// checks, and (for state-changing methods) double-submit CSRF. The path
+// should be the /api/v1/... form; an unversioned alias is registered too.
+// This is the shared protected-route helper for all Employee BFF route
+// groups (facilities, quant, workforce via router.go's protect chain).
+func (b *EmployeeBFF) handleProtected(mux *http.ServeMux, method, path string, handler http.HandlerFunc, roles ...string) {
+	var finalHandler http.Handler = handler
+	if len(roles) > 0 {
+		finalHandler = RequireRoleMiddleware(roles...)(finalHandler)
+	}
+	if method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete || method == http.MethodPatch {
+		finalHandler = CSRFProtectMiddleware(finalHandler)
+	}
+	finalHandler = SessionAuthMiddleware(b.sessionStore)(finalHandler)
+	mux.Handle(method+" "+path, finalHandler)
+	if strings.HasPrefix(path, "/api/v1/") {
+		mux.Handle(method+" "+strings.TrimPrefix(path, "/api/v1"), finalHandler)
+	}
+}
+
+// outgoingActorCtx propagates the authenticated employee session as gRPC
+// actor metadata so internal-bll can apply fail-closed OPA/Rego checks.
+func outgoingActorCtx(r *http.Request) context.Context {
+	ctx := r.Context()
+	if sess := session.EmployeeFromContext(ctx); sess != nil {
+		return grpcutil.WithOutgoingActor(ctx, grpcutil.ActorContext{
+			ActorID:    sess.EmployeeID,
+			Role:       sess.Role,
+			Department: sess.Department,
+			Email:      sess.Email,
+		})
+	}
+	return ctx
+}
+
 // InternalServiceAuthMiddleware authenticates internal service callers (such as worker or internal BLL)
 // via an internal service authorization token or shared secret.
 func InternalServiceAuthMiddleware() func(http.Handler) http.Handler {
@@ -185,8 +221,8 @@ func InternalServiceAuthMiddleware() func(http.Handler) http.Handler {
 			token := r.Header.Get("X-Internal-Service-Key")
 			if token == "" {
 				authHeader := r.Header.Get("Authorization")
-				if strings.HasPrefix(authHeader, "Bearer ") {
-					token = strings.TrimPrefix(authHeader, "Bearer ")
+				if t, ok := strings.CutPrefix(authHeader, "Bearer "); ok {
+					token = t
 				}
 			}
 

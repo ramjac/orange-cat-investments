@@ -122,6 +122,10 @@ type mockOpsClient struct {
 	opsv1.OpsServiceClient
 }
 
+func (m *mockOpsClient) AppendAuditLog(_ context.Context, _ *opsv1.AppendAuditLogRequest) (*opsv1.AppendAuditLogResponse, error) {
+	return &opsv1.AppendAuditLogResponse{}, nil
+}
+
 func (m *mockOpsClient) CreateTicket(_ context.Context, in *opsv1.CreateTicketRequest) (*opsv1.CreateTicketResponse, error) {
 	return &opsv1.CreateTicketResponse{
 		Ticket: &opsv1.ITTicket{
@@ -154,8 +158,9 @@ func TestInternalBLLCreateIncidentAndOTA(t *testing.T) {
 
 	client := internalbllv1.NewInternalBLLServiceClient(conn)
 
+	adminCtx := grpcutil.WithOutgoingActor(context.Background(), grpcutil.ActorContext{ActorID: "emp-admin-01", Role: "admin"})
 	// 1. Create incident & verify event publication
-	incResp, err := client.CreateIncident(context.Background(), &workforcev1.CreateIncidentRequest{
+	incResp, err := client.CreateIncident(adminCtx, &workforcev1.CreateIncidentRequest{
 		Title:       "Unauthorized Perch",
 		Category:    "perch_dispute",
 		Severity:    "high",
@@ -169,7 +174,7 @@ func TestInternalBLLCreateIncidentAndOTA(t *testing.T) {
 	}
 
 	// 2. Trigger OTA rollout & verify event publication
-	otaResp, err := client.TriggerOTARollout(context.Background(), &facilitiesv1.CreateOTAJobRequest{
+	otaResp, err := client.TriggerOTARollout(adminCtx, &facilitiesv1.CreateOTAJobRequest{
 		AssetIDs:  []string{"asset-001", "asset-002"},
 		ReleaseID: "rel-v2.1",
 	})

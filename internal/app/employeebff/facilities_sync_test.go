@@ -50,7 +50,14 @@ func TestSyncOfflineLogsSanitizesNonUUIDFields(t *testing.T) {
 		}
 	]`
 
+	sess, err := bff.SessionStore().Create("emp-fac-01", "fac@example.com", "Fac", "facilities", "Facilities")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/facilities/sync/maintenance-logs", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: "__Host-employee-session", Value: sess.SessionID})
+	req.AddCookie(&http.Cookie{Name: "employee_csrf_token", Value: "test-csrf"})
+	req.Header.Set("X-CSRF-Token", "test-csrf")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/orange-cat-investments/oci/pkg/authz/policy"
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
@@ -20,6 +21,9 @@ var validIncidentCategories = map[string]bool{
 }
 
 func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncidentRequest) (*workforcev1.CreateIncidentResponse, error) {
+	if err := s.authorizeWorkforce(ctx, "create_incident", policy.WorkforceResource{ResourceID: in.InvolvedFelineID}); err != nil {
+		return nil, err
+	}
 	if in.Title == "" || in.Description == "" {
 		return nil, status.Error(codes.InvalidArgument, "title and description are required for incident logging")
 	}
@@ -52,7 +56,7 @@ func (s *Server) CreateIncident(ctx context.Context, in *workforcev1.CreateIncid
 	protoInc := resp.Incident
 	if protoInc != nil {
 		if s.meiliClient != nil {
-			_ = s.meiliClient.IndexDocuments(ctx, "employee_knowledge", []map[string]interface{}{
+			_ = s.meiliClient.IndexDocuments(ctx, "employee_knowledge", []map[string]any{
 				{
 					"id":       protoInc.IncidentID,
 					"category": "incident",
@@ -77,6 +81,9 @@ func (s *Server) ListIncidents(ctx context.Context, in *workforcev1.ListIncident
 }
 
 func (s *Server) UpdateIncidentStatus(ctx context.Context, in *workforcev1.UpdateIncidentStatusRequest) (*workforcev1.UpdateIncidentStatusResponse, error) {
+	if err := s.authorizeWorkforce(ctx, "update_incident_status", policy.WorkforceResource{ResourceID: in.IncidentID}); err != nil {
+		return nil, err
+	}
 	if in.IncidentID == "" || in.Status == "" {
 		return nil, status.Error(codes.InvalidArgument, "incident_id and status are required")
 	}
@@ -113,7 +120,7 @@ func (s *Server) BroadcastPebbleIncidentAlert(ctx context.Context, in *internalb
 		ticketID = resp.Ticket.TicketID
 	}
 	if s.meiliClient != nil {
-		_ = s.meiliClient.IndexDocuments(ctx, "employee_knowledge", []map[string]interface{}{
+		_ = s.meiliClient.IndexDocuments(ctx, "employee_knowledge", []map[string]any{
 			{
 				"id":       in.IncidentID,
 				"category": "incident",

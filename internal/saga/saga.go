@@ -330,6 +330,22 @@ func (s *OnboardingSaga) getChecklistTasks(ctx context.Context, req OnboardingRe
 	return taskNames
 }
 
+// publishWithRetry publishes a message with bounded retries instead of
+// discarding failures; final failures are logged with topic and event ID
+// only (never payload contents).
+func publishWithRetry(logger *slog.Logger, pub message.Publisher, topic string, msg *message.Message) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err = pub.Publish(topic, msg); err == nil {
+			return
+		}
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt) * 100 * time.Millisecond)
+		}
+	}
+	logger.Error("event publish failed after retries", "topic", topic, "event_id", msg.UUID, "error", err)
+}
+
 func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *OnboardingResult) {
 	if s.publisher == nil {
 		return
@@ -338,22 +354,23 @@ func (s *OnboardingSaga) publishOnboardingEvent(req OnboardingRequest, result *O
 	// downstream notification handlers can resolve a verified recipient.
 	// OnboardingResult is a domain aggregate with no contact fields, and
 	// emitting it caused consumers to silently skip the notification.
+	compliant := envelope.NewCompliantEventEnvelope(context.Background(), "events.workforce.employee_onboarded.v1", "", envelope.EmployeeOnboardedPayload{
+		EmployeeID:   result.EmployeeID,
+		EmployeeType: req.EmployeeType,
+		FirstName:    req.FirstName,
+		LastName:     req.LastName,
+		Email:        req.Email,
+		RoleTitle:    req.RoleTitle,
+		Department:   req.Department,
+	})
 	event := EventEnvelope[envelope.EmployeeOnboardedPayload]{
-		EventID:       fmt.Sprintf("evt-onboard-%d", time.Now().UnixNano()),
-		EventType:     "events.workforce.employee_onboarded.v1",
-		OccurredAt:    time.Now().UTC(),
-		CorrelationID: fmt.Sprintf("corr-%s", result.EmployeeID),
-		Payload: envelope.EmployeeOnboardedPayload{
-			EmployeeID:   result.EmployeeID,
-			EmployeeType: req.EmployeeType,
-			FirstName:    req.FirstName,
-			LastName:     req.LastName,
-			Email:        req.Email,
-			RoleTitle:    req.RoleTitle,
-			Department:   req.Department,
-		},
+		EventID:       compliant.EventID,
+		EventType:     compliant.EventType,
+		OccurredAt:    compliant.OccurredAt,
+		CorrelationID: compliant.CorrelationID,
+		Payload:       compliant.Payload,
 	}
 	data, _ := json.Marshal(event)
 	msg := message.NewMessage(event.EventID, data)
-	_ = s.publisher.Publish("events.workforce.employee_onboarded.v1", msg)
+	publishWithRetry(s.logger, s.publisher, "events.workforce.employee_onboarded.v1", msg)
 }

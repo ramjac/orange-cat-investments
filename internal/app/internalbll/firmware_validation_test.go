@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	facilitiesv1 "github.com/orange-cat-investments/oci/pkg/gen/go/facilities/v1"
+	"github.com/orange-cat-investments/oci/pkg/grpcutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -97,7 +98,7 @@ func TestCreateFirmwareRelease_RejectsUnsignedOrMalformed(t *testing.T) {
 			stub := &stubRecordingFacilitiesClient{}
 			srv := NewServer(nil, stub, nil, nil, slog.Default())
 
-			_, err := srv.CreateFirmwareRelease(context.Background(), tc.request)
+			_, err := srv.CreateFirmwareRelease(grpcutil.WithIncomingActor(context.Background(), grpcutil.ActorContext{ActorID: "emp-human-fac", Role: "facilities"}), tc.request)
 			require.Error(t, err)
 			assert.Equal(t, codes.InvalidArgument, status.Code(err))
 			assert.Contains(t, err.Error(), tc.wantMessage)
@@ -123,7 +124,7 @@ func TestCreateFirmwareRelease_ForwardsSignedRelease(t *testing.T) {
 		CosignSignature: "ZmFrZS1zaWduYXR1cmU=",
 		Status:          "published",
 	}
-	_, err := srv.CreateFirmwareRelease(context.Background(), req)
+	_, err := srv.CreateFirmwareRelease(grpcutil.WithIncomingActor(context.Background(), grpcutil.ActorContext{ActorID: "emp-human-fac", Role: "facilities"}), req)
 	require.NoError(t, err)
 	require.Len(t, stub.calls, 1)
 	assert.Same(t, req, stub.calls[0])

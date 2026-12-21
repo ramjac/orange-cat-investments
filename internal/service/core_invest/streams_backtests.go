@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/orange-cat-investments/oci/internal/repository/core_invest"
 	"github.com/orange-cat-investments/oci/pkg/envelope"
 )
@@ -83,20 +82,12 @@ func (s *coreInvestService) StartBacktestRun(ctx context.Context, strategyRef st
 	}
 
 	if s.publisher != nil {
-		eventID := uuid.NewString()
-		if idv7, idErr := uuid.NewV7(); idErr == nil {
-			eventID = idv7.String()
-		}
-		_ = s.publisher.Publish(envelope.TopicBacktestRun, envelope.NewEventEnvelope(
-			ctx,
-			eventID,
-			envelope.TopicBacktestRun,
-			"",
+		evt := envelope.NewCompliantEventEnvelope(ctx, envelope.TopicBacktestRun, "",
 			map[string]any{
 				"backtest_id": createdRun.BacktestID,
 				"strategy_id": createdRun.StrategyID,
-			},
-		))
+			})
+		envelope.PublishWithRetry(nil, envelope.TopicBacktestRun, evt.EventID, func() error { return s.publisher.Publish(envelope.TopicBacktestRun, evt) })
 	}
 
 	return createdRun, nil

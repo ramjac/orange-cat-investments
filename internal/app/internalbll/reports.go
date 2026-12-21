@@ -126,15 +126,12 @@ func (s *Server) TriggerMonthlyReport(ctx context.Context, in *internalbllv1.Tri
 	}
 
 	if s.publisher != nil {
-		_ = s.publisher.Publish("events.reporting.generate_monthly_requested.v1", envelope.NewEventEnvelope(ctx,
-			fmt.Sprintf("evt-rep-req-%d", time.Now().UnixNano()),
-			"events.reporting.generate_monthly_requested.v1",
-			"",
+		evt := envelope.NewCompliantEventEnvelope(ctx, "events.reporting.generate_monthly_requested.v1", "",
 			envelope.GenerateMonthlyReportRequestedPayload{
 				Period:      period,
 				RequestedBy: requestedBy,
-			},
-		))
+			})
+		envelope.PublishWithRetry(s.logger, "events.reporting.generate_monthly_requested.v1", evt.EventID, func() error { return s.publisher.Publish("events.reporting.generate_monthly_requested.v1", evt) })
 	}
 
 	genResp, err := s.GenerateMonthlyReport(ctx, &internalbllv1.GenerateMonthlyReportRequest{
@@ -274,10 +271,7 @@ func (s *Server) GenerateMonthlyReport(ctx context.Context, in *internalbllv1.Ge
 	}
 
 	if s.publisher != nil {
-		_ = s.publisher.Publish("events.reporting.report_archived.v1", envelope.NewEventEnvelope(ctx,
-			fmt.Sprintf("evt-rep-%d", time.Now().UnixNano()),
-			"reporting.report_archived.v1",
-			"",
+		evt := envelope.NewCompliantEventEnvelope(ctx, "events.reporting.report_archived.v1", "",
 			map[string]any{
 				"report_id":        protoRep.ReportID,
 				"period":           protoRep.Period,
@@ -287,8 +281,8 @@ func (s *Server) GenerateMonthlyReport(ctx context.Context, in *internalbllv1.Ge
 				"operational_burn": protoRep.OperationalBurn,
 				"cash_reserves":    protoRep.CashReserves,
 				"headcount":        protoRep.TotalHeadcount,
-			},
-		))
+			})
+		envelope.PublishWithRetry(s.logger, "events.reporting.report_archived.v1", evt.EventID, func() error { return s.publisher.Publish("events.reporting.report_archived.v1", evt) })
 	}
 
 	summary := &internalbllv1.ExecutiveReportSummary{

@@ -17,7 +17,9 @@ func (b *CustomerBFF) Routes() http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(chimiddleware.RequestID)
-	r.Use(chimiddleware.RealIP)
+	// No RealIP middleware: it trusts spoofed X-Forwarded-For. Rate-limit
+	// and idempotency keys use cachevalkey.ClientIP, which only honors the
+	// XFF chain appended by trusted proxies.
 	r.Use(chimiddleware.Recoverer)
 	r.Use(versioning.Middleware(versioning.DefaultConfig()))
 	r.Use(waf.Middleware(waf.DefaultConfig()))

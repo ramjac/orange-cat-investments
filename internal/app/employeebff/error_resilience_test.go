@@ -38,7 +38,12 @@ func TestEmployeeBFF_LogsAndSanitizesUnavailableErrors(t *testing.T) {
 	mux := http.NewServeMux()
 	bff.RegisterFacilitiesRoutes(mux)
 
+	sess, err := bff.SessionStore().Create("emp-fac-01", "fac@example.com", "Fac", "facilities", "Facilities")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
 	req := httptest.NewRequest(http.MethodGet, "/facilities/assets", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-employee-session", Value: sess.SessionID})
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 

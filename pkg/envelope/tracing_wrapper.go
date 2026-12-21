@@ -1,7 +1,6 @@
 package envelope
 
 import (
-
 	"github.com/ThreeDotsLabs/watermill/message"
 )
 

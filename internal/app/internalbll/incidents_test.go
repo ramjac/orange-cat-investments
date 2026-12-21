@@ -7,6 +7,7 @@ import (
 	internalbllv1 "github.com/orange-cat-investments/oci/pkg/gen/go/internal_bll/v1"
 	opsv1 "github.com/orange-cat-investments/oci/pkg/gen/go/ops/v1"
 	workforcev1 "github.com/orange-cat-investments/oci/pkg/gen/go/workforce/v1"
+	"github.com/orange-cat-investments/oci/pkg/grpcutil"
 	"github.com/orange-cat-investments/oci/pkg/search/meilisearch"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,7 +57,7 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 		SearchClient: meiliClient,
 	})
 
-	ctx := context.Background()
+	ctx := grpcutil.WithIncomingActor(context.Background(), grpcutil.ActorContext{ActorID: "emp-human-alice", Role: "staff"})
 
 	// 1. CreateIncident should index into employee_knowledge
 	resp, err := s.CreateIncident(ctx, &workforcev1.CreateIncidentRequest{
@@ -97,7 +98,7 @@ func TestIncidents_MeilisearchIndexing(t *testing.T) {
 
 func TestCreateIncident_ValidatesDBCategories(t *testing.T) {
 	s := NewServer(&mockWFForIncident{}, nil, &mockOpsForIncident{}, &dummyPub{}, nil, Config{})
-	ctx := context.Background()
+	ctx := grpcutil.WithIncomingActor(context.Background(), grpcutil.ActorContext{ActorID: "emp-human-alice", Role: "staff"})
 
 	for _, cat := range []string{"perch_dispute", "spillage", "unauthorized_treat", "habitat_disruption"} {
 		t.Run("accepts_"+cat, func(t *testing.T) {

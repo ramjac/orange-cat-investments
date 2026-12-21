@@ -15,10 +15,10 @@ import (
 )
 
 type recordingSagaPublisher struct {
-	mu     sync.Mutex
-	topic  string
+	mu      sync.Mutex
+	topic   string
 	payload []byte
-	count  int
+	count   int
 }
 
 func (p *recordingSagaPublisher) Close() error { return nil }

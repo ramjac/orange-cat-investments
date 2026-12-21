@@ -9,25 +9,25 @@ import (
 )
 
 type CreateReviewCycleParams struct {
-	EmployeeID              string
-	ReviewType              string
-	ReviewPeriod            string
-	Phase                   string
-	ScheduledFor            string
-	ReviewerID              *string
-	Notes                   *string
-	SelfAppraisal           *string
-	SelfScore               *float64
-	PeerFeedback            *string
-	PeerScore               *float64
-	PeerReviewerID          *string
-	ManagerAssessment       *string
-	ManagerScore            *float64
-	KPIRatings              *string
-	WellnessAuditScore      *float64
+	EmployeeID             string
+	ReviewType             string
+	ReviewPeriod           string
+	Phase                  string
+	ScheduledFor           string
+	ReviewerID             *string
+	Notes                  *string
+	SelfAppraisal          *string
+	SelfScore              *float64
+	PeerFeedback           *string
+	PeerScore              *float64
+	PeerReviewerID         *string
+	ManagerAssessment      *string
+	ManagerScore           *float64
+	KPIRatings             *string
+	WellnessAuditScore     *float64
 	HabitatRecommendations *string
-	ClinicalAuditorID       *string
-	VHRRecordID             *string
+	ClinicalAuditorID      *string
+	VHRRecordID            *string
 }
 
 func (s *workforceService) CreateReviewCycle(ctx context.Context, params CreateReviewCycleParams) (*workforce.ReviewCycle, error) {
@@ -78,26 +78,26 @@ func (s *workforceService) CreateReviewCycle(ctx context.Context, params CreateR
 	}
 
 	rc := &workforce.ReviewCycle{
-		EmployeeID:              params.EmployeeID,
-		ReviewType:              params.ReviewType,
-		ReviewPeriod:            params.ReviewPeriod,
-		Phase:                   params.Phase,
-		ScheduledFor:            params.ScheduledFor,
-		Status:                  "scheduled",
-		ReviewerID:              params.ReviewerID,
-		Notes:                   params.Notes,
-		SelfAppraisal:           params.SelfAppraisal,
-		SelfScore:               params.SelfScore,
-		PeerFeedback:            params.PeerFeedback,
-		PeerScore:               params.PeerScore,
-		PeerReviewerID:          params.PeerReviewerID,
-		ManagerAssessment:       params.ManagerAssessment,
-		ManagerScore:            params.ManagerScore,
-		KPIRatings:              params.KPIRatings,
-		WellnessAuditScore:      params.WellnessAuditScore,
+		EmployeeID:             params.EmployeeID,
+		ReviewType:             params.ReviewType,
+		ReviewPeriod:           params.ReviewPeriod,
+		Phase:                  params.Phase,
+		ScheduledFor:           params.ScheduledFor,
+		Status:                 "scheduled",
+		ReviewerID:             params.ReviewerID,
+		Notes:                  params.Notes,
+		SelfAppraisal:          params.SelfAppraisal,
+		SelfScore:              params.SelfScore,
+		PeerFeedback:           params.PeerFeedback,
+		PeerScore:              params.PeerScore,
+		PeerReviewerID:         params.PeerReviewerID,
+		ManagerAssessment:      params.ManagerAssessment,
+		ManagerScore:           params.ManagerScore,
+		KPIRatings:             params.KPIRatings,
+		WellnessAuditScore:     params.WellnessAuditScore,
 		HabitatRecommendations: params.HabitatRecommendations,
-		ClinicalAuditorID:       params.ClinicalAuditorID,
-		VHRRecordID:             params.VHRRecordID,
+		ClinicalAuditorID:      params.ClinicalAuditorID,
+		VHRRecordID:            params.VHRRecordID,
 	}
 
 	return s.repo.CreateReviewCycle(ctx, rc)
@@ -131,26 +131,26 @@ func (s *workforceService) ListReviewCycles(ctx context.Context, employeeID, sta
 }
 
 type UpdateReviewCycleParams struct {
-	ID                      string
-	ReviewPeriod            *string
-	Phase                   *string
-	Status                  *string
-	ReviewerID              *string
-	Score                   *float64
-	Notes                   *string
-	SelfAppraisal           *string
-	SelfScore               *float64
-	PeerFeedback            *string
-	PeerScore               *float64
-	PeerReviewerID          *string
-	ManagerAssessment       *string
-	ManagerScore            *float64
-	KPIRatings              *string
-	WellnessAuditScore      *float64
+	ID                     string
+	ReviewPeriod           *string
+	Phase                  *string
+	Status                 *string
+	ReviewerID             *string
+	Score                  *float64
+	Notes                  *string
+	SelfAppraisal          *string
+	SelfScore              *float64
+	PeerFeedback           *string
+	PeerScore              *float64
+	PeerReviewerID         *string
+	ManagerAssessment      *string
+	ManagerScore           *float64
+	KPIRatings             *string
+	WellnessAuditScore     *float64
 	HabitatRecommendations *string
-	ClinicalAuditorID       *string
-	VHRRecordID             *string
-	CompletedAt             *time.Time
+	ClinicalAuditorID      *string
+	VHRRecordID            *string
+	CompletedAt            *time.Time
 }
 
 func (s *workforceService) UpdateReviewCycle(ctx context.Context, params UpdateReviewCycleParams) (*workforce.ReviewCycle, error) {
@@ -362,10 +362,10 @@ func (s *workforceService) SubmitVeterinaryAudit(ctx context.Context, id, audito
 		return nil, errors.New("wellness_audit_score must be between 0.00 and 5.00")
 	}
 	return s.UpdateReviewCycle(ctx, UpdateReviewCycleParams{
-		ID:                      id,
-		ClinicalAuditorID:       &auditorID,
-		WellnessAuditScore:      &wellnessScore,
+		ID:                     id,
+		ClinicalAuditorID:      &auditorID,
+		WellnessAuditScore:     &wellnessScore,
 		HabitatRecommendations: &recommendations,
-		VHRRecordID:             vhrRecordID,
+		VHRRecordID:            vhrRecordID,
 	})
 }

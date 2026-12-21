@@ -148,10 +148,7 @@ func (rl *RateLimiter) Allow(ctx context.Context, key string, limit int, window 
 		return false, 0, retryAfter, nil
 	}
 
-	remaining := limit - int(countInt)
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(limit-int(countInt), 0)
 	return true, remaining, 0, nil
 }
 
@@ -186,20 +183,86 @@ func (rl *RateLimiter) allowMemory(key string, limit int, window time.Duration) 
 	return true, remaining, 0, nil
 }
 
-// ClientIP extracts the remote client IP from headers or RemoteAddr.
+// trustedProxyCIDRs returns the CIDR ranges treated as trusted forward
+// proxies (Envoy Gateway and in-cluster hops). Private, loopback, and
+// link-local ranges are trusted by default; TRUSTED_PROXY_CIDRS adds
+// comma-separated CIDRs (or bare IPs) for the deployment's gateway ranges.
+func trustedProxyCIDRs() []*net.IPNet {
+	nets := []*net.IPNet{
+		{IP: net.ParseIP("10.0.0.0"), Mask: net.CIDRMask(8, 32)},
+		{IP: net.ParseIP("172.16.0.0"), Mask: net.CIDRMask(12, 32)},
+		{IP: net.ParseIP("192.168.0.0"), Mask: net.CIDRMask(16, 32)},
+		{IP: net.ParseIP("127.0.0.0"), Mask: net.CIDRMask(8, 32)},
+		{IP: net.ParseIP("169.254.0.0"), Mask: net.CIDRMask(16, 32)},
+		{IP: net.ParseIP("::1"), Mask: net.CIDRMask(128, 128)},
+		{IP: net.ParseIP("fc00::"), Mask: net.CIDRMask(7, 128)},
+		{IP: net.ParseIP("fe80::"), Mask: net.CIDRMask(10, 128)},
+	}
+	for _, entry := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if _, cidr, err := net.ParseCIDR(entry); err == nil {
+			nets = append(nets, cidr)
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			mask := net.CIDRMask(32, 32)
+			if ip.To4() == nil {
+				mask = net.CIDRMask(128, 128)
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: mask})
+		}
+	}
+	return nets
+}
+
+func isTrustedProxy(ip net.IP, nets []*net.IPNet) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientIP extracts the trusted client IP for rate-limit and idempotency
+// keying. X-Forwarded-For is only consulted when the direct peer
+// (RemoteAddr) is a trusted proxy, and then the rightmost untrusted hop is
+// used: entries to the left of it may have been supplied by the client and
+// must never influence the key. X-Real-IP and True-Client-IP are never
+// trusted. When the peer is not a trusted proxy, RemoteAddr is returned
+// and all forwarding headers are ignored.
 func ClientIP(r *http.Request) string {
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	peerIP := net.ParseIP(peer)
+	if peerIP == nil || !isTrustedProxy(peerIP, trustedProxyCIDRs()) {
+		return peer
+	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+		for i := len(parts) - 1; i >= 0; i-- {
+			hop := strings.TrimSpace(parts[i])
+			if hop == "" {
+				continue
+			}
+			if ip := net.ParseIP(hop); ip != nil && isTrustedProxy(ip, trustedProxyCIDRs()) {
+				continue
+			}
+			return hop
+		}
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			return first
+		}
 	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return strings.TrimSpace(xri)
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return peer
 }
 
 // RateLimitEnabled reports whether HTTP rate limiting is enabled based on

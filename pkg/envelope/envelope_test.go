@@ -1,9 +1,9 @@
 package envelope_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
-	"context"
 
 	"github.com/orange-cat-investments/oci/pkg/envelope"
 	"github.com/stretchr/testify/assert"

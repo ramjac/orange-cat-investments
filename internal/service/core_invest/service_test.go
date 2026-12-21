@@ -360,5 +360,3 @@ func TestCoreInvestService_WithBankIntegration(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "bank declined deposit authorization")
 }
-
-
