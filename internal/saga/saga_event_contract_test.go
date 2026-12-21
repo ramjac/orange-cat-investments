@@ -15,10 +15,11 @@ import (
 )
 
 type recordingSagaPublisher struct {
-	mu     sync.Mutex
-	topic  string
+	mu      sync.Mutex
+	topic   string
 	payload []byte
-	count  int
+	count   int
+	ctxVal  any
 }
 
 func (p *recordingSagaPublisher) Close() error { return nil }
@@ -29,6 +30,7 @@ func (p *recordingSagaPublisher) Publish(topic string, msgs ...*message.Message)
 	for _, m := range msgs {
 		if topic == p.topic {
 			p.payload = append([]byte(nil), m.Payload...)
+			p.ctxVal = m.Context().Value(sagaCtxKey{})
 			p.count++
 		}
 	}
@@ -39,6 +41,8 @@ func (p *recordingSagaPublisher) Publish(topic string, msgs ...*message.Message)
 // emits the topic's producer contract (EmployeeOnboardedPayload) with the
 // verified registration contact, rather than the OnboardingResult aggregate
 // that carries no recipient fields.
+type sagaCtxKey struct{}
+
 func TestOnboardingSaga_PublishesTopicContractPayload(t *testing.T) {
 	repo := workforce.NewMockRepository()
 	wfSvc := wfService.NewService(repo)
@@ -54,11 +58,12 @@ func TestOnboardingSaga_PublishesTopicContractPayload(t *testing.T) {
 		RoleTitle:    "Junior Operations Associate",
 		Department:   "Workforce Operations",
 	}
-	res, err := saga.Execute(context.Background(), req)
+	res, err := saga.Execute(context.WithValue(context.Background(), sagaCtxKey{}, "trace-marker"), req)
 	require.NoError(t, err)
 	assert.Equal(t, "onboarding", res.Status)
 
 	require.Equal(t, 1, pub.count, "saga must publish the employee_onboarded event")
+	assert.Equal(t, "trace-marker", pub.ctxVal, "published message must carry Execute's context for trace propagation")
 
 	var env EventEnvelope[envelope.EmployeeOnboardedPayload]
 	require.NoError(t, json.Unmarshal(pub.payload, &env))

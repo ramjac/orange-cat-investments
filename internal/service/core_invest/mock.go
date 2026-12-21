@@ -89,4 +89,3 @@ func (m *MockBankClient) GetAccounts(ctx context.Context, ownerID string) ([]pla
 func (m *MockBankClient) ExchangePublicToken(ctx context.Context, publicToken, clientUserID string) (string, error) {
 	return "mock-access-token-12345", nil
 }
-

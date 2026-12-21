@@ -266,10 +266,6 @@ func (b *CustomerBFF) handleGRPCError(w http.ResponseWriter, op string, err erro
 	writeGRPCErrorWithLogger(b.log(), op, w, err, fallbackStatus)
 }
 
-func writeGRPCError(w http.ResponseWriter, err error, fallbackStatus int) {
-	writeGRPCErrorWithLogger(slog.Default(), "customer-bll", w, err, fallbackStatus)
-}
-
 func writeGRPCErrorWithLogger(logger *slog.Logger, op string, w http.ResponseWriter, err error, fallbackStatus int) {
 	st, ok := status.FromError(err)
 	code := status.Code(err)

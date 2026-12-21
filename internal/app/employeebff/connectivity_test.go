@@ -62,7 +62,7 @@ func TestDeviceConnectivityEndpoint(t *testing.T) {
 		handler := bff.SetupRouter()
 
 		req := httptest.NewRequest(http.MethodGet, "/facilities/devices/connectivity?zone_id=zone-alpha", nil)
-		req.AddCookie(sessionCookie(t, bff, "emp-eng-01", "staff"))
+		req.AddCookie(sessionCookie(t, bff, "emp-eng-01", "facilities"))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 
@@ -88,7 +88,7 @@ func TestDeviceConnectivityEndpoint(t *testing.T) {
 		handler := bff.SetupRouter()
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/facilities/devices/connectivity?zone_id=missing", nil)
-		req.AddCookie(sessionCookie(t, bff, "emp-eng-01", "staff"))
+		req.AddCookie(sessionCookie(t, bff, "emp-eng-01", "facilities"))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 

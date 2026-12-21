@@ -355,6 +355,14 @@ Orange Cat Investments leverages Valkey 7.2 in namespace `oci-core` (`valkey-ser
 * **Forgejo Actions CI Pipeline Completion (`7.60`):** Upgraded `.forgejo/workflows/ci.yaml` to align Go toolchain installation from `go.mod`, run Pebble lint/unit tests, `e2e` contract listing, `flutter analyze && flutter test`, strict-TLS Envoy HTTPS simulation (`-ca-cert` / `OCI_CA_CERT_FILE`), and Playwright `integration-test-gate` prior to `promote-oci-core`.
 * **Turnkey Demo Workstation Bootstrap, Hardware Walkthrough & Docs Sync (`7.61`):** Delivered `scripts/setup-demo-workstation.sh` (CA trust, Chromium NSS DB, `/etc/hosts` management, and read-only Envoy HTTPS probes), `scripts/check-markdown-links.sh`, and [`docs/DEMO_WALKTHROUGH.md`](docs/DEMO_WALKTHROUGH.md) covering mobile iOS/Android CA setup, Pebble overhead camera framing, and a 5-act scripted live demo runbook.
 
+### 5.35 Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol Compliance & Hygiene
+
+* **Employee BFF AuthN/AuthZ & CSRF Completion (`7.62`, `7.63`):** All facilities and incident routes now require a session, double-submit CSRF on mutations, and role checks (facilities/engineering/admin; incident status ops/admin/veterinary), with handler-level defense in depth and fail-closed OPA/Rego authorization in internal-bll for firmware, OTA, and incident operations.
+* **Trusted-Proxy Client IP (`7.64`):** Retired `chimiddleware.RealIP`; `cachevalkey.ClientIP` ignores forwarding headers from untrusted peers and walks the chain from the rightmost untrusted hop.
+* **Fail-Closed Secret Provisioning (`7.65`):** `scripts/init-openbao.sh` generates random credentials instead of falling back to well-known defaults, and committed static Secrets were purged (monitoring ExternalSecrets, DDNS template).
+* **Event Envelope Compliance (`7.66`):** Saga, payroll, reporting, and OTA emitters now use UUIDv7 event IDs, topic-matching event types, and W3C correlation IDs via `envelope.NewCompliantEventEnvelope`, with bounded publish retries instead of discarded errors.
+* **Hygiene (`7.67`):** Employee search category allowlist with generic errors, documented vendor-driver and BFF cache-invalidation exceptions in AGENTS.md, and lint warning cleanup.
+
 ---
 
 ## 6. Home Server Self-Hosting & Quickstart Guide
@@ -854,7 +862,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 15`: steps `7.1`–`7.61`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
+Completed roadmap work (`Phase 1`–`Phase 16`: steps `7.1`–`7.67`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -868,80 +876,49 @@ Completed roadmap work (`Phase 1`–`Phase 15`: steps `7.1`–`7.61`) has been p
 
 ### Execution Phases
 
-1. **Phase 16 — Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol & Hygiene (`7.62`–`7.67`):** Close the edge-reachable unauthenticated mutation routes on the Employee BFF (facilities/OTA and incident controls), complete Double-Submit CSRF enforcement for authenticated employee mutations, replace spoofable `RealIP`-keyed rate limiting with trusted-proxy client IP extraction, make OpenBao secret provisioning fail-closed and purge committed static Secrets, bring saga/payroll/scheduler event emission into UUIDv7 + W3C envelope compliance with outbox-backed delivery, and clean up vendor encapsulation, search filter injection, and lint hygiene.
-   - [ ] **7.62** Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
-   - [ ] **7.63** Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
-   - [ ] **7.64** Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
-   - [ ] **7.65** Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
-   - [ ] **7.66** Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
-   - [ ] **7.67** Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
+1. **Phase 17 — Developer Onboarding & Local Development Guide (`7.68`):** Give a new developer (e.g. Elise Dev) one authoritative, security-aware path from clone to a running stack: a dedicated developer guide with three tiers (unit/dev loop, local full stack, `oci-dev` staging verification), a `docker-compose.dev.yaml` replacing the three bare `docker run` commands, a documented single-service loop using the existing in-memory fallbacks, local IdP/COTS expectations, and a "local security exceptions" box so plaintext local defaults are never mistaken for production posture.
 
 ---
 
-### Phase 16: Full-Repo Code Review Remediation: Edge AuthN/AuthZ, CSRF Completion, Fail-Closed Secrets, Event Protocol Compliance & Hygiene (`7.62`–`7.67`)
+### Phase 17: Developer Onboarding & Local Development Guide (`7.68`)
 
-Remediates the security, protocol, and hygiene defects identified in the full-repo security & code review. Build, vet, and the full `go test -race ./...` suite passed at review time; the findings below are architectural and provisioning gaps not yet covered by the test suite.
+Consolidates the local-development instructions currently scattered across README §6.3 and `scripts/run-local-dev.sh` into one guide, and makes the local-vs-`oci-dev` boundary explicit so security hardening does not block day-to-day development.
 
-#### 7.62 Employee BFF Unauthenticated Facilities & Incident Mutation Remediation (Session Auth + CSRF + RBAC)
+#### 7.68 Developer Guide, Local Compose Stack & Single-Service Dev Loop
 * **Depends On:** None.
-* **Current Codebase State:** `internal/app/employeebff/facilities_routes.go` registers `POST /facilities/assets`, `/facilities/assets/{id}/maintenance`, `/facilities/logs/sync`, `/facilities/firmware/releases`, and `/facilities/ota/trigger` (plus `/api/v1` aliases) with **no session authentication, CSRF, or RBAC**, unlike the `quant_routes.go` and `ops_routes.go` groups on the same mux which wrap every route with `SessionAuthMiddleware` + `CSRFProtectMiddleware` + `RequireRoleMiddleware`. `internal/handler/handler.go` likewise registers `POST /api/v1/workforce/incidents`, `PUT /api/v1/workforce/incidents/{id}/status`, `POST /api/v1/workforce/leave-requests`, and `GET /api/v1/workforce/employees` bare, and the handlers in `internal/handler/incident_vhr_handlers.go` perform no internal session checks. The edge `HTTPRoute`s forward `employee-bff.oci.local` at `PathPrefix /` and `employee.oci.local` at `/api/`, and `bff-tier-network-policy` admits ingress from the gateway namespaces and the Cloudflare tunnel, so these routes are edge-reachable: any network client can create firmware releases, trigger OTA rollouts to habitat devices, fabricate safety incidents, and close or resolve real ones. `internal-bll` applies no downstream caller authorization on these gRPC methods.
+* **Current Codebase State:** No dedicated developer guide exists. `docs/README.md` onboarding links to the README §6.3 home-server quickstart, which starts Postgres/Valkey/RabbitMQ with three bare `docker run` commands (`README.md:427-448`, plaintext `catnip`/`guest`, no compose file for local dev), initializes the schema with `psql -f scripts/init.sql`, and launches all 10 Go services via `scripts/run-local-dev.sh` (`sslmode=disable`, no mTLS). Frontends (`web/*/package.json` `npm run dev`, Vite :5173/:5174) are not mentioned in that flow, and there is no documented single-service loop even though services fall back to in-memory persistence without `DATABASE_URL`. ZITADEL, Forgejo, Frappe, Snipe-IT, and Meilisearch exist only on the `thinker` `oci-dev` cluster, reached via `dev.*.oci.local` and `scripts/seed-dev.sh` (which needs a manually supplied `DEV_DATABASE_URL` and hard-refuses `oci-core`); there is no `oci-dev` port-forward guide and no per-developer `oci-dev` database isolation. Security tooling (`golangci-lint`, `semgrep`, `gitleaks`, `govulncheck`) runs only in Forgejo CI (`.forgejo/workflows/ci.yaml:47-66`) with no local install or pre-commit guidance.
 * **PR Scope:**
-  1. Wrap all facilities routes with `SessionAuthMiddleware` + `CSRFProtectMiddleware` + `RequireRoleMiddleware("facilities", "engineering", "admin")` following the `handleProtected` pattern in `internal/app/employeebff/quant_routes.go`.
-  2. Apply session auth + CSRF + role wrapping to incident create/update-status, leave-request creation, and employee listing routes in `internal/handler/handler.go` (incident creation may remain open to any authenticated employee; status changes require `ops`/`admin`/`veterinary` roles).
-  3. Add defense-in-depth authorization in `internal-bll` for `CreateFirmwareRelease`, `TriggerOTARollout`, `CreateIncident`, and `UpdateIncidentStatus` (actor metadata via `pkg/grpcutil` + fail-closed OPA/Rego checks).
+  1. Add `docs/developer-guide.md` and link it from the `docs/README.md` onboarding list, covering: prerequisites and pinned tool versions (Go toolchain from `go.mod`, Node, Docker/Podman); tier 1 unit/dev loop (`go test`, single service with in-memory fallbacks); tier 2 local full stack (compose + `scripts/run-local-dev.sh` + Vite frontends); tier 3 `oci-dev` staging verification (`dev.*.oci.local`, `seed-dev.sh`, simulator, kubeconfig via `ssh thinker "microk8s config"`); and when to use each tier.
+  2. Add `docker-compose.dev.yaml` for Postgres 16, Valkey 7.2, and RabbitMQ 3.13 with the same defaults `scripts/run-local-dev.sh` expects, and reference it from the guide and README §6.3.
+  3. Document local IdP/COTS expectations: auth/CSRF and COTS flows cannot be exercised end-to-end locally and require `oci-dev`; state this explicitly instead of leaving developers to discover it.
+  4. Add a "local security exceptions" box to the guide: plaintext `catnip`/`guest` credentials, `sslmode=disable`, no mTLS, and no Kyverno/Trivy gates locally are deliberate dev-only relaxations; CI (Forgejo) remains the enforcement point, and none of these defaults may be copied into `k8s/` manifests.
+  5. Add local security-tooling setup (install/run `golangci-lint`, `semgrep --config .semgrep.yml`, `gitleaks detect --config .gitleaks.toml`, `govulncheck ./...`) so violations surface before pushing.
 * **Verification Gate:**
-  * [offline] New router unit tests assert every employee-BFF mutating route returns `401` without a session and `403` without a valid CSRF header; `go test -race ./...` passes.
-  * [cluster] Unauthenticated `curl` against `https://employee-bff.oci.local/api/v1/facilities/ota/trigger` and `PUT /api/v1/workforce/incidents/{id}/status` returns `401`, and an authenticated facilities-role session succeeds end-to-end on `oci-dev`.
+  * [offline] A fresh-clone developer can follow `docs/developer-guide.md` alone to run `go test -race ./...` and the local stack (`docker-compose.dev.yaml` + `scripts/run-local-dev.sh` + `npm run dev`) without consulting `thinker`; `scripts/verify-ci-contracts.sh` passes and `scripts/check-markdown-links.sh` resolves the new guide.
+  * [cluster] The tier-3 section is validated against `oci-dev` on `thinker` (`dev.employee-bff.oci.local` reachable, `scripts/seed-dev.sh` populates fixtures, simulator runs green) without any `oci-core` access.
 
-#### 7.63 Complete Double-Submit CSRF Enforcement for Authenticated Employee Mutations
-* **Depends On:** `7.62`.
-* **Current Codebase State:** `SessionAuthMiddleware` (`internal/app/employeebff/rbac.go`) validates session cookies and Bearer tokens but never verifies the `X-CSRF-Token` header; it only *sets* a CSRF cookie when one is missing. Double-submit enforcement exists solely in the ops and quant route groups, leaving cookie-authenticated workforce mutations (timesheet `POST`/`PUT`, `POST /api/v1/workforce/payroll/run`, review-cycle mutations, leave-status updates) vulnerable to cross-site request forgery, in violation of the AGENTS.md security invariant requiring `X-CSRF-Token` on all state-changing BFF requests. Overlaps the "Complete Double-Submit CSRF" scope of `7.54`.
-* **PR Scope:**
-  1. Introduce a shared protected-route helper in the Employee BFF that applies `CSRFProtectMiddleware` to every `POST`/`PUT`/`PATCH`/`DELETE`, and migrate the workforce, facilities, and incident registrations onto it.
-  2. Coordinate with `7.54` so the portal login flow seeds the CSRF cookie and portal JavaScript sends the `X-CSRF-Token` header on all mutating calls.
-* **Verification Gate:**
-  * [offline] Unit tests assert `403` on every mutating employee-BFF route when the `X-CSRF-Token` header is missing or mismatched.
-  * [cluster] Employee portal mutation flows (timesheets, payroll run, review cycles) pass the Playwright E2E suite with CSRF headers, and a forged cross-origin replay fails.
+---
 
-#### 7.64 Trusted-Proxy Client IP Extraction for Rate Limiting (Retire `RealIP`)
+### Execution Phases
+
+2. **Phase 18 — Fuzzing & Security Analysis Coverage (`7.69`):** Add native Go fuzzing (`testing.F`) for the highest-risk parsers and security-critical code, close the silent-skip holes in the Forgejo scanner step, and add the missing analysis layers (IaC scanning, JS dependency audit, dependency-update automation, pre-commit secret scanning) so security coverage is enforced rather than best-effort.
+
+---
+
+### Phase 18: Fuzzing & Security Analysis Coverage (`7.69`)
+
+The Forgejo pipeline already runs Semgrep, `govulncheck`, `golangci-lint` (gosec/staticcheck), Gitleaks, Trivy image scans, and Cosign/SBOM attestation, but there is zero fuzzing anywhere, several scanners can silently skip, and whole analysis categories (IaC, JS dependencies, dependency updates, pre-commit) are absent.
+
+#### 7.69 Go Fuzzing & Security Analysis Gap Closure
 * **Depends On:** None.
-* **Current Codebase State:** `internal/app/customerbff/router.go` uses the deprecated `chimiddleware.RealIP`, which trusts the leftmost `X-Forwarded-For` value regardless of proxy trust (GHSA-3fxj-6jh8-hvhx, flagged by gopls). The login (`5`/`15min`) and deposit (`5`/`15min`) rate limiters key on `cachevalkey.ClientIP(req)`, so an attacker rotating spoofed `X-Forwarded-For` values bypasses per-IP limits; the employee-BFF Pebble ACK limiter uses the same keying.
+* **Current Codebase State:** No `testing.F`/`func Fuzz` matches or `testdata/fuzz` corpora exist anywhere. `.forgejo/workflows/ci.yaml:63` installs Semgrep with `|| true` and only runs it `if command -v semgrep`, so a broken install silently drops SAST; Cosign sign/attest is wrapped in `if [ -n "${COSIGN_PRIVATE_KEY:-}" ]` and silently skipped when the secret is absent. GitHub Actions (`.github/workflows/go.yml`) has none of the scanner gates (no `govulncheck`/Gitleaks/Semgrep/Trivy/Cosign), and `kubeconform` runs with `-ignore-missing-schemas`. `.golangci.yml` excludes gosec G304 and skips gosec on `simulation/` and `cmd/mock-*`. There is no `conftest`/`checkov`/`kube-bench`/`kubescape`, no `npm audit` for the Vue portals, no Dependabot/Renovate, no CodeQL, and no pre-commit/Githooks secret scanning (Gitleaks runs only in CI).
 * **PR Scope:**
-  1. Replace `chimiddleware.RealIP` with a trusted-proxy-aware extractor that honors only the XFF chain appended by the Envoy Gateway (rightmost untrusted hop) in both BFF routers.
-  2. Apply the corrected client IP function consistently across all `cachevalkey.RateLimitMiddleware` and idempotency-key call sites.
+  1. Add `testing.F` fuzz targets with seeded corpora for: `pkg/envelope` (envelope JSON round-trip / `TraceIDFromHex` fallback), `pkg/waf` Coraza SecRule parsing, `pkg/cosignverify` signature verification (valid, tampered, and malformed inputs), `pkg/cache/valkey` `ClientIP` X-Forwarded-For parsing, `pkg/authz/policy` Rego input handling, `internal/handler` and BFF JSON request decoding, `pkg/cots/*` response decoding, and `scripts/`-adjacent parsers in `pkg/` (e.g. `pkg/branding`, `pkg/dbpool` URL handling). Commit fuzz seeds under `testdata/fuzz` and run `go test -fuzz` in CI with a bounded budget, failing on any crash.
+  2. Make scanner steps fail-closed: remove the `|| true` / `if command -v` guards in `.forgejo/workflows/ci.yaml` so a Semgrep/Gitleaks install failure fails the job; require `COSIGN_PRIVATE_KEY` for deploy/promotion jobs or fail explicitly when unset.
+  3. Add IaC and JS analysis: `trivy config`/`checkov` (or `conftest`) over `k8s/` in CI, `npm audit` (high+) for `web/customer-portal` and `web/employee-portal`, and drop `-ignore-missing-schemas` from `kubeconform` once Gateway API CRD schemas are vendored or fetched.
+  4. Add dependency-update automation (Dependabot or Renovate) covering Go modules, `web/*/package.json`, and Docker base images, with PRs routed through the existing gates.
+  5. Add a pre-commit config (Gitleaks + ShellCheck + `gofmt`/`go vet` on changed files) so secrets and lint failures surface locally, per `docs/developer-guide.md` (7.68).
+  6. Revisit `.golangci.yml` exclusions: justify or re-enable gosec G304 outside `pkg/dbpool`, and decide whether `simulation/`/`cmd/mock-*` need a reduced-but-present gosec profile.
 * **Verification Gate:**
-  * [offline] Unit tests: spoofed `X-Forwarded-For`/`X-Real-IP` headers do not change the rate-limit or idempotency keys.
-  * [cluster] Load tests through Envoy Gateway show per-true-IP limits enforced and spoofed-header floods no longer reset limiters.
-
-#### 7.65 Fail-Closed Secret Provisioning & Purge of Committed Static Secrets
-* **Depends On:** None (related to `7.55`).
-* **Current Codebase State:** `scripts/init-openbao.sh` `read_secret_key` silently falls back to hardcoded default credentials when the OpenBao/ESO lookup comes up empty (Postgres `oci_secure_pass`, `ZITADEL_MASTERKEY`, RabbitMQ, Nextcloud admin password, Meilisearch master key), so a failed seed step deploys the platform on well-known repo-published credentials (fail-open). `k8s/monitoring/monitoring-secrets.yaml` additionally commits a static `kind: Secret` holding the Meilisearch master key (consumed by `prometheus.yaml`), and `k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml` commits a static Secret with Cloudflare placeholders, both violating the "never commit static `kind: Secret` credential manifests" invariant.
-* **PR Scope:**
-  1. Make `read_secret_key` fail-closed for every required secret: abort `init-openbao.sh` (or generate a cryptographically random value) instead of falling back to defaults, and remove all default credential literals from the script.
-  2. Replace `monitoring-secrets.yaml` with an `ExternalSecret` sourced from OpenBao, rotate the Meilisearch master key, and update the Prometheus scrape credentials accordingly.
-  3. Convert `ddns-updater.yaml` to a `*.template.yaml` like the adjacent `cloudflare-tunnel-secret.template.yaml`.
-* **Verification Gate:**
-  * [offline] `scripts/verify-ci-contracts.sh` asserts no `kind: Secret` with `stringData`/`data` values remains under `k8s/` (except `*.template.yaml`) and that `init-openbao.sh` contains no default credential fallbacks.
-  * [cluster] A fresh `oci-dev` seed deploys with all ExternalSecrets bound, the Prometheus Meili scrape target stays `UP`, and no default-credential log lines appear.
-
-#### 7.66 Event Envelope Protocol Compliance (UUIDv7/W3C) & Outbox-Backed Critical Emission
-* **Depends On:** None.
-* **Current Codebase State:** `internal/saga/saga.go` and `internal/service/workforce/timesheets_payroll.go` construct `EventID` values as `evt-onboard-<UnixNano>` / `evt-ts-<UnixNano>` (not UUIDv7), use non-W3C or empty `CorrelationID`s, and emit a timesheet `EventType` (`workforce.timesheet_approved`) that does not match the published topic (`events.workforce.timesheet_approved.v1`), violating the Event Protocol Standard. These business-critical emissions (onboarding/offboarding saga completions, timesheet approvals feeding payroll, CA rotation, report generation) use `_ = publisher.Publish(...)` with no outbox backing (`pkg/outbox` exists and uses `uuid.NewV7` correctly), so a RabbitMQ outage permanently and silently loses events.
-* **PR Scope:**
-  1. Use `uuid.NewV7()` EventIDs, OTel trace-context CorrelationIDs, and topic-matching EventTypes in all envelope constructions (sagas, timesheets, schedulers).
-  2. Route saga completion, timesheet approval, and scheduler events through the transactional outbox pattern (`InsertTx` + `Forwarder`), or at minimum log and retry publish failures instead of discarding them.
-* **Verification Gate:**
-  * [offline] Unit tests assert every emitted `EventEnvelope` has a UUIDv7 `EventID`, a non-empty correlation ID, and an `EventType` equal to the publish topic.
-  * [cluster] A chaos test killing RabbitMQ mid-onboarding-saga shows the event delivered after recovery via outbox drain, with zero lost payroll events.
-
-#### 7.67 Code Hygiene: Vendor Encapsulation, Search Filter Injection & Lint Warnings
-* **Depends On:** None.
-* **Current Codebase State:** Vendor request/response types (`alpaca.*`, `plaid.*`) leak beyond the driver packages into `internal/app/customerbll` (`server.go`, `orders.go`, `banking.go`) and `internal/service/core_invest/mock.go`, against the spirit of AGENTS.md rule 6 (field names are already generic and `upstream.go` redacts vendor text from upstream errors). `internal/app/employeebff/router.go` interpolates the raw `category` query parameter into a Meilisearch filter DSL string and echoes raw upstream errors to clients. The BFF AMQP cache-invalidation listeners (`cmd/customer-bff/main.go`, `cmd/employee-bff/main.go`) contradict the documented "no async queue consumers" BFF invariant without an explicit exception. The project carries 20 lint warnings (unused `writeGRPCError`, `HasPrefix`+`TrimPrefix` → `CutPrefix`, `interface{}` → `any`).
-* **PR Scope:**
-  1. Introduce domain-neutral request/response types at the broker/bank driver boundaries (or document the driver-type exception in AGENTS.md rule 6) so vendor identifiers stay confined to `pkg/broker/alpaca` and `pkg/bank/plaid`.
-  2. Validate the employee search `category` parameter against an allowlist and return generic error messages instead of raw upstream errors.
-  3. Resolve the 20 gopls/lint warnings and document the BFF cache-invalidation AMQP exception in AGENTS.md (or move the listener out of the BFF tier).
-* **Verification Gate:**
-  * [offline] `go vet ./...` and linters run clean; a contract grep asserts no vendor identifiers outside the allowed driver packages, manifests, mocks, and simulation code.
-  * [cluster] Employee portal search continues to function with allowlisted categories on `oci-dev`.
-
+  * [offline] `go test -fuzz` runs green for every new fuzz target with committed seeds; `scripts/verify-ci-contracts.sh` asserts fuzz targets exist and the CI scanner steps have no silent-skip guards; `npm audit` and IaC scans pass on a clean tree.
+  * [cluster] A deliberately broken Semgrep install and an unset `COSIGN_PRIVATE_KEY` both fail the Forgejo deploy/promotion jobs instead of skipping silently (validated on `oci-dev` promotion path only, never `oci-core`).

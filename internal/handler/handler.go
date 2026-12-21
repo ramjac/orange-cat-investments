@@ -33,6 +33,11 @@ type WorkforceHandler struct {
 	bllClient             internalbllv1.InternalBLLServiceClient
 	EnableFelineWorkforce bool
 	cache                 cachevalkey.Cache
+	// enforceAuth is set when RegisterRoutes receives a non-nil protect
+	// middleware (production Employee BFF). Handler-level session/role
+	// checks are then enforced as defense in depth; nil-protect test
+	// registrations keep their historical unauthenticated behavior.
+	enforceAuth bool
 }
 
 func (h *WorkforceHandler) SetCache(c cachevalkey.Cache) {
@@ -59,33 +64,34 @@ func NewWorkforceHandlerWithBLL(bllClient internalbllv1.InternalBLLServiceClient
 // session-authentication middleware runs before them; the ownership checks in
 // those handlers depend on the authenticated session being present in context.
 func (h *WorkforceHandler) RegisterRoutes(mux *http.ServeMux, protect func(http.Handler) http.Handler) {
+	h.enforceAuth = protect != nil
 	if protect == nil {
 		protect = func(next http.Handler) http.Handler { return next }
 	}
-	mux.HandleFunc("GET /api/v1/workforce/employees", h.listEmployees)
-	mux.HandleFunc("GET /api/v1/workforce/leave-requests", h.listLeaveRequests)
-	mux.HandleFunc("POST /api/v1/workforce/leave-requests", h.createLeaveRequest)
+	mux.Handle("GET /api/v1/workforce/employees", protect(http.HandlerFunc(h.listEmployees)))
+	mux.Handle("GET /api/v1/workforce/leave-requests", protect(http.HandlerFunc(h.listLeaveRequests)))
+	mux.Handle("POST /api/v1/workforce/leave-requests", protect(http.HandlerFunc(h.createLeaveRequest)))
 	mux.Handle("PUT /api/v1/workforce/leave-requests/{id}/status", protect(http.HandlerFunc(h.updateLeaveRequestStatus)))
-	mux.HandleFunc("GET /api/v1/workforce/review-cycles", h.listReviewCycles)
+	mux.Handle("GET /api/v1/workforce/review-cycles", protect(http.HandlerFunc(h.listReviewCycles)))
 	mux.Handle("POST /api/v1/workforce/review-cycles", protect(http.HandlerFunc(h.createReviewCycle)))
-	mux.HandleFunc("GET /api/v1/workforce/review-cycles/{id}", h.getReviewCycle)
+	mux.Handle("GET /api/v1/workforce/review-cycles/{id}", protect(http.HandlerFunc(h.getReviewCycle)))
 	mux.Handle("PUT /api/v1/workforce/review-cycles/{id}", protect(http.HandlerFunc(h.updateReviewCycle)))
-	mux.HandleFunc("POST /api/v1/workforce/review-cycles/{id}/self-appraisal", h.handleReviewSelfAppraisal)
-	mux.HandleFunc("POST /api/v1/workforce/review-cycles/{id}/peer-feedback", h.handleReviewPeerFeedback)
+	mux.Handle("POST /api/v1/workforce/review-cycles/{id}/self-appraisal", protect(http.HandlerFunc(h.handleReviewSelfAppraisal)))
+	mux.Handle("POST /api/v1/workforce/review-cycles/{id}/peer-feedback", protect(http.HandlerFunc(h.handleReviewPeerFeedback)))
 	mux.Handle("POST /api/v1/workforce/review-cycles/{id}/manager-assessment", protect(http.HandlerFunc(h.handleReviewManagerAssessment)))
 	mux.Handle("POST /api/v1/workforce/review-cycles/{id}/vet-audit", protect(http.HandlerFunc(h.handleReviewVeterinaryAudit)))
 
-	mux.HandleFunc("GET /api/v1/employee/review-cycles", h.listReviewCycles)
+	mux.Handle("GET /api/v1/employee/review-cycles", protect(http.HandlerFunc(h.listReviewCycles)))
 	mux.Handle("POST /api/v1/employee/review-cycles", protect(http.HandlerFunc(h.createReviewCycle)))
-	mux.HandleFunc("GET /api/v1/employee/review-cycles/{id}", h.getReviewCycle)
+	mux.Handle("GET /api/v1/employee/review-cycles/{id}", protect(http.HandlerFunc(h.getReviewCycle)))
 	mux.Handle("PUT /api/v1/employee/review-cycles/{id}", protect(http.HandlerFunc(h.updateReviewCycle)))
-	mux.HandleFunc("POST /api/v1/employee/review-cycles/{id}/self-appraisal", h.handleReviewSelfAppraisal)
-	mux.HandleFunc("POST /api/v1/employee/review-cycles/{id}/peer-feedback", h.handleReviewPeerFeedback)
+	mux.Handle("POST /api/v1/employee/review-cycles/{id}/self-appraisal", protect(http.HandlerFunc(h.handleReviewSelfAppraisal)))
+	mux.Handle("POST /api/v1/employee/review-cycles/{id}/peer-feedback", protect(http.HandlerFunc(h.handleReviewPeerFeedback)))
 	mux.Handle("POST /api/v1/employee/review-cycles/{id}/manager-assessment", protect(http.HandlerFunc(h.handleReviewManagerAssessment)))
 	mux.Handle("POST /api/v1/employee/review-cycles/{id}/vet-audit", protect(http.HandlerFunc(h.handleReviewVeterinaryAudit)))
-	mux.HandleFunc("POST /api/v1/workforce/incidents", h.createIncident)
-	mux.HandleFunc("GET /api/v1/workforce/incidents", h.listIncidents)
-	mux.HandleFunc("PUT /api/v1/workforce/incidents/{id}/status", h.updateIncidentStatus)
+	mux.Handle("POST /api/v1/workforce/incidents", protect(http.HandlerFunc(h.createIncident)))
+	mux.Handle("GET /api/v1/workforce/incidents", protect(http.HandlerFunc(h.listIncidents)))
+	mux.Handle("PUT /api/v1/workforce/incidents/{id}/status", protect(http.HandlerFunc(h.updateIncidentStatus)))
 	mux.Handle("GET /api/v1/workforce/timesheets", protect(http.HandlerFunc(h.listTimesheets)))
 	mux.Handle("POST /api/v1/workforce/timesheets", protect(http.HandlerFunc(h.submitTimesheet)))
 	mux.Handle("GET /api/v1/workforce/timesheets/{id}", protect(http.HandlerFunc(h.getTimesheet)))
@@ -95,119 +101,161 @@ func (h *WorkforceHandler) RegisterRoutes(mux *http.ServeMux, protect func(http.
 	mux.Handle("POST /api/v1/workforce/payroll/run", protect(http.HandlerFunc(h.processPayrollRun)))
 	mux.Handle("GET /api/v1/employee/payroll/slips", protect(http.HandlerFunc(h.listSalarySlips)))
 	mux.Handle("GET /api/v1/employee/payroll/slips/{id}", protect(http.HandlerFunc(h.getSalarySlip)))
-	mux.HandleFunc("POST /api/v1/workforce/employees/onboard", h.handleOnboardEmployee)
+	mux.Handle("POST /api/v1/workforce/employees/onboard", protect(http.HandlerFunc(h.handleOnboardEmployee)))
 	mux.Handle("POST /api/v1/workforce/employees/{id}/offboard", protect(http.HandlerFunc(h.handleOffboardEmployee)))
-	mux.HandleFunc("GET /api/v1/workforce/employees/{id}/lifecycle", h.handleGetEmployeeLifecycle)
-	mux.HandleFunc("POST /api/v1/employee/lifecycle/onboard", h.handleOnboardEmployee)
+	mux.Handle("GET /api/v1/workforce/employees/{id}/lifecycle", protect(http.HandlerFunc(h.handleGetEmployeeLifecycle)))
+	mux.Handle("POST /api/v1/employee/lifecycle/onboard", protect(http.HandlerFunc(h.handleOnboardEmployee)))
 	mux.Handle("POST /api/v1/employee/lifecycle/{id}/offboard", protect(http.HandlerFunc(h.handleOffboardEmployee)))
-	mux.HandleFunc("GET /api/v1/employee/lifecycle/{id}", h.handleGetEmployeeLifecycle)
+	mux.Handle("GET /api/v1/employee/lifecycle/{id}", protect(http.HandlerFunc(h.handleGetEmployeeLifecycle)))
 	mux.HandleFunc("POST /api/v1/webhooks/frappe-hr", h.handleFrappeHRWebhook)
 
 	// Intranet Hub Folders
-	mux.HandleFunc("GET /api/v1/workforce/hub/folders", h.listGroupFolders)
-	mux.HandleFunc("POST /api/v1/workforce/hub/folders", h.createGroupFolder)
-	mux.HandleFunc("GET /api/v1/employee/hub/folders", h.listGroupFolders)
-	mux.HandleFunc("POST /api/v1/employee/hub/folders", h.createGroupFolder)
+	mux.Handle("GET /api/v1/workforce/hub/folders", protect(http.HandlerFunc(h.listGroupFolders)))
+	mux.Handle("POST /api/v1/workforce/hub/folders", protect(http.HandlerFunc(h.createGroupFolder)))
+	mux.Handle("GET /api/v1/employee/hub/folders", protect(http.HandlerFunc(h.listGroupFolders)))
+	mux.Handle("POST /api/v1/employee/hub/folders", protect(http.HandlerFunc(h.createGroupFolder)))
 
 	// Intranet Documents
-	mux.HandleFunc("GET /api/v1/workforce/documents", h.listDocuments)
-	mux.HandleFunc("GET /api/v1/workforce/documents/{id}", h.getDocument)
-	mux.HandleFunc("POST /api/v1/workforce/documents", h.publishDocument)
-	mux.HandleFunc("GET /api/v1/employee/documents", h.listDocuments)
-	mux.HandleFunc("GET /api/v1/employee/documents/{id}", h.getDocument)
-	mux.HandleFunc("POST /api/v1/employee/documents", h.publishDocument)
+	mux.Handle("GET /api/v1/workforce/documents", protect(http.HandlerFunc(h.listDocuments)))
+	mux.Handle("GET /api/v1/workforce/documents/{id}", protect(http.HandlerFunc(h.getDocument)))
+	mux.Handle("POST /api/v1/workforce/documents", protect(http.HandlerFunc(h.publishDocument)))
+	mux.Handle("GET /api/v1/employee/documents", protect(http.HandlerFunc(h.listDocuments)))
+	mux.Handle("GET /api/v1/employee/documents/{id}", protect(http.HandlerFunc(h.getDocument)))
+	mux.Handle("POST /api/v1/employee/documents", protect(http.HandlerFunc(h.publishDocument)))
 
 	// Shared Calendar Events
-	mux.HandleFunc("GET /api/v1/workforce/calendar/events", h.listCalendarEvents)
-	mux.HandleFunc("POST /api/v1/workforce/calendar/events", h.createCalendarEvent)
-	mux.HandleFunc("GET /api/v1/employee/calendar/events", h.listCalendarEvents)
-	mux.HandleFunc("POST /api/v1/employee/calendar/events", h.createCalendarEvent)
+	mux.Handle("GET /api/v1/workforce/calendar/events", protect(http.HandlerFunc(h.listCalendarEvents)))
+	mux.Handle("POST /api/v1/workforce/calendar/events", protect(http.HandlerFunc(h.createCalendarEvent)))
+	mux.Handle("GET /api/v1/employee/calendar/events", protect(http.HandlerFunc(h.listCalendarEvents)))
+	mux.Handle("POST /api/v1/employee/calendar/events", protect(http.HandlerFunc(h.createCalendarEvent)))
 
 	// Direct route aliases matching OpenAPI spec & Nextcloud compatibility
-	mux.HandleFunc("GET /workforce/hub/folders", h.listGroupFolders)
-	mux.HandleFunc("POST /workforce/hub/folders", h.createGroupFolder)
-	mux.HandleFunc("GET /workforce/documents", h.listDocuments)
-	mux.HandleFunc("GET /workforce/documents/{id}", h.getDocument)
-	mux.HandleFunc("POST /workforce/documents", h.publishDocument)
-	mux.HandleFunc("GET /workforce/calendar/events", h.listCalendarEvents)
-	mux.HandleFunc("POST /workforce/calendar/events", h.createCalendarEvent)
+	mux.Handle("GET /workforce/hub/folders", protect(http.HandlerFunc(h.listGroupFolders)))
+	mux.Handle("POST /workforce/hub/folders", protect(http.HandlerFunc(h.createGroupFolder)))
+	mux.Handle("GET /workforce/documents", protect(http.HandlerFunc(h.listDocuments)))
+	mux.Handle("GET /workforce/documents/{id}", protect(http.HandlerFunc(h.getDocument)))
+	mux.Handle("POST /workforce/documents", protect(http.HandlerFunc(h.publishDocument)))
+	mux.Handle("GET /workforce/calendar/events", protect(http.HandlerFunc(h.listCalendarEvents)))
+	mux.Handle("POST /workforce/calendar/events", protect(http.HandlerFunc(h.createCalendarEvent)))
 
-	mux.HandleFunc("GET /nextcloud/api/v1/documents", h.listDocuments)
-	mux.HandleFunc("GET /api/v1/nextcloud/documents", h.listDocuments)
-	mux.HandleFunc("GET /nextcloud/api/v1/documents/{id}", h.getDocument)
-	mux.HandleFunc("POST /nextcloud/api/v1/documents", h.publishDocument)
-	mux.HandleFunc("POST /api/v1/nextcloud/documents", h.publishDocument)
-	mux.HandleFunc("GET /nextcloud/api/v1/calendar/events", h.listCalendarEvents)
-	mux.HandleFunc("POST /nextcloud/api/v1/calendar/events", h.createCalendarEvent)
-	mux.HandleFunc("GET /api/v1/nextcloud/calendar/events", h.listCalendarEvents)
-	mux.HandleFunc("POST /api/v1/nextcloud/calendar/events", h.createCalendarEvent)
-	mux.HandleFunc("GET /nextcloud/api/v1/hub/folders", h.listGroupFolders)
-	mux.HandleFunc("GET /api/v1/nextcloud/hub/folders", h.listGroupFolders)
-	mux.HandleFunc("POST /nextcloud/api/v1/chat/messages", h.handleNextcloudChat)
-	mux.HandleFunc("POST /api/v1/nextcloud/chat/messages", h.handleNextcloudChat)
+	mux.Handle("GET /nextcloud/api/v1/documents", protect(http.HandlerFunc(h.listDocuments)))
+	mux.Handle("GET /api/v1/nextcloud/documents", protect(http.HandlerFunc(h.listDocuments)))
+	mux.Handle("GET /nextcloud/api/v1/documents/{id}", protect(http.HandlerFunc(h.getDocument)))
+	mux.Handle("POST /nextcloud/api/v1/documents", protect(http.HandlerFunc(h.publishDocument)))
+	mux.Handle("POST /api/v1/nextcloud/documents", protect(http.HandlerFunc(h.publishDocument)))
+	mux.Handle("GET /nextcloud/api/v1/calendar/events", protect(http.HandlerFunc(h.listCalendarEvents)))
+	mux.Handle("POST /nextcloud/api/v1/calendar/events", protect(http.HandlerFunc(h.createCalendarEvent)))
+	mux.Handle("GET /api/v1/nextcloud/calendar/events", protect(http.HandlerFunc(h.listCalendarEvents)))
+	mux.Handle("POST /api/v1/nextcloud/calendar/events", protect(http.HandlerFunc(h.createCalendarEvent)))
+	mux.Handle("GET /nextcloud/api/v1/hub/folders", protect(http.HandlerFunc(h.listGroupFolders)))
+	mux.Handle("GET /api/v1/nextcloud/hub/folders", protect(http.HandlerFunc(h.listGroupFolders)))
+	mux.Handle("POST /nextcloud/api/v1/chat/messages", protect(http.HandlerFunc(h.handleNextcloudChat)))
+	mux.Handle("POST /api/v1/nextcloud/chat/messages", protect(http.HandlerFunc(h.handleNextcloudChat)))
 
-	mux.HandleFunc("GET /workforce/employees", h.listEmployees)
-	mux.HandleFunc("POST /workforce/employees/onboard", h.handleOnboardEmployee)
+	mux.Handle("GET /workforce/employees", protect(http.HandlerFunc(h.listEmployees)))
+	mux.Handle("POST /workforce/employees/onboard", protect(http.HandlerFunc(h.handleOnboardEmployee)))
 	mux.Handle("POST /workforce/employees/{id}/offboard", protect(http.HandlerFunc(h.handleOffboardEmployee)))
-	mux.HandleFunc("GET /workforce/employees/{id}/lifecycle", h.handleGetEmployeeLifecycle)
-	mux.HandleFunc("GET /workforce/leave-requests", h.listLeaveRequests)
-	mux.HandleFunc("POST /workforce/leave-requests", h.createLeaveRequest)
+	mux.Handle("GET /workforce/employees/{id}/lifecycle", protect(http.HandlerFunc(h.handleGetEmployeeLifecycle)))
+	mux.Handle("GET /workforce/leave-requests", protect(http.HandlerFunc(h.listLeaveRequests)))
+	mux.Handle("POST /workforce/leave-requests", protect(http.HandlerFunc(h.createLeaveRequest)))
 	mux.Handle("PUT /workforce/leave-requests/{id}/status", protect(http.HandlerFunc(h.updateLeaveRequestStatus)))
-	mux.HandleFunc("GET /workforce/review-cycles", h.listReviewCycles)
+	mux.Handle("GET /workforce/review-cycles", protect(http.HandlerFunc(h.listReviewCycles)))
 	mux.Handle("POST /workforce/review-cycles", protect(http.HandlerFunc(h.createReviewCycle)))
-	mux.HandleFunc("GET /workforce/review-cycles/{id}", h.getReviewCycle)
+	mux.Handle("GET /workforce/review-cycles/{id}", protect(http.HandlerFunc(h.getReviewCycle)))
 	mux.Handle("PUT /workforce/review-cycles/{id}", protect(http.HandlerFunc(h.updateReviewCycle)))
-	mux.HandleFunc("POST /workforce/review-cycles/{id}/self-appraisal", h.handleReviewSelfAppraisal)
-	mux.HandleFunc("POST /workforce/review-cycles/{id}/peer-feedback", h.handleReviewPeerFeedback)
+	mux.Handle("POST /workforce/review-cycles/{id}/self-appraisal", protect(http.HandlerFunc(h.handleReviewSelfAppraisal)))
+	mux.Handle("POST /workforce/review-cycles/{id}/peer-feedback", protect(http.HandlerFunc(h.handleReviewPeerFeedback)))
 	mux.Handle("POST /workforce/review-cycles/{id}/manager-assessment", protect(http.HandlerFunc(h.handleReviewManagerAssessment)))
 	mux.Handle("POST /workforce/review-cycles/{id}/vet-audit", protect(http.HandlerFunc(h.handleReviewVeterinaryAudit)))
-	mux.HandleFunc("POST /workforce/incidents", h.createIncident)
-	mux.HandleFunc("GET /workforce/incidents", h.listIncidents)
-	mux.HandleFunc("PUT /workforce/incidents/{id}/status", h.updateIncidentStatus)
-	mux.HandleFunc("GET /workforce/timesheets", h.listTimesheets)
-	mux.HandleFunc("POST /workforce/timesheets", h.submitTimesheet)
-	mux.HandleFunc("GET /workforce/timesheets/{id}", h.getTimesheet)
-	mux.HandleFunc("PUT /workforce/timesheets/{id}/status", h.updateTimesheetStatus)
-	mux.HandleFunc("GET /workforce/payroll/slips", h.listSalarySlips)
-	mux.HandleFunc("GET /workforce/payroll/slips/{id}", h.getSalarySlip)
-	mux.HandleFunc("POST /workforce/payroll/run", h.processPayrollRun)
+	mux.Handle("POST /workforce/incidents", protect(http.HandlerFunc(h.createIncident)))
+	mux.Handle("GET /workforce/incidents", protect(http.HandlerFunc(h.listIncidents)))
+	mux.Handle("PUT /workforce/incidents/{id}/status", protect(http.HandlerFunc(h.updateIncidentStatus)))
+	mux.Handle("GET /workforce/timesheets", protect(http.HandlerFunc(h.listTimesheets)))
+	mux.Handle("POST /workforce/timesheets", protect(http.HandlerFunc(h.submitTimesheet)))
+	mux.Handle("GET /workforce/timesheets/{id}", protect(http.HandlerFunc(h.getTimesheet)))
+	mux.Handle("PUT /workforce/timesheets/{id}/status", protect(http.HandlerFunc(h.updateTimesheetStatus)))
+	mux.Handle("GET /workforce/payroll/slips", protect(http.HandlerFunc(h.listSalarySlips)))
+	mux.Handle("GET /workforce/payroll/slips/{id}", protect(http.HandlerFunc(h.getSalarySlip)))
+	mux.Handle("POST /workforce/payroll/run", protect(http.HandlerFunc(h.processPayrollRun)))
 	mux.HandleFunc("POST /webhooks/frappe-hr", h.handleFrappeHRWebhook)
 
 	// Business Intelligence & Automated Executive Reporting
-	mux.HandleFunc("GET /api/v1/workforce/bi/metrics", h.getBIMetrics)
-	mux.HandleFunc("GET /api/v1/employee/bi/metrics", h.getBIMetrics)
-	mux.HandleFunc("GET /api/v1/workforce/reports/monthly", h.listExecutiveReports)
-	mux.HandleFunc("POST /api/v1/workforce/reports/monthly/generate", h.generateMonthlyReport)
-	mux.HandleFunc("GET /api/v1/workforce/reports/monthly/{id}", h.getExecutiveReport)
-	mux.HandleFunc("GET /api/v1/workforce/reports/monthly/{id}/download", h.downloadExecutiveReport)
-	mux.HandleFunc("GET /api/v1/employee/reports/monthly", h.listExecutiveReports)
-	mux.HandleFunc("POST /api/v1/employee/reports/monthly/generate", h.generateMonthlyReport)
-	mux.HandleFunc("GET /api/v1/employee/reports/monthly/{id}", h.getExecutiveReport)
-	mux.HandleFunc("GET /api/v1/employee/reports/monthly/{id}/download", h.downloadExecutiveReport)
+	mux.Handle("GET /api/v1/workforce/bi/metrics", protect(http.HandlerFunc(h.getBIMetrics)))
+	mux.Handle("GET /api/v1/employee/bi/metrics", protect(http.HandlerFunc(h.getBIMetrics)))
+	mux.Handle("GET /api/v1/workforce/reports/monthly", protect(http.HandlerFunc(h.listExecutiveReports)))
+	mux.Handle("POST /api/v1/workforce/reports/monthly/generate", protect(http.HandlerFunc(h.generateMonthlyReport)))
+	mux.Handle("GET /api/v1/workforce/reports/monthly/{id}", protect(http.HandlerFunc(h.getExecutiveReport)))
+	mux.Handle("GET /api/v1/workforce/reports/monthly/{id}/download", protect(http.HandlerFunc(h.downloadExecutiveReport)))
+	mux.Handle("GET /api/v1/employee/reports/monthly", protect(http.HandlerFunc(h.listExecutiveReports)))
+	mux.Handle("POST /api/v1/employee/reports/monthly/generate", protect(http.HandlerFunc(h.generateMonthlyReport)))
+	mux.Handle("GET /api/v1/employee/reports/monthly/{id}", protect(http.HandlerFunc(h.getExecutiveReport)))
+	mux.Handle("GET /api/v1/employee/reports/monthly/{id}/download", protect(http.HandlerFunc(h.downloadExecutiveReport)))
 
-	mux.HandleFunc("GET /workforce/bi/metrics", h.getBIMetrics)
-	mux.HandleFunc("GET /workforce/reports/monthly", h.listExecutiveReports)
-	mux.HandleFunc("POST /workforce/reports/monthly/generate", h.generateMonthlyReport)
-	mux.HandleFunc("GET /workforce/reports/monthly/{id}", h.getExecutiveReport)
-	mux.HandleFunc("GET /workforce/reports/monthly/{id}/download", h.downloadExecutiveReport)
+	mux.Handle("GET /workforce/bi/metrics", protect(http.HandlerFunc(h.getBIMetrics)))
+	mux.Handle("GET /workforce/reports/monthly", protect(http.HandlerFunc(h.listExecutiveReports)))
+	mux.Handle("POST /workforce/reports/monthly/generate", protect(http.HandlerFunc(h.generateMonthlyReport)))
+	mux.Handle("GET /workforce/reports/monthly/{id}", protect(http.HandlerFunc(h.getExecutiveReport)))
+	mux.Handle("GET /workforce/reports/monthly/{id}/download", protect(http.HandlerFunc(h.downloadExecutiveReport)))
 
 	// Feline-specific workforce routes gated by EnableFelineWorkforce
 	if h.EnableFelineWorkforce {
-		mux.HandleFunc("GET /api/v1/workforce/care-schedules/{felineId}", h.getCareSchedule)
-		mux.HandleFunc("PUT /api/v1/workforce/care-schedules/{felineId}", h.updateCareSchedule)
+		mux.Handle("GET /api/v1/workforce/care-schedules/{felineId}", protect(http.HandlerFunc(h.getCareSchedule)))
+		mux.Handle("PUT /api/v1/workforce/care-schedules/{felineId}", protect(http.HandlerFunc(h.updateCareSchedule)))
 		mux.Handle("POST /api/v1/workforce/care-schedules/{felineId}/medical-hold", protect(http.HandlerFunc(h.toggleEmergencyMedicalHold)))
-		mux.HandleFunc("POST /api/v1/workforce/vhr", h.createVHRRecord)
-		mux.HandleFunc("GET /api/v1/workforce/vhr", h.listVHRRecords)
+		mux.Handle("POST /api/v1/workforce/vhr", protect(http.HandlerFunc(h.createVHRRecord)))
+		mux.Handle("GET /api/v1/workforce/vhr", protect(http.HandlerFunc(h.listVHRRecords)))
 
-		mux.HandleFunc("GET /workforce/care-schedules/{felineId}", h.getCareSchedule)
-		mux.HandleFunc("PUT /workforce/care-schedules/{felineId}", h.updateCareSchedule)
+		mux.Handle("GET /workforce/care-schedules/{felineId}", protect(http.HandlerFunc(h.getCareSchedule)))
+		mux.Handle("PUT /workforce/care-schedules/{felineId}", protect(http.HandlerFunc(h.updateCareSchedule)))
 		mux.Handle("POST /workforce/care-schedules/{felineId}/medical-hold", protect(http.HandlerFunc(h.toggleEmergencyMedicalHold)))
-		mux.HandleFunc("POST /workforce/vhr", h.createVHRRecord)
-		mux.HandleFunc("GET /workforce/vhr", h.listVHRRecords)
+		mux.Handle("POST /workforce/vhr", protect(http.HandlerFunc(h.createVHRRecord)))
+		mux.Handle("GET /workforce/vhr", protect(http.HandlerFunc(h.listVHRRecords)))
 	}
 }
 
+// requireSession enforces an authenticated employee session when the
+// handler was registered with a protect middleware (production). It
+// returns false after writing 401 when enforcement is on and no session
+// is present in context.
+func (h *WorkforceHandler) requireSession(w http.ResponseWriter, r *http.Request) bool {
+	if !h.enforceAuth {
+		return true
+	}
+	if session.EmployeeFromContext(r.Context()) == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized: valid employee session required")
+		return false
+	}
+	return true
+}
+
+// requireRoles enforces an authenticated session with one of the allowed
+// roles (admin always allowed) when enforcement is on. It returns false
+// after writing 401/403 on failure.
+func (h *WorkforceHandler) requireRoles(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	if !h.requireSession(w, r) {
+		return false
+	}
+	if !h.enforceAuth {
+		return true
+	}
+	sess := session.EmployeeFromContext(r.Context())
+	role := strings.ToLower(strings.TrimSpace(sess.Role))
+	if role == "admin" {
+		return true
+	}
+	for _, a := range allowed {
+		if role == strings.ToLower(strings.TrimSpace(a)) {
+			return true
+		}
+	}
+	writeError(w, http.StatusForbidden, "forbidden: insufficient permissions for employee role")
+	return false
+}
+
 func (h *WorkforceHandler) listEmployees(w http.ResponseWriter, r *http.Request) {
+	if !h.requireRoles(w, r, "hr", "ops", "engineering", "facilities", "veterinary", "investment", "staff") {
+		return
+	}
 	empType := r.URL.Query().Get("employee_type")
 	status := r.URL.Query().Get("status")
 

@@ -131,8 +131,15 @@ func TestEmployeeBFF_ProductionWiring(t *testing.T) {
 	bff := employeebff.NewEmployeeBFF(mockBLL, nil)
 	router := bff.SetupRouter()
 
+	// Authenticated engineering session (7.62/7.63: all routes require it).
+	sessStore := bff.SessionStore()
+	sess, err := sessStore.Create("emp-test-1", "testuser@example.com", "Test User", "engineering", "Engineering")
+	require.NoError(t, err)
+	authCookie := &http.Cookie{Name: "__Host-employee-session", Value: sess.SessionID}
+
 	// 1. Workforce Employees route
 	reqEmp := httptest.NewRequest(http.MethodGet, "/api/v1/workforce/employees", nil)
+	reqEmp.AddCookie(authCookie)
 	recEmp := httptest.NewRecorder()
 	router.ServeHTTP(recEmp, reqEmp)
 	assert.Equal(t, http.StatusOK, recEmp.Code)
@@ -140,6 +147,7 @@ func TestEmployeeBFF_ProductionWiring(t *testing.T) {
 
 	// 2. Workforce Leave Requests route
 	reqLeave := httptest.NewRequest(http.MethodGet, "/api/v1/workforce/leave-requests", nil)
+	reqLeave.AddCookie(authCookie)
 	recLeave := httptest.NewRecorder()
 	router.ServeHTTP(recLeave, reqLeave)
 	assert.Equal(t, http.StatusOK, recLeave.Code)
@@ -147,16 +155,13 @@ func TestEmployeeBFF_ProductionWiring(t *testing.T) {
 
 	// 3. Facilities Assets route
 	reqAssets := httptest.NewRequest(http.MethodGet, "/api/v1/facilities/assets", nil)
+	reqAssets.AddCookie(authCookie)
 	recAssets := httptest.NewRecorder()
 	router.ServeHTTP(recAssets, reqAssets)
 	assert.Equal(t, http.StatusOK, recAssets.Code)
 	assert.True(t, mockBLL.listAssetsCalled, "expected ListAssets RPC to be invoked")
 
 	// 4. Operations Tickets route (requires authenticated employee session)
-	sessStore := bff.SessionStore()
-	sess, err := sessStore.Create("emp-test-1", "testuser@example.com", "Test User", "engineering", "Engineering")
-	require.NoError(t, err)
-
 	reqTickets := httptest.NewRequest(http.MethodGet, "/api/v1/ops/tickets", nil)
 	reqTickets.AddCookie(&http.Cookie{
 		Name:  "__Host-employee-session",

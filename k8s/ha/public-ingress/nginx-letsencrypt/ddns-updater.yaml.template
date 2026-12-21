@@ -1,5 +1,10 @@
 # ==============================================================================
-# Dynamic DNS (DDNS) Updater CronJob
+# Dynamic DNS (DDNS) Updater CronJob (TEMPLATE - do not apply directly)
+# Render by substituting the placeholders below (envsubst or manual edit),
+# then create the Secret imperatively, e.g.:
+#   kubectl create secret generic ddns-credentials --namespace oci-core \
+#     --from-literal=ZONE_ID=... --from-literal=RECORD_NAME=... \
+#     --from-literal=API_TOKEN=...
 # ==============================================================================
 # Synchronizes WAN public IP changes to Cloudflare / DuckDNS DNS A records.
 # Runs every 10 minutes from within the cluster.

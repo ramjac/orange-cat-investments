@@ -285,10 +285,7 @@ func (s *workforceService) ApproveTimesheet(ctx context.Context, timesheetID, ap
 	}
 
 	if s.publisher != nil {
-		evt := envelope.NewEventEnvelope(ctx,
-			fmt.Sprintf("evt-ts-%d", time.Now().UnixNano()),
-			"workforce.timesheet_approved",
-			"",
+		evt := envelope.NewCompliantEventEnvelope(ctx, "events.workforce.timesheet_approved.v1", "",
 			TimesheetApprovedPayload{
 				TimesheetID:       updated.TimesheetID,
 				EmployeeID:        updated.EmployeeID,
@@ -301,7 +298,7 @@ func (s *workforceService) ApproveTimesheet(ctx context.Context, timesheetID, ap
 				FrappeTimesheetID: updated.FrappeTimesheetID,
 			},
 		)
-		_ = s.publisher.Publish("events.workforce.timesheet_approved.v1", evt)
+		envelope.PublishWithRetry(nil, "events.workforce.timesheet_approved.v1", evt.EventID, func() error { return s.publisher.Publish("events.workforce.timesheet_approved.v1", evt) })
 	}
 
 	return updated, nil
@@ -356,4 +353,3 @@ func (s *workforceService) RejectTimesheet(ctx context.Context, timesheetID, rev
 
 	return updated, nil
 }
-

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orange-cat-investments/oci/pkg/authz/policy"
 	"github.com/orange-cat-investments/oci/pkg/envelope"
 	coreinvestv1 "github.com/orange-cat-investments/oci/pkg/gen/go/core_invest/v1"
 	facilitiesv1 "github.com/orange-cat-investments/oci/pkg/gen/go/facilities/v1"
@@ -67,6 +68,9 @@ func (s *Server) SyncOfflineLogs(ctx context.Context, in *facilitiesv1.SyncOffli
 }
 
 func (s *Server) CreateFirmwareRelease(ctx context.Context, in *facilitiesv1.CreateFirmwareReleaseRequest) (*facilitiesv1.CreateFirmwareReleaseResponse, error) {
+	if err := s.authorizeWorkforce(ctx, "create_firmware_release", policy.WorkforceResource{ResourceID: in.DeviceType + "/" + in.Version}); err != nil {
+		return nil, err
+	}
 	if s.facClient == nil {
 		return nil, status.Error(codes.Unavailable, "facilities client not configured")
 	}
@@ -123,6 +127,9 @@ func (s *Server) ListFirmwareReleases(ctx context.Context, in *facilitiesv1.List
 }
 
 func (s *Server) TriggerOTARollout(ctx context.Context, in *facilitiesv1.CreateOTAJobRequest) (*facilitiesv1.CreateOTAJobResponse, error) {
+	if err := s.authorizeWorkforce(ctx, "trigger_ota_rollout", policy.WorkforceResource{ResourceID: in.ReleaseID}); err != nil {
+		return nil, err
+	}
 	if len(in.AssetIDs) == 0 || in.ReleaseID == "" {
 		return nil, status.Error(codes.InvalidArgument, "asset_ids and release_id are required")
 	}
@@ -138,16 +145,13 @@ func (s *Server) TriggerOTARollout(ctx context.Context, in *facilitiesv1.CreateO
 				ScheduledAt: time.Now().UTC().Format(time.RFC3339),
 			})
 			if s.publisher != nil {
-				_ = s.publisher.Publish("events.facilities.ota_triggered.v1", envelope.NewEventEnvelope(ctx,
-					fmt.Sprintf("evt-ota-%d-%d", time.Now().UnixNano(), i),
-					"events.facilities.ota_triggered.v1",
-					"",
+				evt := envelope.NewCompliantEventEnvelope(ctx, "events.facilities.ota_triggered.v1", "",
 					envelope.OTATriggeredPayload{
 						JobID:     jobID,
 						AssetID:   aid,
 						ReleaseID: in.ReleaseID,
-					},
-				))
+					})
+				envelope.PublishWithRetry(s.logger, "events.facilities.ota_triggered.v1", evt.EventID, func() error { return s.publisher.Publish("events.facilities.ota_triggered.v1", evt) })
 			}
 		}
 		return &facilitiesv1.CreateOTAJobResponse{Jobs: jobs}, nil

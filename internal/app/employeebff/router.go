@@ -2,14 +2,25 @@ package employeebff
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/orange-cat-investments/oci/pkg/search/meilisearch"
 	"github.com/orange-cat-investments/oci/pkg/versioning"
 	"github.com/orange-cat-investments/oci/pkg/waf"
 )
+
+// searchCategories is the allowlist of Meilisearch filterable category
+// values for employee_knowledge. Unlisted values are rejected rather than
+// interpolated into a filter expression.
+var searchCategories = map[string]bool{
+	"fund": true, "transparency": true, "statement": true, "sop": true,
+	"vhr": true, "ticket": true, "asset": true, "incident": true,
+	"habitat": true, "hardware": true, "infrastructure_alert": true,
+	"trading": true, "perch_dispute": true, "habitat_disruption": true,
+	"spillage": true, "unauthorized_treat": true,
+}
 
 // SetupRouter creates and configures the production chi.Router for Employee BFF.
 func (b *EmployeeBFF) SetupRouter() http.Handler {
@@ -38,11 +49,15 @@ func (b *EmployeeBFF) RegisterRoutes(mux *http.ServeMux) {
 		b.authHandler.RegisterAuthRoutes(mux)
 	}
 
-	// 3. Workforce domain routes. The sensitive timesheet & payroll routes are
-	// wrapped with session authentication so their ownership checks see a real
-	// session; the remaining workforce routes keep their existing behavior.
+	// 3. Workforce domain routes. Every route is wrapped with session
+	// authentication plus double-submit CSRF enforcement for state-changing
+	// methods (7.62/7.63); handler-level session/role checks in
+	// internal/handler act as defense in depth.
 	if b.wfHandler != nil {
-		b.wfHandler.RegisterRoutes(mux, SessionAuthMiddleware(b.sessionStore))
+		protect := func(next http.Handler) http.Handler {
+			return SessionAuthMiddleware(b.sessionStore)(CSRFProtectMiddleware(next))
+		}
+		b.wfHandler.RegisterRoutes(mux, protect)
 	}
 
 	// 4. Operations domain routes
@@ -70,22 +85,26 @@ func (b *EmployeeBFF) RegisterRoutes(mux *http.ServeMux) {
 	// 6. Search API
 	sessionAuth := SessionAuthMiddleware(b.sessionStore)
 	searchHandler := func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		category := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
+		filter := ""
+		if category != "" {
+			if !searchCategories[category] {
+				http.Error(w, `{"error":"invalid search category"}`, http.StatusBadRequest)
+				return
+			}
+			filter = "category = '" + category + "'"
+		}
 		if b.searchClient == nil {
 			http.Error(w, `{"error":"search service unavailable"}`, http.StatusServiceUnavailable)
 			return
-		}
-		q := r.URL.Query().Get("q")
-		category := r.URL.Query().Get("category")
-		filter := ""
-		if category != "" {
-			filter = fmt.Sprintf("category = '%s'", category)
 		}
 		res, err := b.searchClient.Search(r.Context(), "employee_knowledge", q, meilisearch.SearchOptions{
 			Filter: filter,
 			Limit:  25,
 		})
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"search failed: %v"}`, err), http.StatusInternalServerError)
+			http.Error(w, `{"error":"search failed"}`, http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

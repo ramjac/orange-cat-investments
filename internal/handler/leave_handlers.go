@@ -8,11 +8,14 @@ import (
 )
 
 func (h *WorkforceHandler) listLeaveRequests(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSession(w, r) {
+		return
+	}
 	employeeID := r.URL.Query().Get("employee_id")
 	status := r.URL.Query().Get("status")
 
 	if h.bllClient != nil {
-		resp, err := h.bllClient.ListLeaveRequests(r.Context(), &workforcev1.ListLeaveRequestsRequest{
+		resp, err := h.bllClient.ListLeaveRequests(outgoingActorCtx(r), &workforcev1.ListLeaveRequestsRequest{
 			EmployeeID: employeeID,
 			Status:     status,
 		})
@@ -32,6 +35,9 @@ func (h *WorkforceHandler) listLeaveRequests(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *WorkforceHandler) createLeaveRequest(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSession(w, r) {
+		return
+	}
 	var req struct {
 		EmployeeID string  `json:"employee_id"`
 		LeaveType  string  `json:"leave_type"`
@@ -50,7 +56,7 @@ func (h *WorkforceHandler) createLeaveRequest(w http.ResponseWriter, r *http.Req
 		if req.Reason != nil {
 			reason = *req.Reason
 		}
-		resp, err := h.bllClient.SubmitLeaveRequest(r.Context(), &workforcev1.SubmitLeaveRequestMessage{
+		resp, err := h.bllClient.SubmitLeaveRequest(outgoingActorCtx(r), &workforcev1.SubmitLeaveRequestMessage{
 			EmployeeID: req.EmployeeID,
 			LeaveType:  req.LeaveType,
 			StartDate:  req.StartDate,

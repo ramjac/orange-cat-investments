@@ -29,15 +29,39 @@ bao_authed() {
     kubectl exec -i -n oci-core openbao-0 -- env BAO_ADDR="http://127.0.0.1:8200" BAO_TOKEN="${ROOT_TOKEN}" "$@"
 }
 
+# read_secret_key <namespace> <secret> <key>: print the existing cluster
+# Secret value, or empty when absent. Fail-closed: there are no default
+# credential fallbacks. Callers must generate a cryptographically random
+# value when the lookup comes up empty (see gen_secret).
 read_secret_key() {
-    local ns="$1" secret="$2" key="$3" default_val="$4"
-    local val=""
-    val=$(kubectl get secret "${secret}" -n "${ns}" -o "jsonpath={.data.${key}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-    if [[ -n "${val}" ]]; then
-        printf '%s' "${val}"
-    else
-        printf '%s' "${default_val}"
+    local ns="$1" secret="$2" key="$3" out="" errf="" rc=0
+    errf="$(mktemp)"
+    out="$(kubectl get secret "${secret}" -n "${ns}" -o "jsonpath={.data.${key}}" 2>"${errf}")" || rc=$?
+    if (( rc != 0 )); then
+        if grep -qi "not found" "${errf}"; then
+            rm -f "${errf}"
+            return 0
+        fi
+        cat "${errf}" >&2
+        rm -f "${errf}"
+        return "${rc}"
     fi
+    rm -f "${errf}"
+    printf '%s' "${out}" | base64 -d 2>/dev/null || true
+}
+
+# gen_secret <nbytes> [prefix]: print a cryptographically random hex value.
+# Capture and check the entropy pipeline before printing: a bare printf
+# around a command substitution would mask a failing pipeline and emit an
+# empty or prefix-only credential. Reject short reads as well.
+gen_secret() {
+    local nbytes="$1" prefix="${2:-}" hex="" rc=0
+    hex="$(head -c "${nbytes}" /dev/urandom | od -An -tx1 | tr -d ' \n')" || rc=$?
+    if (( rc != 0 )) || [[ "${#hex}" -ne $(( nbytes * 2 )) ]]; then
+        echo "ERROR: gen_secret failed to read ${nbytes} random bytes" >&2
+        return 1
+    fi
+    printf '%s%s' "${prefix}" "${hex}"
 }
 
 # Phase 17 (7.68): the PgBackRest repository cipher passphrase is the long-term
@@ -76,6 +100,21 @@ read_bao_kv_field() {
     cat "${errf}" >&2
     rm -f "${errf}"
     return "${rc}"
+}
+
+# read_existing_secret <kv_path> <kv_key> <namespace> <secret> <key>: recover
+# the authoritative OpenBao KV value first, falling back to the ESO-projected
+# cluster Secret only when KV confirms absence. Unexpected lookup errors in
+# either store are fatal (read_bao_kv_field / read_secret_key return nonzero),
+# so a live credential is never silently replaced by a generated one.
+read_existing_secret() {
+    local kv_path="$1" kv_key="$2" ns="$3" secret="$4" key="$5" val=""
+    val="$(read_bao_kv_field "${kv_path}" "${kv_key}")"
+    if [[ -n "${val}" ]]; then
+        printf '%s' "${val}"
+        return 0
+    fi
+    read_secret_key "${ns}" "${secret}" "${key}"
 }
 
 # kv_merge_put <path> <KEY=VAL>...: read-merge-write for KV-v2 paths.
@@ -135,8 +174,8 @@ if [[ "${INITIALIZED}" != "true" ]]; then
         --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     echo "Stored OpenBao unseal key and root token in cluster secret oci-core/openbao-unseal-keys."
 else
-    UNSEAL_KEY=$(read_secret_key "oci-core" "openbao-unseal-keys" "unseal_key" "")
-    ROOT_TOKEN=$(read_secret_key "oci-core" "openbao-unseal-keys" "root_token" "")
+    UNSEAL_KEY=$(read_secret_key "oci-core" "openbao-unseal-keys" "unseal_key")
+    ROOT_TOKEN=$(read_secret_key "oci-core" "openbao-unseal-keys" "root_token")
     if [[ -z "${UNSEAL_KEY}" || -z "${ROOT_TOKEN}" ]]; then
         echo "ERROR: OpenBao is already initialized, but oci-core/openbao-unseal-keys is missing." >&2
         exit 1
@@ -264,73 +303,114 @@ HCL
     bao_authed bao secrets enable -path=secret kv-v2 2>/dev/null || true
 
     # Preserve existing live credentials when migrating existing clusters so running DBs/COTS remain aligned.
-    CORE_PG_USER=$(read_secret_key "oci-core" "oci-core-secrets" "POSTGRES_USER" "oci_admin")
-    CORE_PG_PASS=$(read_secret_key "oci-core" "oci-core-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
-    CORE_PG_DB=$(read_secret_key "oci-core" "oci-core-secrets" "POSTGRES_DB" "oci")
-    CORE_RMQ_USER=$(read_secret_key "oci-core" "oci-core-secrets" "RABBITMQ_DEFAULT_USER" "oci_rabbit")
-    CORE_RMQ_PASS=$(read_secret_key "oci-core" "oci-core-secrets" "RABBITMQ_DEFAULT_PASS" "oci_rabbit_pass")
-    CORE_MEILI_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "MEILI_MASTER_KEY" "oci_meilisearch_master_key_32bytes")
-    CORE_ZITADEL_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "ZITADEL_MASTERKEY" "MasterKeyForZitadel32BytesLong!!")
-    CORE_APCA_ID=$(read_secret_key "oci-core" "oci-core-secrets" "APCA_API_KEY_ID" "CK_OCI_TEST_KEY_01")
-    CORE_APCA_SECRET=$(read_secret_key "oci-core" "oci-core-secrets" "APCA_API_SECRET_KEY" "SK_OCI_TEST_SECRET_01")
-    CORE_PLAID_ID=$(read_secret_key "oci-core" "oci-core-secrets" "PLAID_CLIENT_ID" "mock-client-id")
-    CORE_PLAID_SECRET=$(read_secret_key "oci-core" "oci-core-secrets" "PLAID_SECRET" "mock-secret")
-    CORE_TURN_SECRET=$(read_secret_key "oci-core" "oci-core-secrets" "TURN_AUTH_SECRET" "")
+    CORE_PG_USER=$(read_existing_secret "secret/oci-core/config" "POSTGRES_USER" "oci-core" "oci-core-secrets" "POSTGRES_USER")
+    if [[ -z "${CORE_PG_USER}" ]]; then
+        CORE_PG_USER="oci_admin"
+    fi
+    CORE_PG_PASS=$(read_existing_secret "secret/oci-core/config" "POSTGRES_PASSWORD" "oci-core" "oci-core-secrets" "POSTGRES_PASSWORD")
+    if [[ -z "${CORE_PG_PASS}" ]]; then
+        CORE_PG_PASS=$(gen_secret 32)
+    fi
+    CORE_PG_DB=$(read_existing_secret "secret/oci-core/config" "POSTGRES_DB" "oci-core" "oci-core-secrets" "POSTGRES_DB")
+    if [[ -z "${CORE_PG_DB}" ]]; then
+        CORE_PG_DB="oci"
+    fi
+    CORE_RMQ_USER=$(read_existing_secret "secret/oci-core/config" "RABBITMQ_DEFAULT_USER" "oci-core" "oci-core-secrets" "RABBITMQ_DEFAULT_USER")
+    if [[ -z "${CORE_RMQ_USER}" ]]; then
+        CORE_RMQ_USER="oci_rabbit"
+    fi
+    CORE_RMQ_PASS=$(read_existing_secret "secret/oci-core/config" "RABBITMQ_DEFAULT_PASS" "oci-core" "oci-core-secrets" "RABBITMQ_DEFAULT_PASS")
+    if [[ -z "${CORE_RMQ_PASS}" ]]; then
+        CORE_RMQ_PASS=$(gen_secret 32)
+    fi
+    CORE_MEILI_KEY=$(read_existing_secret "secret/oci-core/config" "MEILI_MASTER_KEY" "oci-core" "oci-core-secrets" "MEILI_MASTER_KEY")
+    if [[ -z "${CORE_MEILI_KEY}" ]]; then
+        CORE_MEILI_KEY=$(gen_secret 32)
+    fi
+    CORE_ZITADEL_KEY=$(read_existing_secret "secret/oci-core/config" "ZITADEL_MASTERKEY" "oci-core" "oci-core-secrets" "ZITADEL_MASTERKEY")
+    if [[ -z "${CORE_ZITADEL_KEY}" ]]; then
+        # Zitadel requires a masterkey of exactly 32 bytes; gen_secret 16
+        # yields 32 hex characters.
+        CORE_ZITADEL_KEY=$(gen_secret 16)
+    fi
+    CORE_APCA_ID=$(read_existing_secret "secret/oci-core/config" "APCA_API_KEY_ID" "oci-core" "oci-core-secrets" "APCA_API_KEY_ID")
+    if [[ -z "${CORE_APCA_ID}" ]]; then
+        CORE_APCA_ID=$(gen_secret 24 "CK_")
+    fi
+    CORE_APCA_SECRET=$(read_existing_secret "secret/oci-core/config" "APCA_API_SECRET_KEY" "oci-core" "oci-core-secrets" "APCA_API_SECRET_KEY")
+    if [[ -z "${CORE_APCA_SECRET}" ]]; then
+        CORE_APCA_SECRET=$(gen_secret 32 "SK_")
+    fi
+    CORE_PLAID_ID=$(read_existing_secret "secret/oci-core/config" "PLAID_CLIENT_ID" "oci-core" "oci-core-secrets" "PLAID_CLIENT_ID")
+    if [[ -z "${CORE_PLAID_ID}" ]]; then
+        CORE_PLAID_ID=$(gen_secret 24)
+    fi
+    CORE_PLAID_SECRET=$(read_existing_secret "secret/oci-core/config" "PLAID_SECRET" "oci-core" "oci-core-secrets" "PLAID_SECRET")
+    if [[ -z "${CORE_PLAID_SECRET}" ]]; then
+        CORE_PLAID_SECRET=$(gen_secret 32)
+    fi
+    CORE_TURN_SECRET=$(read_existing_secret "secret/oci-core/config" "TURN_AUTH_SECRET" "oci-core" "oci-core-secrets" "TURN_AUTH_SECRET")
     if [[ -z "${CORE_TURN_SECRET}" ]]; then
         CORE_TURN_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    INT_NC_USER=$(read_secret_key "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_USER" "admin")
-    INT_NC_PASS=$(read_secret_key "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_PASSWORD" "oci_nextcloud_admin_pass")
-    CORE_BLOB_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "BLOBSTORE_ACCESS_KEY" "")
+    INT_NC_USER=$(read_existing_secret "secret/oci-internal/config" "NEXTCLOUD_ADMIN_USER" "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_USER")
+    if [[ -z "${INT_NC_USER}" ]]; then
+        INT_NC_USER="admin"
+    fi
+    INT_NC_PASS=$(read_existing_secret "secret/oci-internal/config" "NEXTCLOUD_ADMIN_PASSWORD" "oci-internal" "app-secrets" "NEXTCLOUD_ADMIN_PASSWORD")
+    if [[ -z "${INT_NC_PASS}" ]]; then
+        INT_NC_PASS=$(gen_secret 32)
+    fi
+    CORE_BLOB_KEY=$(read_existing_secret "secret/oci-core/config" "BLOBSTORE_ACCESS_KEY" "oci-core" "oci-core-secrets" "BLOBSTORE_ACCESS_KEY")
     if [[ -z "${CORE_BLOB_KEY}" ]]; then
         CORE_BLOB_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
-    CORE_BLOB_SECRET=$(read_secret_key "oci-core" "oci-core-secrets" "BLOBSTORE_SECRET_KEY" "")
+    CORE_BLOB_SECRET=$(read_existing_secret "secret/oci-core/config" "BLOBSTORE_SECRET_KEY" "oci-core" "oci-core-secrets" "BLOBSTORE_SECRET_KEY")
     if [[ -z "${CORE_BLOB_SECRET}" ]]; then
         CORE_BLOB_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    CORE_GARAGE_TOKEN=$(read_secret_key "oci-core" "oci-core-secrets" "GARAGE_ADMIN_TOKEN" "")
+    CORE_GARAGE_TOKEN=$(read_existing_secret "secret/oci-core/config" "GARAGE_ADMIN_TOKEN" "oci-core" "oci-core-secrets" "GARAGE_ADMIN_TOKEN")
     if [[ -z "${CORE_GARAGE_TOKEN}" ]]; then
         CORE_GARAGE_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    CORE_GARAGE_RPC=$(read_secret_key "oci-core" "oci-core-secrets" "GARAGE_RPC_SECRET" "")
+    CORE_GARAGE_RPC=$(read_existing_secret "secret/oci-core/config" "GARAGE_RPC_SECRET" "oci-core" "oci-core-secrets" "GARAGE_RPC_SECRET")
     if [[ -z "${CORE_GARAGE_RPC}" ]]; then
         CORE_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     CORE_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/oci-core/config" "INTERNAL_SERVICE_KEY")"
     if [[ -z "${CORE_INTERNAL_SVC_KEY}" ]]; then
-        CORE_INTERNAL_SVC_KEY=$(read_secret_key "oci-core" "oci-core-secrets" "INTERNAL_SERVICE_KEY" "")
+        CORE_INTERNAL_SVC_KEY=$(read_existing_secret "secret/oci-core/config" "INTERNAL_SERVICE_KEY" "oci-core" "oci-core-secrets" "INTERNAL_SERVICE_KEY")
     fi
     if [[ -z "${CORE_INTERNAL_SVC_KEY}" ]]; then
         CORE_INTERNAL_SVC_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     CORE_PEBBLE_GW_TOKEN="$(read_bao_kv_field "secret/oci-core/config" "PEBBLE_GATEWAY_TOKEN")"
     if [[ -z "${CORE_PEBBLE_GW_TOKEN}" ]]; then
-        CORE_PEBBLE_GW_TOKEN=$(read_secret_key "oci-core" "oci-core-secrets" "PEBBLE_GATEWAY_TOKEN" "")
+        CORE_PEBBLE_GW_TOKEN=$(read_existing_secret "secret/oci-core/config" "PEBBLE_GATEWAY_TOKEN" "oci-core" "oci-core-secrets" "PEBBLE_GATEWAY_TOKEN")
     fi
     if [[ -z "${CORE_PEBBLE_GW_TOKEN}" ]]; then
         CORE_PEBBLE_GW_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     CORE_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-core/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
-        CORE_PGBR_CIPHER=$(read_secret_key "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+        CORE_PGBR_CIPHER=$(read_existing_secret "secret/oci-core/config" "PGBACKREST_REPO1_CIPHER_PASS" "oci-core" "oci-core-secrets" "PGBACKREST_REPO1_CIPHER_PASS")
     fi
     if [[ -z "${CORE_PGBR_CIPHER}" ]]; then
         echo "WARNING: no existing PgBackRest cipher pass for oci-core; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
         CORE_PGBR_CIPHER=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
 
-    INT_BACKUP_S3_KEY=$(read_secret_key "oci-internal" "app-secrets" "BACKUP_S3_ACCESS_KEY" "")
+    INT_BACKUP_S3_KEY=$(read_existing_secret "secret/oci-internal/config" "BACKUP_S3_ACCESS_KEY" "oci-internal" "app-secrets" "BACKUP_S3_ACCESS_KEY")
     if [[ -z "${INT_BACKUP_S3_KEY}" ]]; then
         INT_BACKUP_S3_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
-    INT_BACKUP_S3_SECRET=$(read_secret_key "oci-internal" "app-secrets" "BACKUP_S3_SECRET_KEY" "")
+    INT_BACKUP_S3_SECRET=$(read_existing_secret "secret/oci-internal/config" "BACKUP_S3_SECRET_KEY" "oci-internal" "app-secrets" "BACKUP_S3_SECRET_KEY")
     if [[ -z "${INT_BACKUP_S3_SECRET}" ]]; then
         INT_BACKUP_S3_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     INT_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-internal/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${INT_PGBR_CIPHER}" ]]; then
-        INT_PGBR_CIPHER=$(read_secret_key "oci-internal" "app-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+        INT_PGBR_CIPHER=$(read_existing_secret "secret/oci-internal/config" "PGBACKREST_REPO1_CIPHER_PASS" "oci-internal" "app-secrets" "PGBACKREST_REPO1_CIPHER_PASS")
     fi
     if [[ -z "${INT_PGBR_CIPHER}" ]]; then
         echo "WARNING: no existing PgBackRest cipher pass for oci-internal; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
@@ -374,36 +454,59 @@ HCL
         PLAID_CLIENT_ID="${CORE_PLAID_ID}" \
         PLAID_SECRET="${CORE_PLAID_SECRET}"
 
-    DEV_PG_USER=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_USER" "oci_admin")
-    DEV_PG_PASS=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
-    DEV_PG_DB=$(read_secret_key "oci-dev" "oci-dev-secrets" "POSTGRES_DB" "oci_dev")
-    DEV_RMQ_USER=$(read_secret_key "oci-dev" "oci-dev-secrets" "RABBITMQ_DEFAULT_USER" "oci_rabbit")
-    DEV_RMQ_PASS=$(read_secret_key "oci-dev" "oci-dev-secrets" "RABBITMQ_DEFAULT_PASS" "oci_rabbit_pass")
-    DEV_MEILI_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "MEILI_MASTER_KEY" "oci_meilisearch_master_key_32bytes")
-    DEV_ZITADEL_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "ZITADEL_MASTERKEY" "MasterKeyForZitadel32BytesLong!!")
-    DEV_TURN_SECRET=$(read_secret_key "oci-dev" "oci-dev-secrets" "TURN_AUTH_SECRET" "")
+    DEV_PG_USER=$(read_existing_secret "secret/oci-dev/config" "POSTGRES_USER" "oci-dev" "oci-dev-secrets" "POSTGRES_USER")
+    if [[ -z "${DEV_PG_USER}" ]]; then
+        DEV_PG_USER="oci_admin"
+    fi
+    DEV_PG_PASS=$(read_existing_secret "secret/oci-dev/config" "POSTGRES_PASSWORD" "oci-dev" "oci-dev-secrets" "POSTGRES_PASSWORD")
+    if [[ -z "${DEV_PG_PASS}" ]]; then
+        DEV_PG_PASS=$(gen_secret 32)
+    fi
+    DEV_PG_DB=$(read_existing_secret "secret/oci-dev/config" "POSTGRES_DB" "oci-dev" "oci-dev-secrets" "POSTGRES_DB")
+    if [[ -z "${DEV_PG_DB}" ]]; then
+        DEV_PG_DB="oci_dev"
+    fi
+    DEV_RMQ_USER=$(read_existing_secret "secret/oci-dev/config" "RABBITMQ_DEFAULT_USER" "oci-dev" "oci-dev-secrets" "RABBITMQ_DEFAULT_USER")
+    if [[ -z "${DEV_RMQ_USER}" ]]; then
+        DEV_RMQ_USER="oci_rabbit"
+    fi
+    DEV_RMQ_PASS=$(read_existing_secret "secret/oci-dev/config" "RABBITMQ_DEFAULT_PASS" "oci-dev" "oci-dev-secrets" "RABBITMQ_DEFAULT_PASS")
+    if [[ -z "${DEV_RMQ_PASS}" ]]; then
+        DEV_RMQ_PASS=$(gen_secret 32)
+    fi
+    DEV_MEILI_KEY=$(read_existing_secret "secret/oci-dev/config" "MEILI_MASTER_KEY" "oci-dev" "oci-dev-secrets" "MEILI_MASTER_KEY")
+    if [[ -z "${DEV_MEILI_KEY}" ]]; then
+        DEV_MEILI_KEY=$(gen_secret 32)
+    fi
+    DEV_ZITADEL_KEY=$(read_existing_secret "secret/oci-dev/config" "ZITADEL_MASTERKEY" "oci-dev" "oci-dev-secrets" "ZITADEL_MASTERKEY")
+    if [[ -z "${DEV_ZITADEL_KEY}" ]]; then
+        # Zitadel requires a masterkey of exactly 32 bytes; gen_secret 16
+        # yields 32 hex characters.
+        DEV_ZITADEL_KEY=$(gen_secret 16)
+    fi
+    DEV_TURN_SECRET=$(read_existing_secret "secret/oci-dev/config" "TURN_AUTH_SECRET" "oci-dev" "oci-dev-secrets" "TURN_AUTH_SECRET")
     if [[ -z "${DEV_TURN_SECRET}" ]]; then
         DEV_TURN_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    DEV_BLOB_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "BLOBSTORE_ACCESS_KEY" "")
+    DEV_BLOB_KEY=$(read_existing_secret "secret/oci-dev/config" "BLOBSTORE_ACCESS_KEY" "oci-dev" "oci-dev-secrets" "BLOBSTORE_ACCESS_KEY")
     if [[ -z "${DEV_BLOB_KEY}" ]]; then
         DEV_BLOB_KEY="GK$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
-    DEV_BLOB_SECRET=$(read_secret_key "oci-dev" "oci-dev-secrets" "BLOBSTORE_SECRET_KEY" "")
+    DEV_BLOB_SECRET=$(read_existing_secret "secret/oci-dev/config" "BLOBSTORE_SECRET_KEY" "oci-dev" "oci-dev-secrets" "BLOBSTORE_SECRET_KEY")
     if [[ -z "${DEV_BLOB_SECRET}" ]]; then
         DEV_BLOB_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    DEV_GARAGE_TOKEN=$(read_secret_key "oci-dev" "oci-dev-secrets" "GARAGE_ADMIN_TOKEN" "")
+    DEV_GARAGE_TOKEN=$(read_existing_secret "secret/oci-dev/config" "GARAGE_ADMIN_TOKEN" "oci-dev" "oci-dev-secrets" "GARAGE_ADMIN_TOKEN")
     if [[ -z "${DEV_GARAGE_TOKEN}" ]]; then
         DEV_GARAGE_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
-    DEV_GARAGE_RPC=$(read_secret_key "oci-dev" "oci-dev-secrets" "GARAGE_RPC_SECRET" "")
+    DEV_GARAGE_RPC=$(read_existing_secret "secret/oci-dev/config" "GARAGE_RPC_SECRET" "oci-dev" "oci-dev-secrets" "GARAGE_RPC_SECRET")
     if [[ -z "${DEV_GARAGE_RPC}" ]]; then
         DEV_GARAGE_RPC=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     fi
     DEV_PGBR_CIPHER="$(read_bao_kv_field "secret/oci-dev/config" "PGBACKREST_REPO1_CIPHER_PASS")"
     if [[ -z "${DEV_PGBR_CIPHER}" ]]; then
-        DEV_PGBR_CIPHER=$(read_secret_key "oci-dev" "oci-dev-secrets" "PGBACKREST_REPO1_CIPHER_PASS" "")
+        DEV_PGBR_CIPHER=$(read_existing_secret "secret/oci-dev/config" "PGBACKREST_REPO1_CIPHER_PASS" "oci-dev" "oci-dev-secrets" "PGBACKREST_REPO1_CIPHER_PASS")
     fi
     if [[ -z "${DEV_PGBR_CIPHER}" ]]; then
         echo "WARNING: no existing PgBackRest cipher pass for oci-dev; generating a NEW repository cipher. Any existing stanza encrypted with a previous pass will fail to load (ERROR [029])."
@@ -416,7 +519,7 @@ HCL
     # credentials need to match oci-core.
     DEV_INTERNAL_SVC_KEY="$(read_bao_kv_field "secret/oci-dev/config" "INTERNAL_SERVICE_KEY")"
     if [[ -z "${DEV_INTERNAL_SVC_KEY}" ]]; then
-        DEV_INTERNAL_SVC_KEY=$(read_secret_key "oci-dev" "oci-dev-secrets" "INTERNAL_SERVICE_KEY" "")
+        DEV_INTERNAL_SVC_KEY=$(read_existing_secret "secret/oci-dev/config" "INTERNAL_SERVICE_KEY" "oci-dev" "oci-dev-secrets" "INTERNAL_SERVICE_KEY")
     fi
     if [[ -z "${DEV_INTERNAL_SVC_KEY}" || "${DEV_INTERNAL_SVC_KEY}" == "${CORE_INTERNAL_SVC_KEY}" ]]; then
         echo "Provisioning a dedicated oci-dev INTERNAL_SERVICE_KEY (separate from oci-core)."
@@ -424,7 +527,7 @@ HCL
     fi
     DEV_PEBBLE_GW_TOKEN="$(read_bao_kv_field "secret/oci-dev/config" "PEBBLE_GATEWAY_TOKEN")"
     if [[ -z "${DEV_PEBBLE_GW_TOKEN}" ]]; then
-        DEV_PEBBLE_GW_TOKEN=$(read_secret_key "oci-dev" "oci-dev-secrets" "PEBBLE_GATEWAY_TOKEN" "")
+        DEV_PEBBLE_GW_TOKEN=$(read_existing_secret "secret/oci-dev/config" "PEBBLE_GATEWAY_TOKEN" "oci-dev" "oci-dev-secrets" "PEBBLE_GATEWAY_TOKEN")
     fi
     if [[ -z "${DEV_PEBBLE_GW_TOKEN}" || "${DEV_PEBBLE_GW_TOKEN}" == "${CORE_PEBBLE_GW_TOKEN}" ]]; then
         echo "Provisioning a dedicated oci-dev PEBBLE_GATEWAY_TOKEN (separate from oci-core)."
@@ -464,13 +567,34 @@ HCL
         PLAID_CLIENT_ID="mock-dev-client" \
         PLAID_SECRET="mock-dev-secret"
 
-    INT_PG_USER=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_USER" "oci_admin")
-    INT_PG_PASS=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_PASSWORD" "oci_secure_pass")
-    INT_PG_DB=$(read_secret_key "oci-internal" "app-secrets" "POSTGRES_DB" "oci_internal")
-    INT_FG_PASS=$(read_secret_key "oci-internal" "app-secrets" "FORGEJO_DB_PASSWD" "${INT_PG_PASS}")
-    INT_SNIPE_KEY=$(read_secret_key "oci-internal" "app-secrets" "SNIPEIT_APP_KEY" "base64:dGVzdGtleWZvcnNuaXBlaXRhcHBpbnByb2R1Y3Rpb24=")
-    INT_HARBOR_PASS=$(read_secret_key "oci-internal" "app-secrets" "HARBOR_ADMIN_PASSWORD" "OciHarborAdmin123!")
-    INT_HARBOR_CORE_SECRET=$(read_secret_key "oci-internal" "app-secrets" "HARBOR_CORE_SECRET" "oci_harbor_core_secret_32bytes!!")
+    INT_PG_USER=$(read_existing_secret "secret/oci-internal/config" "POSTGRES_USER" "oci-internal" "app-secrets" "POSTGRES_USER")
+    if [[ -z "${INT_PG_USER}" ]]; then
+        INT_PG_USER="oci_admin"
+    fi
+    INT_PG_PASS=$(read_existing_secret "secret/oci-internal/config" "POSTGRES_PASSWORD" "oci-internal" "app-secrets" "POSTGRES_PASSWORD")
+    if [[ -z "${INT_PG_PASS}" ]]; then
+        INT_PG_PASS=$(gen_secret 32)
+    fi
+    INT_PG_DB=$(read_existing_secret "secret/oci-internal/config" "POSTGRES_DB" "oci-internal" "app-secrets" "POSTGRES_DB")
+    if [[ -z "${INT_PG_DB}" ]]; then
+        INT_PG_DB="oci_internal"
+    fi
+    INT_FG_PASS=$(read_existing_secret "secret/oci-internal/config" "FORGEJO_DB_PASSWD" "oci-internal" "app-secrets" "FORGEJO_DB_PASSWD")
+    if [[ -z "${INT_FG_PASS}" ]]; then
+        INT_FG_PASS="${INT_PG_PASS}"
+    fi
+    INT_SNIPE_KEY=$(read_existing_secret "secret/oci-internal/config" "SNIPEIT_APP_KEY" "oci-internal" "app-secrets" "SNIPEIT_APP_KEY")
+    if [[ -z "${INT_SNIPE_KEY}" ]]; then
+        INT_SNIPE_KEY="base64:$(head -c 32 /dev/urandom | base64)"
+    fi
+    INT_HARBOR_PASS=$(read_existing_secret "secret/oci-internal/config" "HARBOR_ADMIN_PASSWORD" "oci-internal" "app-secrets" "HARBOR_ADMIN_PASSWORD")
+    if [[ -z "${INT_HARBOR_PASS}" ]]; then
+        INT_HARBOR_PASS=$(gen_secret 24)
+    fi
+    INT_HARBOR_CORE_SECRET=$(read_existing_secret "secret/oci-internal/config" "HARBOR_CORE_SECRET" "oci-internal" "app-secrets" "HARBOR_CORE_SECRET")
+    if [[ -z "${INT_HARBOR_CORE_SECRET}" ]]; then
+        INT_HARBOR_CORE_SECRET=$(gen_secret 32)
+    fi
 
     kv_merge_put secret/oci-internal/config \
         POSTGRES_USER="${INT_PG_USER}" \
@@ -494,14 +618,14 @@ HCL
         MON_GRAFANA_PW="$(kubectl get deployment grafana -n monitoring -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="GF_SECURITY_ADMIN_PASSWORD")].value}' 2>/dev/null || true)"
     fi
     if [[ -z "${MON_GRAFANA_PW}" ]]; then
-        MON_GRAFANA_PW="$(read_secret_key "monitoring" "grafana-secrets" "GF_SECURITY_ADMIN_PASSWORD" "")"
+        MON_GRAFANA_PW="$(read_existing_secret "secret/monitoring/config" "GF_SECURITY_ADMIN_PASSWORD" "monitoring" "grafana-secrets" "GF_SECURITY_ADMIN_PASSWORD")"
     fi
     if [[ -z "${MON_GRAFANA_PW}" ]]; then
         MON_GRAFANA_PW="$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     fi
     MON_MEILI_KEY="$(read_bao_kv_field "secret/monitoring/config" "MEILI_METRICS_KEY")"
     if [[ -z "${MON_MEILI_KEY}" ]]; then
-        MON_MEILI_KEY="$(read_secret_key "monitoring" "meili-metrics-secret" "MEILI_METRICS_KEY" "")"
+        MON_MEILI_KEY="$(read_existing_secret "secret/monitoring/config" "MEILI_METRICS_KEY" "monitoring" "meili-metrics-secret" "MEILI_METRICS_KEY")"
     fi
     if [[ -z "${MON_MEILI_KEY}" ]]; then
         MON_MEILI_KEY="${CORE_MEILI_KEY}"

@@ -25,10 +25,10 @@ This guide documents the alternative method for exposing customer services (`cus
 ## 2. Dynamic DNS (DDNS) Configuration
 
 If your ISP provides a dynamic WAN IPv4 address:
-1. Update `ZONE_ID`, `RECORD_NAME`, and `API_TOKEN` in [`ddns-updater.yaml`](file:///home/ramjac/orange-cat-investments/k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml).
+1. Update `ZONE_ID`, `RECORD_NAME`, and `API_TOKEN` in [`ddns-updater.yaml.template`](file:///home/ramjac/orange-cat-investments/k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml.template).
 2. Deploy the CronJob:
    ```bash
-   kubectl apply -f k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml
+   kubectl apply -f k8s/ha/public-ingress/nginx-letsencrypt/ddns-updater.yaml.template  # after substituting placeholders
    ```
 3. Test a manual run:
    ```bash

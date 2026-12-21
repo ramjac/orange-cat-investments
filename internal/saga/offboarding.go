@@ -10,6 +10,7 @@ import (
 
 	"github.com/ThreeDotsLabs/watermill/message"
 	wfService "github.com/orange-cat-investments/oci/internal/service/workforce"
+	"github.com/orange-cat-investments/oci/pkg/envelope"
 )
 
 type OffboardingEngine struct {
@@ -140,16 +141,17 @@ func (e *OffboardingEngine) Execute(ctx context.Context, req OffboardingRequest)
 
 	// Publish Offboarding Event
 	if e.publisher != nil {
+		compliant := envelope.NewCompliantEventEnvelope(ctx, "events.workforce.offboarding_completed.v1", "", *result)
 		event := EventEnvelope[OffboardingResult]{
-			EventID:       fmt.Sprintf("evt-offboard-%d", time.Now().UnixNano()),
-			EventType:     "events.workforce.offboarding_completed.v1",
-			OccurredAt:    time.Now().UTC(),
-			CorrelationID: fmt.Sprintf("corr-%s", updated.EmployeeID),
-			Payload:       *result,
+			EventID:       compliant.EventID,
+			EventType:     compliant.EventType,
+			OccurredAt:    compliant.OccurredAt,
+			CorrelationID: compliant.CorrelationID,
+			Payload:       compliant.Payload,
 		}
 		data, _ := json.Marshal(event)
 		msg := message.NewMessage(event.EventID, data)
-		_ = e.publisher.Publish("events.workforce.offboarding_completed.v1", msg)
+		publishWithRetry(e.logger, e.publisher, "events.workforce.offboarding_completed.v1", msg)
 	}
 
 	return result, nil

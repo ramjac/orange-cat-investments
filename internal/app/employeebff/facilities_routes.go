@@ -20,6 +20,7 @@ import (
 // RegisterFacilitiesRoutes mounts Facilities domain endpoints onto the Employee BFF mux.
 // All business logic and domain persistence are delegated to the Tier 3 internal-bll over gRPC.
 func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
+	facilitiesRoles := []string{"facilities", "engineering", "admin"}
 	// Assets: List & Create
 	listAssets := func(w http.ResponseWriter, r *http.Request) {
 		if b.bllClient == nil {
@@ -27,7 +28,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			return
 		}
 		assetType := r.URL.Query().Get("asset_type")
-		resp, err := b.bllClient.ListAssets(r.Context(), &facilitiesv1.ListAssetsRequest{Limit: 100, AssetType: assetType})
+		resp, err := b.bllClient.ListAssets(outgoingActorCtx(r), &facilitiesv1.ListAssetsRequest{Limit: 100, AssetType: assetType})
 		if err != nil {
 			b.handleGRPCError(w, "ListAssets", err, http.StatusInternalServerError)
 			return
@@ -42,8 +43,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"total": len(assets),
 		})
 	}
-	mux.HandleFunc("GET /facilities/assets", listAssets)
-	mux.HandleFunc("GET /api/v1/facilities/assets", listAssets)
+	b.handleProtected(mux, "GET", "/api/v1/facilities/assets", listAssets, facilitiesRoles...)
 
 	createAsset := func(w http.ResponseWriter, r *http.Request) {
 		if b.bllClient == nil {
@@ -63,7 +63,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		resp, err := b.bllClient.CreateAsset(r.Context(), &facilitiesv1.CreateAssetRequest{
+		resp, err := b.bllClient.CreateAsset(outgoingActorCtx(r), &facilitiesv1.CreateAssetRequest{
 			SerialNumber: req.SerialNumber,
 			AssetType:    req.AssetType,
 			Model:        req.Model,
@@ -100,8 +100,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(respMap)
 	}
-	mux.HandleFunc("POST /facilities/assets", createAsset)
-	mux.HandleFunc("POST /api/v1/facilities/assets", createAsset)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/assets", createAsset, facilitiesRoles...)
 
 	// Asset Maintenance Ticket
 	maintenanceHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +132,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			author = "system"
 		}
 
-		tResp, err := b.bllClient.CreateTicket(r.Context(), &opsv1.CreateTicketRequest{
+		tResp, err := b.bllClient.CreateTicket(outgoingActorCtx(r), &opsv1.CreateTicketRequest{
 			ForgejoRepo:    "facilities/assets",
 			Title:          req.Title,
 			Body:           fmt.Sprintf("Asset %s maintenance: %s", assetID, req.Description),
@@ -150,8 +149,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(tResp.Ticket)
 	}
-	mux.HandleFunc("POST /facilities/assets/{id}/maintenance", maintenanceHandler)
-	mux.HandleFunc("POST /api/v1/facilities/assets/{id}/maintenance", maintenanceHandler)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/assets/{id}/maintenance", maintenanceHandler, facilitiesRoles...)
 
 	// Offline Maintenance Logs Sync
 	syncLogs := func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +236,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			)
 		}
 
-		resp, err := b.bllClient.SyncOfflineLogs(r.Context(), &facilitiesv1.SyncOfflineLogsRequest{Logs: pbLogs})
+		resp, err := b.bllClient.SyncOfflineLogs(outgoingActorCtx(r), &facilitiesv1.SyncOfflineLogsRequest{Logs: pbLogs})
 		if err != nil {
 			b.handleGRPCError(w, "SyncOfflineLogs", err, http.StatusInternalServerError)
 			return
@@ -250,10 +248,8 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"synced": resp.SyncedCount,
 		})
 	}
-	mux.HandleFunc("POST /facilities/logs/sync", syncLogs)
-	mux.HandleFunc("POST /api/v1/facilities/logs/sync", syncLogs)
-	mux.HandleFunc("POST /facilities/sync/maintenance-logs", syncLogs)
-	mux.HandleFunc("POST /api/v1/facilities/sync/maintenance-logs", syncLogs)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/logs/sync", syncLogs, facilitiesRoles...)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/sync/maintenance-logs", syncLogs, facilitiesRoles...)
 
 	// Firmware Releases
 	listFirmware := func(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +258,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			return
 		}
 		deviceType := r.URL.Query().Get("device_type")
-		resp, err := b.bllClient.ListFirmwareReleases(r.Context(), &facilitiesv1.ListFirmwareReleasesRequest{
+		resp, err := b.bllClient.ListFirmwareReleases(outgoingActorCtx(r), &facilitiesv1.ListFirmwareReleasesRequest{
 			DeviceType: deviceType,
 		})
 		if err != nil {
@@ -279,8 +275,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"total": len(releases),
 		})
 	}
-	mux.HandleFunc("GET /facilities/firmware/releases", listFirmware)
-	mux.HandleFunc("GET /api/v1/facilities/firmware/releases", listFirmware)
+	b.handleProtected(mux, "GET", "/api/v1/facilities/firmware/releases", listFirmware, facilitiesRoles...)
 
 	createFirmware := func(w http.ResponseWriter, r *http.Request) {
 		if b.bllClient == nil {
@@ -324,7 +319,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		if relStatus == "" || relStatus == "available" {
 			relStatus = "published"
 		}
-		resp, err := b.bllClient.CreateFirmwareRelease(r.Context(), &facilitiesv1.CreateFirmwareReleaseRequest{
+		resp, err := b.bllClient.CreateFirmwareRelease(outgoingActorCtx(r), &facilitiesv1.CreateFirmwareReleaseRequest{
 			DeviceType:      deviceType,
 			Version:         req.Version,
 			FileURL:         fileURL,
@@ -341,8 +336,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(resp.Release)
 	}
-	mux.HandleFunc("POST /facilities/firmware/releases", createFirmware)
-	mux.HandleFunc("POST /api/v1/facilities/firmware/releases", createFirmware)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/firmware/releases", createFirmware, facilitiesRoles...)
 
 	// OTA Jobs: Trigger & List
 	triggerOTA := func(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +353,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			return
 		}
 
-		resp, err := b.bllClient.TriggerOTARollout(r.Context(), &facilitiesv1.CreateOTAJobRequest{
+		resp, err := b.bllClient.TriggerOTARollout(outgoingActorCtx(r), &facilitiesv1.CreateOTAJobRequest{
 			ReleaseID: req.ReleaseID,
 			AssetIDs:  req.AssetIDs,
 		})
@@ -375,8 +369,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"jobs":   resp.Jobs,
 		})
 	}
-	mux.HandleFunc("POST /facilities/ota/trigger", triggerOTA)
-	mux.HandleFunc("POST /api/v1/facilities/ota/trigger", triggerOTA)
+	b.handleProtected(mux, "POST", "/api/v1/facilities/ota/trigger", triggerOTA, facilitiesRoles...)
 
 	listOTAJobs := func(w http.ResponseWriter, r *http.Request) {
 		if b.bllClient == nil {
@@ -386,7 +379,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 		assetID := r.URL.Query().Get("asset_id")
 		status := r.URL.Query().Get("status")
 
-		resp, err := b.bllClient.ListOTAJobs(r.Context(), &facilitiesv1.ListOTAJobsRequest{
+		resp, err := b.bllClient.ListOTAJobs(outgoingActorCtx(r), &facilitiesv1.ListOTAJobsRequest{
 			AssetID: assetID,
 			Status:  status,
 		})
@@ -405,8 +398,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"total": len(jobs),
 		})
 	}
-	mux.HandleFunc("GET /facilities/ota/jobs", listOTAJobs)
-	mux.HandleFunc("GET /api/v1/facilities/ota/jobs", listOTAJobs)
+	b.handleProtected(mux, "GET", "/api/v1/facilities/ota/jobs", listOTAJobs, facilitiesRoles...)
 
 	listDeviceConnectivity := func(w http.ResponseWriter, r *http.Request) {
 		if b.bllClient == nil {
@@ -414,7 +406,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			return
 		}
 		zoneID := r.URL.Query().Get("zone_id")
-		resp, err := b.bllClient.ListDeviceConnectivity(r.Context(), &internalbllv1.ListDeviceConnectivityRequest{
+		resp, err := b.bllClient.ListDeviceConnectivity(outgoingActorCtx(r), &internalbllv1.ListDeviceConnectivityRequest{
 			ZoneID: zoneID,
 		})
 		if err != nil {
@@ -431,9 +423,7 @@ func (b *EmployeeBFF) RegisterFacilitiesRoutes(mux *http.ServeMux) {
 			"total": len(items),
 		})
 	}
-	sessionAuth := SessionAuthMiddleware(b.sessionStore)
-	mux.Handle("GET /facilities/devices/connectivity", sessionAuth(http.HandlerFunc(listDeviceConnectivity)))
-	mux.Handle("GET /api/v1/facilities/devices/connectivity", sessionAuth(http.HandlerFunc(listDeviceConnectivity)))
+	b.handleProtected(mux, "GET", "/api/v1/facilities/devices/connectivity", listDeviceConnectivity, facilitiesRoles...)
 }
 
 func containsSensitiveInternalError(msg string) bool {
@@ -524,6 +514,3 @@ func (b *EmployeeBFF) handleGRPCError(w http.ResponseWriter, op string, err erro
 	http.Error(w, sanitizeEmployeeErrorMessage(code, rawMsg), httpStatus)
 }
 
-func writeGRPCError(w http.ResponseWriter, err error) {
-	(&EmployeeBFF{logger: slog.Default()}).handleGRPCError(w, "internal-bll", err, http.StatusInternalServerError)
-}

@@ -77,6 +77,12 @@ func (s *Server) recordAudit(ctx context.Context, action, resourceType, resource
 		ResourceID:   resourceID,
 		MetadataJSON: string(metaBytes),
 	}
+	if s.opsClient == nil {
+		if s.auditRecorder != nil {
+			_, _ = s.auditRecorder.Record(ctx, auditintent.Entry{ActorID: actorID, ActorRole: actorRole, Action: action, ResourceType: resourceType, ResourceID: resourceID})
+		}
+		return
+	}
 	if _, err := s.opsClient.AppendAuditLog(ctx, req); err == nil {
 		return
 	} else if s.auditRecorder == nil {

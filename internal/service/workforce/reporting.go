@@ -36,12 +36,12 @@ func (s *workforceService) GetFinancialMetrics(ctx context.Context, period strin
 	s.memMu.RUnlock()
 
 	return &frappe.FinancialMetrics{
-		Period:            period,
-		Currency:          "USD",
-		PayrollExpenses:   payrollTotal,
-		NetProfit:         -payrollTotal,
-		OperationalBurn:   payrollTotal,
-		RunwayMonths:      0,
+		Period:          period,
+		Currency:        "USD",
+		PayrollExpenses: payrollTotal,
+		NetProfit:       -payrollTotal,
+		OperationalBurn: payrollTotal,
+		RunwayMonths:    0,
 	}, nil
 }
 
@@ -218,10 +218,7 @@ func (s *workforceService) GenerateMonthlyReport(ctx context.Context, period, ge
 	}
 
 	if s.publisher != nil {
-		_ = s.publisher.Publish("events.reporting.report_archived.v1", envelope.NewEventEnvelope(ctx,
-			fmt.Sprintf("evt-rep-%d", time.Now().UnixNano()),
-			"reporting.report_archived.v1",
-			"",
+		evt := envelope.NewCompliantEventEnvelope(ctx, "events.reporting.report_archived.v1", "",
 			map[string]any{
 				"report_id":        saved.ReportID,
 				"period":           saved.Period,
@@ -232,7 +229,8 @@ func (s *workforceService) GenerateMonthlyReport(ctx context.Context, period, ge
 				"cash_reserves":    saved.CashReserves,
 				"headcount":        saved.TotalHeadcount,
 			},
-		))
+		)
+		envelope.PublishWithRetry(nil, "events.reporting.report_archived.v1", evt.EventID, func() error { return s.publisher.Publish("events.reporting.report_archived.v1", evt) })
 	}
 
 	return saved, nil

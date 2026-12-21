@@ -2386,6 +2386,43 @@ if ! ./scripts/check-markdown-links.sh; then
   failed=1
 fi
 
+# 55. Verify Phase 16 (7.62-7.67) Edge AuthN/AuthZ, CSRF, Fail-Closed Secrets, Event Protocol & Hygiene
+echo "Verifying Phase 16 (7.62-7.67) Edge AuthN/AuthZ, CSRF, Fail-Closed Secrets, Event Protocol & Hygiene..."
+# No static kind: Secret manifests under k8s/ except *.template.yaml files.
+while IFS= read -r secret_file; do
+  echo "ERROR: static kind: Secret manifest must not be committed: $secret_file"
+  failed=1
+done < <(grep -rl "^kind: Secret$" k8s/ --include="*.yaml" 2>/dev/null | grep -v '\.template\.yaml$' || true)
+# init-openbao.sh must not fall back to well-known default credentials.
+for bad_literal in "oci_secure_pass" "MasterKeyForZitadel32BytesLong" "oci_rabbit_pass" "oci_nextcloud_admin_pass" "OciHarborAdmin123"; do
+  if grep -q "$bad_literal" scripts/init-openbao.sh; then
+    echo "ERROR: scripts/init-openbao.sh contains hardcoded default credential: $bad_literal"
+    failed=1
+  fi
+done
+if grep -q "chimiddleware.RealIP" --include="*.go" -r .; then
+  echo "ERROR: chimiddleware.RealIP must not be used; use cachevalkey.ClientIP trusted-proxy logic"
+  failed=1
+fi
+for pat in "handleProtected" "CSRFProtectMiddleware" "searchCategories" "NewCompliantEventEnvelope"; do
+  if ! grep -rq "$pat" internal/app/employeebff/ pkg/envelope/; then
+    echo "ERROR: Phase 16 remediation missing: $pat"
+    failed=1
+  fi
+done
+if grep -q "evt-onboard-\|evt-offboard-\|evt-ts-\|evt-rep-\|evt-ota-" internal/saga/ internal/service/ internal/app/internalbll/ --include="*.go" -r; then
+  echo "ERROR: non-UUIDv7 event IDs remain in production emitters"
+  failed=1
+fi
+if ! grep -q "^### 5\.35 " README.md; then
+  echo "ERROR: README.md must promote Phase 16 into Section 5.35"
+  failed=1
+fi
+if grep -q "^### Phase 16:" README.md; then
+  echo "ERROR: README.md must remove completed Phase 16 section from Future Work (Section 7)"
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

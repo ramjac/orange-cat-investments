@@ -87,6 +87,9 @@ func (h *WorkforceHandler) listVHRRecords(w http.ResponseWriter, r *http.Request
 }
 
 func (h *WorkforceHandler) createIncident(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSession(w, r) {
+		return
+	}
 	var inc struct {
 		Title            string  `json:"title"`
 		Category         string  `json:"category"`
@@ -110,7 +113,7 @@ func (h *WorkforceHandler) createIncident(w http.ResponseWriter, r *http.Request
 			humanID = *inc.InvolvedHumanID
 		}
 
-		resp, err := h.bllClient.CreateIncident(r.Context(), &workforcev1.CreateIncidentRequest{
+		resp, err := h.bllClient.CreateIncident(outgoingActorCtx(r), &workforcev1.CreateIncidentRequest{
 			Title:            inc.Title,
 			Category:         inc.Category,
 			InvolvedFelineID: felineID,
@@ -133,7 +136,7 @@ func (h *WorkforceHandler) listIncidents(w http.ResponseWriter, r *http.Request)
 	status := r.URL.Query().Get("status")
 
 	if h.bllClient != nil {
-		resp, err := h.bllClient.ListIncidents(r.Context(), &workforcev1.ListIncidentsRequest{Status: status})
+		resp, err := h.bllClient.ListIncidents(outgoingActorCtx(r), &workforcev1.ListIncidentsRequest{Status: status})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -150,6 +153,9 @@ func (h *WorkforceHandler) listIncidents(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *WorkforceHandler) updateIncidentStatus(w http.ResponseWriter, r *http.Request) {
+	if !h.requireRoles(w, r, "ops", "veterinary") {
+		return
+	}
 	id := r.PathValue("id")
 	var req struct {
 		Status          string `json:"status"`
@@ -161,7 +167,7 @@ func (h *WorkforceHandler) updateIncidentStatus(w http.ResponseWriter, r *http.R
 	}
 
 	if h.bllClient != nil {
-		resp, err := h.bllClient.UpdateIncidentStatus(r.Context(), &workforcev1.UpdateIncidentStatusRequest{
+		resp, err := h.bllClient.UpdateIncidentStatus(outgoingActorCtx(r), &workforcev1.UpdateIncidentStatusRequest{
 			IncidentID:      id,
 			Status:          req.Status,
 			ResolutionNotes: req.ResolutionNotes,
