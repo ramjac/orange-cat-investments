@@ -51,9 +51,17 @@ read_secret_key() {
 }
 
 # gen_secret <nbytes> [prefix]: print a cryptographically random hex value.
+# Capture and check the entropy pipeline before printing: a bare printf
+# around a command substitution would mask a failing pipeline and emit an
+# empty or prefix-only credential. Reject short reads as well.
 gen_secret() {
-    local nbytes="$1" prefix="${2:-}"
-    printf '%s%s' "${prefix}" "$(head -c "${nbytes}" /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    local nbytes="$1" prefix="${2:-}" hex="" rc=0
+    hex="$(head -c "${nbytes}" /dev/urandom | od -An -tx1 | tr -d ' \n')" || rc=$?
+    if (( rc != 0 )) || [[ "${#hex}" -ne $(( nbytes * 2 )) ]]; then
+        echo "ERROR: gen_secret failed to read ${nbytes} random bytes" >&2
+        return 1
+    fi
+    printf '%s%s' "${prefix}" "${hex}"
 }
 
 # Phase 17 (7.68): the PgBackRest repository cipher passphrase is the long-term
