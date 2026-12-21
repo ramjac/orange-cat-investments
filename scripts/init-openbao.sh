@@ -329,7 +329,9 @@ HCL
     fi
     CORE_ZITADEL_KEY=$(read_existing_secret "secret/oci-core/config" "ZITADEL_MASTERKEY" "oci-core" "oci-core-secrets" "ZITADEL_MASTERKEY")
     if [[ -z "${CORE_ZITADEL_KEY}" ]]; then
-        CORE_ZITADEL_KEY=$(gen_secret 32)
+        # Zitadel requires a masterkey of exactly 32 bytes; gen_secret 16
+        # yields 32 hex characters.
+        CORE_ZITADEL_KEY=$(gen_secret 16)
     fi
     CORE_APCA_ID=$(read_existing_secret "secret/oci-core/config" "APCA_API_KEY_ID" "oci-core" "oci-core-secrets" "APCA_API_KEY_ID")
     if [[ -z "${CORE_APCA_ID}" ]]; then
@@ -478,7 +480,9 @@ HCL
     fi
     DEV_ZITADEL_KEY=$(read_existing_secret "secret/oci-dev/config" "ZITADEL_MASTERKEY" "oci-dev" "oci-dev-secrets" "ZITADEL_MASTERKEY")
     if [[ -z "${DEV_ZITADEL_KEY}" ]]; then
-        DEV_ZITADEL_KEY=$(gen_secret 32)
+        # Zitadel requires a masterkey of exactly 32 bytes; gen_secret 16
+        # yields 32 hex characters.
+        DEV_ZITADEL_KEY=$(gen_secret 16)
     fi
     DEV_TURN_SECRET=$(read_existing_secret "secret/oci-dev/config" "TURN_AUTH_SECRET" "oci-dev" "oci-dev-secrets" "TURN_AUTH_SECRET")
     if [[ -z "${DEV_TURN_SECRET}" ]]; then
