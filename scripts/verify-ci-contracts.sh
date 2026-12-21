@@ -2389,10 +2389,10 @@ fi
 # 55. Verify Phase 16 (7.62-7.67) Edge AuthN/AuthZ, CSRF, Fail-Closed Secrets, Event Protocol & Hygiene
 echo "Verifying Phase 16 (7.62-7.67) Edge AuthN/AuthZ, CSRF, Fail-Closed Secrets, Event Protocol & Hygiene..."
 # No static kind: Secret manifests under k8s/ except *.template.yaml files.
-for secret_file in $(grep -rl "^kind: Secret$" k8s/ --include="*.yaml" 2>/dev/null | grep -v '\.template\.yaml$'); do
+while IFS= read -r secret_file; do
   echo "ERROR: static kind: Secret manifest must not be committed: $secret_file"
   failed=1
-done
+done < <(grep -rl "^kind: Secret$" k8s/ --include="*.yaml" 2>/dev/null | grep -v '\.template\.yaml$' || true)
 # init-openbao.sh must not fall back to well-known default credentials.
 for bad_literal in "oci_secure_pass" "MasterKeyForZitadel32BytesLong" "oci_rabbit_pass" "oci_nextcloud_admin_pass" "OciHarborAdmin123"; do
   if grep -q "$bad_literal" scripts/init-openbao.sh; then
