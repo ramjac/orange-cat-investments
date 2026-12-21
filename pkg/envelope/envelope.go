@@ -3,6 +3,7 @@ package envelope
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +30,9 @@ func NewEventID() string {
 }
 
 // CorrelationIDFromContext returns the W3C trace ID carried by ctx, or a
-// fresh UUIDv7 when no trace is present, so CorrelationID is never empty.
+// fresh trace-ID-shaped value (32 hexadecimal characters) when no trace is
+// present, so CorrelationID is never empty and always parses with
+// trace.TraceIDFromHex.
 func CorrelationIDFromContext(ctx context.Context) string {
 	if ctx != nil {
 		spanCtx := trace.SpanFromContext(ctx).SpanContext()
@@ -37,12 +40,16 @@ func CorrelationIDFromContext(ctx context.Context) string {
 			return spanCtx.TraceID().String()
 		}
 	}
-	return NewEventID()
+	for {
+		if id, err := trace.TraceIDFromHex(strings.ReplaceAll(NewEventID(), "-", "")); err == nil && id.IsValid() {
+			return id.String()
+		}
+	}
 }
 
 // NewCompliantEventEnvelope builds an EventEnvelope with a UUIDv7 EventID,
 // EventType equal to the publish topic, and a non-empty W3C CorrelationID
-// (explicit value, else trace ID, else fresh UUIDv7).
+// (explicit value, else trace ID, else fresh trace-ID-shaped fallback).
 func NewCompliantEventEnvelope[T any](ctx context.Context, topic, correlationID string, payload T) EventEnvelope[T] {
 	if correlationID == "" {
 		correlationID = CorrelationIDFromContext(ctx)
