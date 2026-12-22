@@ -1,0 +1,2 @@
+go test fuzz v1
+string("modules:\n  enable_core_invest: \"yes\"\n")

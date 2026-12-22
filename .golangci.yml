@@ -12,6 +12,7 @@ linters:
     gosec:
       includes:
         - G101
+        - G304
         - G104
         - G106
         - G107
@@ -24,8 +25,7 @@ linters:
         - G404
         - G501
         - G505
-      excludes:
-        - G304
+      excludes: []
     govet:
       enable:
         - printf
@@ -52,9 +52,11 @@ linters:
       - linters:
           - gosec
         path: simulation/
+        text: 'G101|G402|G404'
       - linters:
           - gosec
         path: cmd/mock-
+        text: 'G101|G404'
       - path: pkg/dbpool/dbpool\.go
         text: G201
     paths:

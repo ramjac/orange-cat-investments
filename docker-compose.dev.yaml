@@ -1,0 +1,69 @@
+# Local development infrastructure for OCI (Phase 17, 7.68).
+#
+# Replaces the three bare `docker run` commands formerly in README section 6.3.
+# Defaults match scripts/run-local-dev.sh exactly:
+#   DATABASE_URL=postgres://oci:catnip@localhost:5432/oci?sslmode=disable
+#   VALKEY_ADDR=localhost:6379
+#   RABBITMQ_URL=amqp://guest:guest@localhost:5672/
+#
+# Usage:
+#   docker compose -f docker-compose.dev.yaml up -d
+#   ./scripts/run-local-dev.sh
+#   docker compose -f docker-compose.dev.yaml down        # keep data
+#   docker compose -f docker-compose.dev.yaml down -v     # reset data + re-run init.sql
+#
+# DEV ONLY: plaintext credentials and sslmode=disable are deliberate local
+# relaxations. See the "Local Security Exceptions" section of
+# docs/developer-guide.md. Never copy these defaults into k8s/ manifests.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: oci-postgres
+    environment:
+      POSTGRES_USER: oci
+      POSTGRES_PASSWORD: catnip
+      POSTGRES_DB: oci
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Applied only on first boot against an empty data volume.
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oci -d oci"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:7.2-alpine
+    container_name: oci-valkey
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: oci-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  postgres-data:
+  valkey-data:
+  rabbitmq-data:

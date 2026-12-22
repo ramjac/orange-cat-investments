@@ -1,0 +1,4 @@
+go test fuzz v1
+string("-----BEGIN PUBLIC KEY-----\ninvalid\n-----END PUBLIC KEY-----\n")
+string("x")
+string("AAAA")

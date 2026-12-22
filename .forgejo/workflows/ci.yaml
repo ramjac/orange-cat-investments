@@ -46,6 +46,8 @@ jobs:
           TOOLCHAIN=$(awk '/^toolchain / {print $2; exit}' go.mod)
           [ -n "${TOOLCHAIN:-}" ] && export GOTOOLCHAIN="${TOOLCHAIN}"
           export PATH="$(go env GOPATH)/bin:${PATH}"
+          # Fail-closed (7.69): every scanner must be installed and run.
+          # A failed install aborts the job instead of silently skipping a gate.
           if ! command -v govulncheck &>/dev/null; then
             go install golang.org/x/vuln/cmd/govulncheck@latest
           fi
@@ -56,11 +58,15 @@ jobs:
             curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -C /usr/local/bin -xz gitleaks
           fi
           if ! command -v semgrep &>/dev/null; then
-            pip3 install --no-cache-dir --break-system-packages semgrep || true
+            pip3 install --no-cache-dir --break-system-packages semgrep
           fi
-          if command -v semgrep &>/dev/null; then
-            semgrep --config .semgrep.yml --error
-          fi
+          for scanner in govulncheck golangci-lint gitleaks semgrep; do
+            if ! command -v "${scanner}" &>/dev/null; then
+              echo "ERROR: required security scanner '${scanner}' is not installed; failing closed instead of skipping the gate" >&2
+              exit 1
+            fi
+          done
+          semgrep --config .semgrep.yml --error
           govulncheck ./...
           golangci-lint run
           gitleaks detect --no-git --config .gitleaks.toml
@@ -132,6 +138,9 @@ jobs:
       - name: Run Go Unit & Race Test Suite
         run: go test -v -race ./...
 
+      - name: Run Bounded Go Fuzz Targets (7.69)
+        run: ./scripts/run-fuzz.sh 20s
+
       - name: Run Simulation Test Suite
         run: |
           go test -v ./simulation/...
@@ -140,6 +149,17 @@ jobs:
         run: |
           (cd web/customer-portal && npm ci && npm test)
           (cd web/employee-portal && npm ci && npm test)
+
+      - name: Audit JS Dependencies & Scan Kubernetes Manifests (7.69)
+        run: |
+          # Fail-closed: install Trivy, then fail on HIGH+ findings in k8s/.
+          if ! command -v trivy &>/dev/null; then
+            curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz | tar -C /usr/local/bin -xz trivy
+          fi
+          command -v trivy >/dev/null || { echo "ERROR: trivy is not installed; failing closed instead of skipping the IaC scan" >&2; exit 1; }
+          trivy config --exit-code 1 --severity HIGH,CRITICAL --scanners misconfig k8s/
+          (cd web/customer-portal && npm audit --audit-level=high)
+          (cd web/employee-portal && npm audit --audit-level=high)
 
       - name: Run Pebble Companion Lint & Unit Tests
         run: |
@@ -197,6 +217,11 @@ jobs:
 
       - name: Build & Tag Development Images
         run: |
+          # Fail-closed (7.69): image signing is mandatory for deploy jobs.
+          if [ -z "${COSIGN_PRIVATE_KEY:-}" ]; then
+            echo "ERROR: COSIGN_PRIVATE_KEY is not set; refusing to deploy unsigned images to oci-dev" >&2
+            exit 1
+          fi
           docker system prune -af --filter "until=24h"
           COMMIT_SHA=$(git rev-parse --short HEAD)
           echo "Building development images for commit: sha-${COMMIT_SHA}"
@@ -238,16 +263,14 @@ jobs:
             docker push localhost:32000/${app}:sha-${COMMIT_SHA}
           done
 
-          if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
-            echo "${COSIGN_PRIVATE_KEY}" > /tmp/cosign.key
-            chmod 600 /tmp/cosign.key
-            for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
-              DIGEST_REF=$(docker inspect --format='{{index .RepoDigests 0}}' localhost:32000/${app}:sha-${COMMIT_SHA} 2>/dev/null || echo "localhost:32000/${app}:sha-${COMMIT_SHA}")
-              COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign sign --yes --key /tmp/cosign.key "${DIGEST_REF}"
-              COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign attest --yes --key /tmp/cosign.key --predicate "/tmp/sboms/${app}.cdx.json" --type cyclonedx "${DIGEST_REF}"
-            done
-            rm -f /tmp/cosign.key
-          fi
+          echo "${COSIGN_PRIVATE_KEY}" > /tmp/cosign.key
+          chmod 600 /tmp/cosign.key
+          for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
+            DIGEST_REF=$(docker inspect --format='{{index .RepoDigests 0}}' localhost:32000/${app}:sha-${COMMIT_SHA} 2>/dev/null || echo "localhost:32000/${app}:sha-${COMMIT_SHA}")
+            COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign sign --yes --key /tmp/cosign.key "${DIGEST_REF}"
+            COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign attest --yes --key /tmp/cosign.key --predicate "/tmp/sboms/${app}.cdx.json" --type cyclonedx "${DIGEST_REF}"
+          done
+          rm -f /tmp/cosign.key
 
           if [ -n "${FORGEJO_PACKAGE_TOKEN:-}" ]; then
             ./scripts/publish-firmware-package.sh \
@@ -427,6 +450,11 @@ jobs:
 
       - name: Promote Verified Images to Production Stable
         run: |
+          # Fail-closed (7.69): production promotion requires the signing key.
+          if [ -z "${COSIGN_PRIVATE_KEY:-}" ]; then
+            echo "ERROR: COSIGN_PRIVATE_KEY is not set; refusing to promote unsigned images to oci-core" >&2
+            exit 1
+          fi
           COMMIT_SHA=$(git rev-parse --short HEAD)
           echo "Promoting verified release sha-${COMMIT_SHA} to production :prod-stable and :latest"
           for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
@@ -435,14 +463,12 @@ jobs:
             docker push localhost:32000/${app}:prod-stable
             docker push localhost:32000/${app}:latest
           done
-          if [ -n "${COSIGN_PRIVATE_KEY:-}" ]; then
-            echo "${COSIGN_PRIVATE_KEY}" > /tmp/cosign.key
-            chmod 600 /tmp/cosign.key
-            for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
-              COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign sign --yes --key /tmp/cosign.key "localhost:32000/${app}:prod-stable"
-            done
-            rm -f /tmp/cosign.key
-          fi
+          echo "${COSIGN_PRIVATE_KEY}" > /tmp/cosign.key
+          chmod 600 /tmp/cosign.key
+          for app in workforce-api facilities-api core-invest-api ops-api customer-bll internal-bll oci-customer-bff oci-employee-bff oci-pebble-proxy oci-worker db-migrate oci-customer-portal oci-employee-portal oci-marketing mock-hardware mock-bank mock-broker; do
+            COSIGN_PASSWORD="${COSIGN_PASSWORD:-}" cosign sign --yes --key /tmp/cosign.key "localhost:32000/${app}:prod-stable"
+          done
+          rm -f /tmp/cosign.key
 
       - name: Apply Rolling Update to Production oci-core
         run: |

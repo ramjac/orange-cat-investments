@@ -1,0 +1,2 @@
+go test fuzz v1
+string("SecRuleEngine On\nSecRule ARGS \"@rx (?i)<script>\" \"id:941100,phase:2,deny,status:403,tag:'attack-xss',msg:'XSS'\"\n")

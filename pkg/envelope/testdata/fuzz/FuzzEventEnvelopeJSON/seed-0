@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"event_id\":\"01946a4b-0000-7000-8000-000000000000\",\"event_type\":\"events.investment.trade_executed.v1\",\"occurred_at\":\"2026-12-21T10:00:00Z\",\"correlation_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"payload\":{\"order_id\":\"o-1\",\"customer_id\":\"c-1\",\"customer_email\":\"a@b.c\",\"portfolio_id\":\"p-1\",\"symbol\":\"CAT\",\"side\":\"buy\",\"quantity\":1.5,\"price\":10,\"status\":\"filled\",\"executed_at\":\"2026-12-21T10:00:00Z\"}}")

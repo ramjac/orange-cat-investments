@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"settled_at\":\"yesterday\",\"amount_usd\":\"lots\"}")

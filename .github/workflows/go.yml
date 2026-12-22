@@ -83,8 +83,17 @@ jobs:
           sudo mv kubeconform /usr/local/bin/
 
       - name: Validate Kubernetes schemas with kubeconform
+        # Fail-closed (7.69): no -ignore-missing-schemas. Core schemas come
+        # from the default yannh set and CRD schemas (Gateway API, Kyverno,
+        # External Secrets, cert-manager, ...) from the datree CRDs catalog.
+        # Only CustomResourceDefinition definitions themselves are skipped:
+        # no published standalone schema covers the apiextensions kind.
         run: |
-          kubeconform -summary -ignore-missing-schemas -kubernetes-version 1.28.0 k8s/
+          kubeconform -summary -kubernetes-version 1.28.0 \
+            -skip CustomResourceDefinition \
+            -schema-location 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json' \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            k8s/
 
 
 

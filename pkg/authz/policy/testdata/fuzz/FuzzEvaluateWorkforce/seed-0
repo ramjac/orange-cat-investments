@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"action\":\"toggle_medical_hold\",\"actor\":{\"id\":\"emp-1\",\"role\":\"veterinary\"},\"resource\":{\"feline_id\":\"f-1\"}}")
