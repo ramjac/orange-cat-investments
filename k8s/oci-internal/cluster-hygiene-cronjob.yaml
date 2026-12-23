@@ -144,11 +144,10 @@ spec:
                   mountPath: /storage
                   readOnly: true
               securityContext:
-                privileged: true
                 runAsUser: 0
                 capabilities:
                   drop: ["ALL"]
-                  add: ["SYS_ADMIN"]
+                  add: ["DAC_OVERRIDE"]
               resources:
                 requests:
                   cpu: 50m
