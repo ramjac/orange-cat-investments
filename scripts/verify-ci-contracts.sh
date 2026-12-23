@@ -2506,6 +2506,10 @@ if ! grep -q "G304" .golangci.yml; then
   echo "ERROR: gosec G304 must be in the .golangci.yml includes (7.69)"
   failed=1
 fi
+if grep -q "common-false-positives" .golangci.yml; then
+  echo "ERROR: common-false-positives preset suppresses gosec G304; use narrow per-line #nosec exceptions instead (7.69)"
+  failed=1
+fi
 if ! grep -q "^### 5\.37 " README.md; then
   echo "ERROR: README.md must promote Phase 18 into Section 5.37"
   failed=1

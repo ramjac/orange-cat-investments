@@ -153,7 +153,7 @@ func (r *DynamicCAPoolReloader) ReloadIfNeeded() (*x509.CertPool, error) {
 		return r.cachedPool, nil
 	}
 
-	caCertPEM, err := os.ReadFile(r.caFile)
+	caCertPEM, err := os.ReadFile(r.caFile) // #nosec G304 -- operator-configured CA bundle path
 	if err != nil {
 		telemetry.RecordSPIFFEReload(context.Background(), "ca_bundle", "error")
 		return nil, fmt.Errorf("read ca file %s: %w", r.caFile, err)

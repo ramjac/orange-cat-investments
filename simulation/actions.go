@@ -1038,7 +1038,7 @@ func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 			if privKeyPath == "" {
 				return failUnsigned("COSIGN_KEY_FILE is unset; refusing to publish an unsigned firmware release (oci-worker would DLQ it)"), nil
 			}
-			keyBytes, readErr := os.ReadFile(privKeyPath)
+			keyBytes, readErr := os.ReadFile(privKeyPath) // #nosec G304 -- path from operator-controlled COSIGN_KEY_FILE env var
 			if readErr != nil {
 				return failUnsigned(fmt.Sprintf("cannot read COSIGN_KEY_FILE=%s: %v", privKeyPath, readErr)), nil
 			}
