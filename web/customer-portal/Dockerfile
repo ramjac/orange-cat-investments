@@ -1,5 +1,5 @@
 # Multi-stage build for Orange Cat Investments - Customer Web Portal
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 
 WORKDIR /app
 
