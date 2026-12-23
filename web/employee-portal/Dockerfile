@@ -17,7 +17,7 @@ COPY web/employee-portal/ .
 RUN npm run build
 
 # Production runtime using minimal NGINX
-FROM nginx:1.27-alpine
+FROM nginx:1.31-alpine
 
 COPY web/employee-portal/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/web/employee-portal/dist /usr/share/nginx/html
