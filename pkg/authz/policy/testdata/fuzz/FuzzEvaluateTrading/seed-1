@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"actor\":{\"id\":\"cust-1\",\"role\":\"customer\"},\"account\":{\"status\":\"suspended\"},\"order\":{\"symbol\":\"CAT\",\"side\":\"buy\",\"quantity\":1,\"estimated_notional_usd\":999999}}")

@@ -363,6 +363,20 @@ Orange Cat Investments leverages Valkey 7.2 in namespace `oci-core` (`valkey-ser
 * **Event Envelope Compliance (`7.66`):** Saga, payroll, reporting, and OTA emitters now use UUIDv7 event IDs, topic-matching event types, and W3C correlation IDs via `envelope.NewCompliantEventEnvelope`, with bounded publish retries instead of discarded errors.
 * **Hygiene (`7.67`):** Employee search category allowlist with generic errors, documented vendor-driver and BFF cache-invalidation exceptions in AGENTS.md, and lint warning cleanup.
 
+### 5.36 Developer Onboarding & Local Development Guide
+
+* **Developer Guide (`7.68`):** Added `docs/developer-guide.md` as the single clone-to-running-stack path, linked from the `docs/README.md` onboarding list, covering pinned tool versions (Go from `go.mod`, Node LTS, Docker/Podman), a three-tier model (unit/dev loop with single-service runs, local full stack, and `oci-dev` staging verification via `dev.*.oci.local`, `scripts/seed-dev.sh`, and the simulator), local IdP/COTS expectations (ZITADEL, Forgejo, Frappe, Snipe-IT, and Meilisearch are `oci-dev`-only), and local security-tooling setup (`golangci-lint`, `semgrep`, `gitleaks`, `govulncheck`).
+* **Local Compose Stack (`7.68`):** Added `docker-compose.dev.yaml` (Postgres 16, Valkey 7.2, RabbitMQ 3.13) replacing the three bare `docker run` commands in section 6.3, with healthchecks, named volumes, first-boot `scripts/init.sql` application, and the exact defaults `scripts/run-local-dev.sh` expects.
+* **Local Security Exceptions (`7.68`):** Documented plaintext `catnip`/`guest` credentials, `sslmode=disable`, no mTLS, and no Kyverno/Trivy gates as deliberate dev-only relaxations, with CI (Forgejo) as the enforcement point and an explicit prohibition on copying local defaults into `k8s/` manifests.
+
+### 5.37 Fuzzing & Security Analysis Coverage
+
+* **Go Fuzzing (`7.69`):** Added native `testing.F` targets with committed `testdata/fuzz` seeds for envelope JSON round-trips, WAF SecRule parsing, cosign signature verification, Valkey `ClientIP` X-Forwarded-For parsing, OPA/Rego policy evaluation, BFF JSON decoding, Snipe-IT dual-shape response decoding, branding YAML, and dbpool DSN/role-SQL handling, run in CI via `scripts/run-fuzz.sh` with a bounded per-target budget.
+* **Fail-Closed Scanners (`7.69`):** Removed the `|| true` / `if command -v` silent-skip guards from the Forgejo scanner step (install failures now abort the job) and made `COSIGN_PRIVATE_KEY` mandatory for the `oci-dev` deploy and `oci-core` promotion jobs, with unconditional image signing/attestation.
+* **IaC & JS Analysis (`7.69`):** Added `trivy config` over `k8s/` and `npm audit --audit-level=high` for both Vue portals to CI, and dropped `-ignore-missing-schemas` from `kubeconform`, fetching core schemas plus CRD schemas (Gateway API and others) from published catalogs.
+* **Dependency & Pre-Commit Automation (`7.69`):** Added `.github/dependabot.yml` (Go modules, npm, Docker) and `.pre-commit-config.yaml` (Gitleaks, ShellCheck, `gofmt`/`go vet` on changed files via `scripts/check-changed-go.sh`).
+* **Lint Profile (`7.69`):** Re-enabled gosec G304 (zero findings repo-wide) and replaced the blanket gosec skips for `simulation/` and `cmd/mock-*` with a reduced-but-present profile excluding only G101/G402/G404 sim-legitimate findings.
+
 ---
 
 ## 6. Home Server Self-Hosting & Quickstart Guide
@@ -425,27 +439,14 @@ cd orange-cat-investments
 ```
 
 #### Step 2: Start Infrastructure (PostgreSQL, Valkey, RabbitMQ)
-If you already have Docker or Podman installed, launch the core infrastructure containers:
+If you already have Docker or Podman installed, launch the core infrastructure with the local development compose file (Postgres 16, Valkey 7.2, RabbitMQ 3.13 with the management UI). The compose file applies `scripts/init.sql` on first boot and uses the same defaults `scripts/run-local-dev.sh` expects:
 
 ```bash
-# 1. Run PostgreSQL 16
-docker run -d --name oci-postgres \
-  -e POSTGRES_USER=oci \
-  -e POSTGRES_PASSWORD=catnip \
-  -e POSTGRES_DB=oci \
-  -p 5432:5432 \
-  postgres:16-alpine
-
-# 2. Run Valkey (Redis-compatible session store)
-docker run -d --name oci-valkey \
-  -p 6379:6379 \
-  valkey/valkey:7.2-alpine
-
-# 3. Run RabbitMQ with Management UI
-docker run -d --name oci-rabbitmq \
-  -p 5672:5672 -p 15672:15672 \
-  rabbitmq:3.13-management-alpine
+docker compose -f docker-compose.dev.yaml up -d
+docker compose -f docker-compose.dev.yaml ps   # wait for health: healthy
 ```
+
+For the tiered developer path (unit/dev loop, local full stack, `oci-dev` staging verification), see the [Developer Guide](docs/developer-guide.md).
 
 #### Step 3: Initialize Database Schemas & Production Starter Admin
 
@@ -862,7 +863,7 @@ docker stop oci-postgres oci-valkey oci-rabbitmq && docker rm oci-postgres oci-v
 
 ## 7. Future Work & Technical Roadmap
 
-Completed roadmap work (`Phase 1`–`Phase 16`: steps `7.1`–`7.67`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
+Completed roadmap work (`Phase 1`–`Phase 18`: steps `7.1`–`7.69`) has been promoted into Section 5 above. Only open future work phases remain below (derived from the load/chaos engineering audit in [`docs/reports/networking-security-load-chaos-report.md`](docs/reports/networking-security-load-chaos-report.md), the end-to-end live demo readiness review, the full-repo security & code review, and the 2026-12-08 32-worker sustained load test against `thinker`).
 
 ### 7.0 Rules That Apply to Future Work
 
@@ -874,51 +875,29 @@ Completed roadmap work (`Phase 1`–`Phase 16`: steps `7.1`–`7.67`) has been p
 
 ---
 
-### Execution Phases
+### 7.1 Phase 19: Automatic Disk Hygiene & Self-Hosting Storage Budgets (`7.70`)
 
-1. **Phase 17 — Developer Onboarding & Local Development Guide (`7.68`):** Give a new developer (e.g. Elise Dev) one authoritative, security-aware path from clone to a running stack: a dedicated developer guide with three tiers (unit/dev loop, local full stack, `oci-dev` staging verification), a `docker-compose.dev.yaml` replacing the three bare `docker run` commands, a documented single-service loop using the existing in-memory fallbacks, local IdP/COTS expectations, and a "local security exceptions" box so plaintext local defaults are never mistaken for production posture.
+**Problem (observed 2026-12-22 on `thinker`):** Node root filesystem (`ubuntu--vg-ubuntu--lv`) grew from ~50 GiB a week ago to 70 GiB before load testing and 75 GiB after. A repeat 1-hour 32-worker load test (3,401 runs, 268,679 actions, 94.7% success) grew it a further **+3.69 GiB in a single hour** (73.80 → 77.49 GiB), and nothing in the platform reclaims that growth automatically. A real self-hosted business cannot tolerate gigabytes of unchecked disk growth per run; the simulation must be safely runnable daily with garbage collection handled automatically on a daily/weekly basis.
 
----
+**Evidence (what the growth is and is not):**
 
-### Phase 17: Developer Onboarding & Local Development Guide (`7.68`)
+* *Not* `postgres-dev` row growth: the database is only 331 MB total, and `scripts/prune-dev-db.sh --namespace oci-dev --keep-rows 500` reclaimed ~0.2 MB after the load test. `core_invest.outbox_events` (70 MB) and `ops.audit_logs` (65 MB) are the largest tables.
+* *Not* container images: kubelet `imageFs` was flat (16.54 → 16.51 GiB) during the load test.
+* Only +0.38 GiB combined came from Prometheus (+0.24 GiB) and Loki (+0.14 GiB) retention.
+* ~3.3 GiB/hour went to uninstrumented areas (kubelet volume stats do not report hostpath PVC usage): container writable layers (ERPNext bench alone holds 1.15 GiB ephemeral) and/or garage object accumulation (`oci-core` garage 4.0 GiB, `oci-dev` garage 0.59 GiB).
+* The week-over-week creep is dominated by the **forgejo-runner docker cache (14.5 GiB)** — CI runner image accumulation independent of load tests. Hostpath storage totals 27.8 GiB; container registry holds 2.8 GiB.
 
-Consolidates the local-development instructions currently scattered across README §6.3 and `scripts/run-local-dev.sh` into one guide, and makes the local-vs-`oci-dev` boundary explicit so security hardening does not block day-to-day development.
+**Scope:**
 
-#### 7.68 Developer Guide, Local Compose Stack & Single-Service Dev Loop
-* **Depends On:** None.
-* **Current Codebase State:** No dedicated developer guide exists. `docs/README.md` onboarding links to the README §6.3 home-server quickstart, which starts Postgres/Valkey/RabbitMQ with three bare `docker run` commands (`README.md:427-448`, plaintext `catnip`/`guest`, no compose file for local dev), initializes the schema with `psql -f scripts/init.sql`, and launches all 10 Go services via `scripts/run-local-dev.sh` (`sslmode=disable`, no mTLS). Frontends (`web/*/package.json` `npm run dev`, Vite :5173/:5174) are not mentioned in that flow, and there is no documented single-service loop even though services fall back to in-memory persistence without `DATABASE_URL`. ZITADEL, Forgejo, Frappe, Snipe-IT, and Meilisearch exist only on the `thinker` `oci-dev` cluster, reached via `dev.*.oci.local` and `scripts/seed-dev.sh` (which needs a manually supplied `DEV_DATABASE_URL` and hard-refuses `oci-core`); there is no `oci-dev` port-forward guide and no per-developer `oci-dev` database isolation. Security tooling (`golangci-lint`, `semgrep`, `gitleaks`, `govulncheck`) runs only in Forgejo CI (`.forgejo/workflows/ci.yaml:47-66`) with no local install or pre-commit guidance.
-* **PR Scope:**
-  1. Add `docs/developer-guide.md` and link it from the `docs/README.md` onboarding list, covering: prerequisites and pinned tool versions (Go toolchain from `go.mod`, Node, Docker/Podman); tier 1 unit/dev loop (`go test`, single service with in-memory fallbacks); tier 2 local full stack (compose + `scripts/run-local-dev.sh` + Vite frontends); tier 3 `oci-dev` staging verification (`dev.*.oci.local`, `seed-dev.sh`, simulator, kubeconfig via `ssh thinker "microk8s config"`); and when to use each tier.
-  2. Add `docker-compose.dev.yaml` for Postgres 16, Valkey 7.2, and RabbitMQ 3.13 with the same defaults `scripts/run-local-dev.sh` expects, and reference it from the guide and README §6.3.
-  3. Document local IdP/COTS expectations: auth/CSRF and COTS flows cannot be exercised end-to-end locally and require `oci-dev`; state this explicitly instead of leaving developers to discover it.
-  4. Add a "local security exceptions" box to the guide: plaintext `catnip`/`guest` credentials, `sslmode=disable`, no mTLS, and no Kyverno/Trivy gates locally are deliberate dev-only relaxations; CI (Forgejo) remains the enforcement point, and none of these defaults may be copied into `k8s/` manifests.
-  5. Add local security-tooling setup (install/run `golangci-lint`, `semgrep --config .semgrep.yml`, `gitleaks detect --config .gitleaks.toml`, `govulncheck ./...`) so violations surface before pushing.
-* **Verification Gate:**
-  * [offline] A fresh-clone developer can follow `docs/developer-guide.md` alone to run `go test -race ./...` and the local stack (`docker-compose.dev.yaml` + `scripts/run-local-dev.sh` + `npm run dev`) without consulting `thinker`; `scripts/verify-ci-contracts.sh` passes and `scripts/check-markdown-links.sh` resolves the new guide.
-  * [cluster] The tier-3 section is validated against `oci-dev` on `thinker` (`dev.employee-bff.oci.local` reachable, `scripts/seed-dev.sh` populates fixtures, simulator runs green) without any `oci-core` access.
+1. **Attribution first:** instrument a hostpath `du` sampler (read-only probe or node-level collector) so every load test records per-PVC growth, closing the observability gap that made this hour's +3.69 GiB unattributable.
+2. **Daily dev hygiene CronJob** (oci-dev only): extend `prune-dev-db.sh` into a scheduled job that also reclaims garage-dev objects older than a retention window, truncates/rotates oversized pod logs, and re-seeds baseline persona state, so a daily simulation run always starts from a clean, bounded footprint.
+3. **Weekly cluster hygiene CronJob:** `docker system prune` on the forgejo-runner docker cache, containerd image pruning of dangling/unused images, and container-registry garbage collection (Harbor), each with a dry-run mode and a hard cap on reclaimed space per run.
+4. **Storage budgets & alerts:** per-PVC/node-disk Prometheus rules (e.g. alert at 70% and 85% node usage) wired into the existing Grafana/Alertmanager stack, plus a documented per-PVC budget table in `docs/runbooks/`.
+5. **Retention policy for observability:** explicit Prometheus/Loki retention limits sized so a daily load test cannot grow them unboundedly.
 
----
+**Acceptance criteria:**
 
-### Execution Phases
-
-2. **Phase 18 — Fuzzing & Security Analysis Coverage (`7.69`):** Add native Go fuzzing (`testing.F`) for the highest-risk parsers and security-critical code, close the silent-skip holes in the Forgejo scanner step, and add the missing analysis layers (IaC scanning, JS dependency audit, dependency-update automation, pre-commit secret scanning) so security coverage is enforced rather than best-effort.
-
----
-
-### Phase 18: Fuzzing & Security Analysis Coverage (`7.69`)
-
-The Forgejo pipeline already runs Semgrep, `govulncheck`, `golangci-lint` (gosec/staticcheck), Gitleaks, Trivy image scans, and Cosign/SBOM attestation, but there is zero fuzzing anywhere, several scanners can silently skip, and whole analysis categories (IaC, JS dependencies, dependency updates, pre-commit) are absent.
-
-#### 7.69 Go Fuzzing & Security Analysis Gap Closure
-* **Depends On:** None.
-* **Current Codebase State:** No `testing.F`/`func Fuzz` matches or `testdata/fuzz` corpora exist anywhere. `.forgejo/workflows/ci.yaml:63` installs Semgrep with `|| true` and only runs it `if command -v semgrep`, so a broken install silently drops SAST; Cosign sign/attest is wrapped in `if [ -n "${COSIGN_PRIVATE_KEY:-}" ]` and silently skipped when the secret is absent. GitHub Actions (`.github/workflows/go.yml`) has none of the scanner gates (no `govulncheck`/Gitleaks/Semgrep/Trivy/Cosign), and `kubeconform` runs with `-ignore-missing-schemas`. `.golangci.yml` excludes gosec G304 and skips gosec on `simulation/` and `cmd/mock-*`. There is no `conftest`/`checkov`/`kube-bench`/`kubescape`, no `npm audit` for the Vue portals, no Dependabot/Renovate, no CodeQL, and no pre-commit/Githooks secret scanning (Gitleaks runs only in CI).
-* **PR Scope:**
-  1. Add `testing.F` fuzz targets with seeded corpora for: `pkg/envelope` (envelope JSON round-trip / `TraceIDFromHex` fallback), `pkg/waf` Coraza SecRule parsing, `pkg/cosignverify` signature verification (valid, tampered, and malformed inputs), `pkg/cache/valkey` `ClientIP` X-Forwarded-For parsing, `pkg/authz/policy` Rego input handling, `internal/handler` and BFF JSON request decoding, `pkg/cots/*` response decoding, and `scripts/`-adjacent parsers in `pkg/` (e.g. `pkg/branding`, `pkg/dbpool` URL handling). Commit fuzz seeds under `testdata/fuzz` and run `go test -fuzz` in CI with a bounded budget, failing on any crash.
-  2. Make scanner steps fail-closed: remove the `|| true` / `if command -v` guards in `.forgejo/workflows/ci.yaml` so a Semgrep/Gitleaks install failure fails the job; require `COSIGN_PRIVATE_KEY` for deploy/promotion jobs or fail explicitly when unset.
-  3. Add IaC and JS analysis: `trivy config`/`checkov` (or `conftest`) over `k8s/` in CI, `npm audit` (high+) for `web/customer-portal` and `web/employee-portal`, and drop `-ignore-missing-schemas` from `kubeconform` once Gateway API CRD schemas are vendored or fetched.
-  4. Add dependency-update automation (Dependabot or Renovate) covering Go modules, `web/*/package.json`, and Docker base images, with PRs routed through the existing gates.
-  5. Add a pre-commit config (Gitleaks + ShellCheck + `gofmt`/`go vet` on changed files) so secrets and lint failures surface locally, per `docs/developer-guide.md` (7.68).
-  6. Revisit `.golangci.yml` exclusions: justify or re-enable gosec G304 outside `pkg/dbpool`, and decide whether `simulation/`/`cmd/mock-*` need a reduced-but-present gosec profile.
-* **Verification Gate:**
-  * [offline] `go test -fuzz` runs green for every new fuzz target with committed seeds; `scripts/verify-ci-contracts.sh` asserts fuzz targets exist and the CI scanner steps have no silent-skip guards; `npm audit` and IaC scans pass on a clean tree.
-  * [cluster] A deliberately broken Semgrep install and an unset `COSIGN_PRIVATE_KEY` both fail the Forgejo deploy/promotion jobs instead of skipping silently (validated on `oci-dev` promotion path only, never `oci-core`).
+* **[cluster]** Two consecutive daily simulation + 1-hour load-test cycles leave node disk usage within +1 GiB of the pre-run baseline after the daily hygiene job completes.
+* **[cluster]** The forgejo-runner docker cache stays under its documented budget (target ≤ 5 GiB) across a week of CI runs without manual intervention.
+* **[offline]** All hygiene scripts are idempotent, dry-run-capable, and never target `oci-core` data volumes (dev-only GC; prod-like `oci-core` gets retention limits and alerts, not deletion).
+* **[cluster]** Disk-pressure alerts fire in a controlled test (e.g. a temporary synthetic volume) before the node reaches 85% usage.

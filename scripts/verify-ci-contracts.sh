@@ -2423,6 +2423,102 @@ if grep -q "^### Phase 16:" README.md; then
   failed=1
 fi
 
+# 56. Verify Phase 17 (7.68) Developer Guide, Local Compose Stack & Security Exceptions
+echo "Verifying Phase 17 (7.68) Developer Guide, Local Compose Stack & Security Exceptions..."
+for req_file in docs/developer-guide.md docker-compose.dev.yaml; do
+  if [ ! -f "${req_file}" ]; then
+    echo "ERROR: Phase 17 requires ${req_file}"
+    failed=1
+  fi
+done
+for compose_pat in "postgres:16-alpine" "valkey/valkey:7.2-alpine" "rabbitmq:3.13-management-alpine" "POSTGRES_USER: oci" "POSTGRES_PASSWORD: catnip" "POSTGRES_DB: oci" '"5432:5432"' '"6379:6379"' '"5672:5672"' '"15672:15672"'; do
+  if ! grep -qF "${compose_pat}" docker-compose.dev.yaml 2>/dev/null; then
+    echo "ERROR: docker-compose.dev.yaml missing expected default: ${compose_pat}"
+    failed=1
+  fi
+done
+for guide_pat in "Tier 1" "Tier 2" "Tier 3" "docker-compose.dev.yaml" "scripts/run-local-dev.sh" "seed-dev.sh" "dev.employee-bff.oci.local" "Local Security Exceptions" "sslmode=disable" "golangci-lint" "govulncheck" "semgrep --config .semgrep.yml" "gitleaks detect --no-git --config .gitleaks.toml"; do
+  if ! grep -qF "${guide_pat}" docs/developer-guide.md 2>/dev/null; then
+    echo "ERROR: docs/developer-guide.md missing expected content: ${guide_pat}"
+    failed=1
+  fi
+done
+if ! grep -q "developer-guide.md" docs/README.md; then
+  echo "ERROR: docs/README.md must link docs/developer-guide.md in the onboarding list"
+  failed=1
+fi
+if ! grep -q "docker compose -f docker-compose.dev.yaml" README.md; then
+  echo "ERROR: README.md section 6.3 must reference docker-compose.dev.yaml"
+  failed=1
+fi
+if ! grep -q "^### 5\.36 " README.md; then
+  echo "ERROR: README.md must promote Phase 17 into Section 5.36"
+  failed=1
+fi
+if grep -q "^### Phase 17:" README.md; then
+  echo "ERROR: README.md must remove completed Phase 17 section from Future Work (Section 7)"
+  failed=1
+fi
+
+# 57. Verify Phase 18 (7.69) Fuzzing, Fail-Closed Scanners, IaC/JS Analysis, Dependabot & Pre-Commit
+echo "Verifying Phase 18 (7.69) Fuzzing, Fail-Closed Scanners, IaC/JS Analysis, Dependabot & Pre-Commit..."
+for req_file in .github/dependabot.yml .pre-commit-config.yaml scripts/run-fuzz.sh scripts/check-changed-go.sh; do
+  if [ ! -f "${req_file}" ]; then
+    echo "ERROR: Phase 18 requires ${req_file}"
+    failed=1
+  fi
+done
+for fuzz_target in FuzzEventEnvelopeJSON FuzzNewEngineDirectives FuzzVerifyBlobSignature FuzzClientIP FuzzEvaluateWorkforce FuzzEvaluateTrading FuzzHandleForgejoLogin FuzzTimestampUnmarshal FuzzAssetAssignmentUnmarshal FuzzLoadConfig FuzzResolveDSN FuzzBuildRoleCreationSQL; do
+  if ! grep -rq "func ${fuzz_target}(" --include='*_test.go' pkg/ internal/; then
+    echo "ERROR: Phase 18 fuzz target missing: ${fuzz_target}"
+    failed=1
+  fi
+done
+if ! grep -q "run-fuzz.sh" .forgejo/workflows/ci.yaml; then
+  echo "ERROR: Forgejo CI must run scripts/run-fuzz.sh"
+  failed=1
+fi
+if grep -q "pip3 install.*semgrep.*|| true" .forgejo/workflows/ci.yaml; then
+  echo "ERROR: Forgejo CI semgrep install must be fail-closed (no '|| true')"
+  failed=1
+fi
+if grep -q 'if command -v semgrep' .forgejo/workflows/ci.yaml; then
+  echo "ERROR: Forgejo CI semgrep run must be unconditional (no 'if command -v semgrep' guard)"
+  failed=1
+fi
+if ! grep -q "COSIGN_PRIVATE_KEY is not set" .forgejo/workflows/ci.yaml; then
+  echo "ERROR: Forgejo CI deploy/promotion jobs must fail when COSIGN_PRIVATE_KEY is unset"
+  failed=1
+fi
+if ! grep -q "trivy config" .forgejo/workflows/ci.yaml || ! grep -q "npm audit --audit-level=high" .forgejo/workflows/ci.yaml; then
+  echo "ERROR: Forgejo CI must run trivy config over k8s/ and npm audit (high+) for both portals"
+  failed=1
+fi
+if grep -Eq '^[[:space:]]*kubeconform.*-ignore-missing-schemas' .github/workflows/go.yml; then
+  echo "ERROR: kubeconform must not use -ignore-missing-schemas (7.69)"
+  failed=1
+fi
+if grep -A3 '^      excludes:' .golangci.yml | grep -q G304; then
+  echo "ERROR: gosec G304 must not be excluded in .golangci.yml (7.69)"
+  failed=1
+fi
+if ! grep -q "G304" .golangci.yml; then
+  echo "ERROR: gosec G304 must be in the .golangci.yml includes (7.69)"
+  failed=1
+fi
+if grep -q "common-false-positives" .golangci.yml; then
+  echo "ERROR: common-false-positives preset suppresses gosec G304; use narrow per-line #nosec exceptions instead (7.69)"
+  failed=1
+fi
+if ! grep -q "^### 5\.37 " README.md; then
+  echo "ERROR: README.md must promote Phase 18 into Section 5.37"
+  failed=1
+fi
+if grep -q "^### Phase 18:" README.md; then
+  echo "ERROR: README.md must remove completed Phase 18 section from Future Work (Section 7)"
+  failed=1
+fi
+
 if [ "$failed" -eq 1 ]; then
     echo "CI contracts verification failed."
     exit 1

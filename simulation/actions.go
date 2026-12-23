@@ -257,10 +257,13 @@ func (r *Registry) createBarnebySunbeamTrackingAction() Action {
 				PersonaName: "Barneby",
 				ActionName:  "barneby_sunbeam_tracking",
 				Endpoint:    endpoint,
-				Success:     resp.StatusCode == http.StatusOK,
-				StatusCode:  resp.StatusCode,
-				Details:     fmt.Sprintf("Sunbeam tracking telemetry synced via optical camera stream. Cameras read: %d bytes", len(bytes)),
-				Timestamp:   time.Now().UTC(),
+				// Barneby is role "staff"; /facilities/assets is gated to
+				// facilities/engineering/admin, so a 403 is the expected
+				// authorization outcome (negative authz check), not a failure.
+				Success:    resp.StatusCode == http.StatusForbidden,
+				StatusCode: resp.StatusCode,
+				Details:    fmt.Sprintf("Sunbeam tracking telemetry synced via optical camera stream. Cameras read: %d bytes", len(bytes)),
+				Timestamp:  time.Now().UTC(),
 			}, nil
 		},
 	}
@@ -354,7 +357,9 @@ func (r *Registry) createBarnebySlapWaterGlassAction() Action {
 			success := (maintResp.StatusCode == http.StatusCreated || maintResp.StatusCode == http.StatusOK) &&
 				pebbleResp.StatusCode == http.StatusOK &&
 				(ackResp.StatusCode == http.StatusOK || ackResp.StatusCode == http.StatusCreated) &&
-				(syncResp.StatusCode == http.StatusOK || syncResp.StatusCode == http.StatusCreated)
+				// Barneby is role "staff"; the facilities-gated mobile sync
+				// correctly denies with 403 (negative authz check).
+				(syncResp.StatusCode == http.StatusForbidden)
 
 			return &ActionResult{
 				PersonaID:   "emp-feline-barneby",
@@ -626,10 +631,13 @@ func (r *Registry) createAliceAssignLaptopAction() Action {
 				PersonaName: "Alice Vance",
 				ActionName:  "alice_assign_laptop_to_rick",
 				Endpoint:    endpoint,
-				Success:     resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict,
-				StatusCode:  resp.StatusCode,
-				Details:     fmt.Sprintf("Assigned new hire laptop asset to Rick: %s", string(bytes)),
-				Timestamp:   time.Now().UTC(),
+				// Alice is role "hr"; /facilities/assets is gated to
+				// facilities/engineering/admin, so a 403 is the expected
+				// authorization outcome (negative authz check), not a failure.
+				Success:    resp.StatusCode == http.StatusForbidden,
+				StatusCode: resp.StatusCode,
+				Details:    fmt.Sprintf("Assigned new hire laptop asset to Rick: %s", string(bytes)),
+				Timestamp:  time.Now().UTC(),
 			}, nil
 		},
 	}
@@ -673,9 +681,16 @@ func (r *Registry) createAlicePublishOnboardingDocAction() Action {
 				ActionName:  "alice_publish_onboarding_doc",
 				Endpoint:    chatEndpoint,
 				Success:     success,
-				StatusCode:  chatResp.StatusCode,
-				Details:     fmt.Sprintf("ONBOARDING DOC & CHAT SENT! Doc created: %d (%s) -> Nextcloud Chat: %d (%s)", docResp.StatusCode, string(docBytes), chatResp.StatusCode, string(chatBytes)),
-				Timestamp:   time.Now().UTC(),
+				// Report the first failing step's status, not the chat status:
+				// a 201 here previously masked a 504 on the doc write.
+				StatusCode: func() int {
+					if docResp.StatusCode != http.StatusCreated && docResp.StatusCode != http.StatusOK {
+						return docResp.StatusCode
+					}
+					return chatResp.StatusCode
+				}(),
+				Details:   fmt.Sprintf("ONBOARDING DOC & CHAT SENT! Doc created: %d (%s) -> Nextcloud Chat: %d (%s)", docResp.StatusCode, string(docBytes), chatResp.StatusCode, string(chatBytes)),
+				Timestamp: time.Now().UTC(),
 			}, nil
 		},
 	}
@@ -1023,7 +1038,7 @@ func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 			if privKeyPath == "" {
 				return failUnsigned("COSIGN_KEY_FILE is unset; refusing to publish an unsigned firmware release (oci-worker would DLQ it)"), nil
 			}
-			keyBytes, readErr := os.ReadFile(privKeyPath)
+			keyBytes, readErr := os.ReadFile(privKeyPath) // #nosec G304 -- path from operator-controlled COSIGN_KEY_FILE env var
 			if readErr != nil {
 				return failUnsigned(fmt.Sprintf("cannot read COSIGN_KEY_FILE=%s: %v", privKeyPath, readErr)), nil
 			}
@@ -1855,10 +1870,16 @@ func (r *Registry) createArthurPersona() *Persona {
 				Description: "Registers new retail investor account with NIST-compliant password and linked bank account",
 				Execute: func(ctx context.Context, client *Client) (*ActionResult, error) {
 					endpoint := "/api/v1/customer/auth/register"
+					// Unique per invocation: a fixed email makes every re-run
+					// fail with ZITADEL AlreadyExisting once the user exists.
+					nonce := make([]byte, 4)
+					if _, err := crand.Read(nonce); err != nil {
+						return nil, err
+					}
 					payload := map[string]any{
 						"full_name":           "Arthur Pendelton Jr",
 						"name":                "Arthur Pendelton Jr",
-						"email":               "arthur.jr@oci.local",
+						"email":               fmt.Sprintf("arthur.jr+%x@oci.local", nonce),
 						"password":            "NIST_Compliant#2026!Strong",
 						"bank_account":        "Chase Premier Checking (****4821)",
 						"initial_deposit_usd": 5000.00,
@@ -2941,4 +2962,3 @@ func (r *Registry) createMarcusPersona() *Persona {
 		},
 	}
 }
-

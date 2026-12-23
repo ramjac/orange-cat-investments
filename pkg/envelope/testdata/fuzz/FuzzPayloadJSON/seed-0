@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"transfer_id\":\"t-1\",\"customer_id\":\"c-1\",\"portfolio_id\":\"p-1\",\"amount_usd\":100.5,\"status\":\"settled\",\"settled_at\":\"2026-12-21T10:00:00Z\"}")

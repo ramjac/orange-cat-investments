@@ -8,14 +8,15 @@ Welcome to the central technical, security, and operational reference for **Oran
 
 ### 1. New Employee / Software Engineer Onboarding
 Start here to understand the platform's 5-tier microservices architecture, domain boundaries, data flows, and local development/CI workflows:
-1. [Project Overview & Quickstart](../README.md) — Business domains, implemented capabilities, local 5-tier topology, and home-server setup.
-2. [Developer & Agent Conventions](../AGENTS.md) — Mandatory coding standards, domain boundaries, `gopls` MCP usage, and verification gates.
-3. [System Architecture Reference](architecture/system-architecture.md) — Complete 5-tier service catalog, 4-layer isolation enforcement, Kubernetes namespace topology, and white-label modularization.
-4. [Data Flow & Storage Lifecycle](architecture/data-flow-and-storage.md) — End-to-end sequence diagrams for trading, banking, WebRTC telemetry, sagas, firmware OTA, and GDPR erasure, plus full schema/cache/queue inventories.
-5. [Platform Simulator Guide](../simulation/README.md) — 13-persona end-to-end simulation driver, action catalog, and CLI flags.
-6. [Corporate & Customer Personas](../personas/) — Specifications for all 13 human, feline, and retail investor personas.
-7. [API & Contract Specifications](../api/openapi.yaml) & [Protobuf Definitions](../proto/oci/) — OpenAPI 3.1 REST specification and gRPC service contracts.
-8. [Live Demo & Hardware Walkthrough](DEMO_WALKTHROUGH.md) — Workstation CA/hosts bootstrap, mobile iOS/Android & Flutter setup, Pebble watch setup with overhead camera framing, and 5-act scripted live demo runbook.
+1. [Developer Guide](developer-guide.md) — Clone-to-running-stack path in three tiers: unit/dev loop, local full stack via `docker-compose.dev.yaml`, and `oci-dev` staging verification, with local security exceptions and security tooling setup.
+2. [Project Overview & Quickstart](../README.md) — Business domains, implemented capabilities, local 5-tier topology, and home-server setup.
+3. [Developer & Agent Conventions](../AGENTS.md) — Mandatory coding standards, domain boundaries, `gopls` MCP usage, and verification gates.
+4. [System Architecture Reference](architecture/system-architecture.md) — Complete 5-tier service catalog, 4-layer isolation enforcement, Kubernetes namespace topology, and white-label modularization.
+5. [Data Flow & Storage Lifecycle](architecture/data-flow-and-storage.md) — End-to-end sequence diagrams for trading, banking, WebRTC telemetry, sagas, firmware OTA, and GDPR erasure, plus full schema/cache/queue inventories.
+6. [Platform Simulator Guide](../simulation/README.md) — 13-persona end-to-end simulation driver, action catalog, and CLI flags.
+7. [Corporate & Customer Personas](../personas/) — Specifications for all 13 human, feline, and retail investor personas.
+8. [API & Contract Specifications](../api/openapi.yaml) & [Protobuf Definitions](../proto/oci/) — OpenAPI 3.1 REST specification and gRPC service contracts.
+9. [Live Demo & Hardware Walkthrough](DEMO_WALKTHROUGH.md) — Workstation CA/hosts bootstrap, mobile iOS/Android & Flutter setup, Pebble watch setup with overhead camera framing, and 5-act scripted live demo runbook.
 
 ---
 

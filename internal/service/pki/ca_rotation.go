@@ -130,7 +130,7 @@ func (m *caRotationManager) initCertificates() {
 		certPath = os.Getenv("CA_CERT_PATH")
 	}
 	if certPath != "" {
-		if data, err := os.ReadFile(certPath); err == nil {
+		if data, err := os.ReadFile(certPath); err == nil { // #nosec G304 -- path from operator config or CA_CERT_PATH env var
 			if cert, err := parseCertPEM(data); err == nil {
 				m.currentCert = cert
 				m.certPEM = data
@@ -139,7 +139,7 @@ func (m *caRotationManager) initCertificates() {
 					keyPath = os.Getenv("CA_KEY_PATH")
 				}
 				if keyPath != "" {
-					if keyData, err := os.ReadFile(keyPath); err == nil {
+					if keyData, err := os.ReadFile(keyPath); err == nil { // #nosec G304 -- path from operator config or CA_KEY_PATH env var
 						if key, err := parseECPrivateKeyPEM(keyData); err == nil {
 							m.currentKey = key
 							m.keyPEM = keyData

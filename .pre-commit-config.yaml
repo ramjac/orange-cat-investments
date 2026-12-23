@@ -1,0 +1,26 @@
+# Pre-commit hooks (Phase 18, 7.69). Surface secrets and lint failures
+# locally instead of waiting for Forgejo CI.
+#
+# Install once (see docs/developer-guide.md):
+#   pip3 install pre-commit
+#   pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+        args: [--config, .gitleaks.toml]
+
+  - repo: https://github.com/koalaman/shellcheck-precommit
+    rev: v0.10.0
+    hooks:
+      - id: shellcheck
+
+  - repo: local
+    hooks:
+      - id: gofmt-go-vet
+        name: gofmt and go vet on staged Go files
+        entry: bash scripts/check-changed-go.sh
+        language: system
+        types: [go]
+        pass_filenames: true

@@ -45,7 +45,7 @@ type openAPIOperation struct {
 
 func validateOpenAPI(filepath string, stdout, stderr io.Writer) error {
 	_, _ = fmt.Fprintf(stdout, "--> Validating OpenAPI specification: %s\n", filepath)
-	data, err := os.ReadFile(filepath)
+	data, err := os.ReadFile(filepath) // #nosec G304 -- CLI-supplied path, local validation tool only
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "FATAL: Failed to parse YAML: %v\n", err)
 		return err

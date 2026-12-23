@@ -55,7 +55,7 @@ func LoadPublicKeyFromEnvOrPath(explicitPath string) ([]byte, error) {
 		if p == "" {
 			continue
 		}
-		data, err := os.ReadFile(p)
+		data, err := os.ReadFile(p) // #nosec G304 -- explicit or env-configured trusted key path
 		if err == nil && len(strings.TrimSpace(string(data))) > 0 {
 			return data, nil
 		}

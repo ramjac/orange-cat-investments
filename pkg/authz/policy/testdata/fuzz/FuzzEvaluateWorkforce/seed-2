@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"action\":123,\"actor\":null,\"resource\":{}}")

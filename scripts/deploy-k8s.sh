@@ -98,8 +98,11 @@ if [ ${#MISSING_IMAGES[@]} -gt 0 ]; then
     for img in "${MISSING_IMAGES[@]}"; do
         echo "  - $img"
     done
-    echo ""
-    echo "Hint: Run scripts/sync-repo-to-forgejo.sh to build and push these images via CI, or build them manually."
+    echo "Hint: Build and push the missing images, then re-run this script:"
+    echo "  ./scripts/build-oci-images.sh   # Go apps (buildah, pushes to the registry)"
+    echo "  # Web images are not covered by build-oci-images.sh; build/push"
+    echo "  # oci-customer-portal, oci-employee-portal, oci-marketing (latest + prod-stable)"
+    echo "  # with podman/docker from their Dockerfiles, or push existing local images."
     exit 1
 fi
 

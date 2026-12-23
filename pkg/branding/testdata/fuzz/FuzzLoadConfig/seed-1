@@ -1,0 +1,2 @@
+go test fuzz v1
+string("organization:\n  legal_name: [unclosed\n")

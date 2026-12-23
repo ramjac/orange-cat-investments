@@ -1,0 +1,4 @@
+go test fuzz v1
+string("not a pem")
+string("hello oci")
+string("AAAA")

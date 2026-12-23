@@ -172,7 +172,7 @@ func resolveDatabaseURL() (string, error) {
 		return raw, nil
 	}
 	if p := strings.TrimSpace(os.Getenv("DATABASE_URL_FILE")); p != "" {
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) // #nosec G304 -- path from operator-controlled DATABASE_URL_FILE env var
 		if err != nil {
 			return "", fmt.Errorf("read DATABASE_URL_FILE: %w", err)
 		}

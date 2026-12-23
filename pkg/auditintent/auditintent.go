@@ -195,7 +195,7 @@ func (s *FileSpool) Due(_ context.Context, now time.Time, limit int) ([]Entry, e
 		if hasSuffix(id, ".tmp-") {
 			continue
 		}
-		raw, err := os.ReadFile(s.entryPath(id))
+		raw, err := os.ReadFile(s.entryPath(id)) // #nosec G304 -- id derived from local directory listing, joined under configured store dir
 		if err != nil {
 			// Concurrent rename (Add/ack) — skip this pass.
 			continue

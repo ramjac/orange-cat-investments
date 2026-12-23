@@ -64,7 +64,7 @@ func DefaultConfig() *Config {
 
 func LoadConfig(path string) (*Config, error) {
 	cfg := DefaultConfig()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- caller-supplied config path, not request input
 	if err != nil {
 		if os.IsNotExist(err) {
 			return cfg, nil // Fallback to default

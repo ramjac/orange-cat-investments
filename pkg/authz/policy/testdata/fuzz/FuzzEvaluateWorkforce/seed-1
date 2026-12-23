@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{\"action\":\"delete_employee\",\"actor\":{\"id\":\"emp-1\",\"role\":\"employee\"},\"resource\":{\"employee_id\":\"emp-2\"}}")

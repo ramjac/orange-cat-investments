@@ -31,7 +31,7 @@ var allowedDomainSchemas = []string{
 func ResolveDSN(envURL, credFilePath string) (string, error) {
 	var fileReadErr error
 	if credFilePath != "" {
-		data, err := os.ReadFile(credFilePath)
+		data, err := os.ReadFile(credFilePath) // #nosec G304 -- operator-configured credential file path
 		if err == nil {
 			if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
 				return trimmed, nil

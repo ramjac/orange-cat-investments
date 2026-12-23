@@ -124,7 +124,13 @@ INSERT INTO core_invest.investment_portfolios (portfolio_id, customer_id, accoun
 VALUES 
     ('018f3a9a-2222-7000-8000-000000000002', '018e0000-0000-7000-8000-000000000099', 'OCI Alpha Growth Fund', 128450.75, 32100.25, 'active'),
     ('018f3a9a-2222-7000-8000-000000000003', '018e0000-0000-7000-8000-000000000098', 'Chloe Spark High-Velocity Alpha', 85200.00, 15400.00, 'active')
-ON CONFLICT (portfolio_id) DO NOTHING;
+-- Re-seeding must restore baseline state: terminal simulator actions
+-- (account close/liquidation) zero balances and set status='closed', so
+-- DO NOTHING would leave every subsequent run failing on dirty state.
+ON CONFLICT (portfolio_id) DO UPDATE SET
+    total_balance_usd = EXCLUDED.total_balance_usd,
+    cash_balance_usd = EXCLUDED.cash_balance_usd,
+    status = EXCLUDED.status;
 
 --------------------------------------------------------------------------------
 -- Seed Linked Bank Accounts & Recurring ACH Deposit (Phase 18 / 7.70)
@@ -154,7 +160,14 @@ INSERT INTO core_invest.portfolio_holdings (
     ('018f3a9a-9999-7000-8000-000000000005', '018f3a9a-2222-7000-8000-000000000003', 'NVDA', 150.0000, 16860.00, 112.40, 138.80, 20820.00, 3960.00, 23.4875),
     ('018f3a9a-9999-7000-8000-000000000006', '018f3a9a-2222-7000-8000-000000000003', 'TSLA', 120.0000, 22260.00, 185.50, 247.12, 29654.40, 7394.40, 33.2183),
     ('018f3a9a-9999-7000-8000-000000000007', '018f3a9a-2222-7000-8000-000000000003', 'AAPL', 85.0000, 15308.50, 180.10, 224.30, 19065.50, 3757.00, 24.5420)
-ON CONFLICT (portfolio_id, symbol) DO NOTHING;
+ON CONFLICT (portfolio_id, symbol) DO UPDATE SET
+    quantity = EXCLUDED.quantity,
+    cost_basis_usd = EXCLUDED.cost_basis_usd,
+    avg_price_usd = EXCLUDED.avg_price_usd,
+    current_price_usd = EXCLUDED.current_price_usd,
+    market_value_usd = EXCLUDED.market_value_usd,
+    unrealized_gain_usd = EXCLUDED.unrealized_gain_usd,
+    unrealized_gain_pct = EXCLUDED.unrealized_gain_pct;
 
 --------------------------------------------------------------------------------
 -- Seed Initial Tax Lot Sales for Form 1099-B Tax Documentation
