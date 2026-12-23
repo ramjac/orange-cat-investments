@@ -157,7 +157,7 @@ jobs:
             curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz | tar -C /usr/local/bin -xz trivy
           fi
           command -v trivy >/dev/null || { echo "ERROR: trivy is not installed; failing closed instead of skipping the IaC scan" >&2; exit 1; }
-          trivy config --exit-code 1 --severity HIGH,CRITICAL --scanners misconfig k8s/
+          trivy config --exit-code 1 --severity HIGH,CRITICAL --scanners misconfig --skip-files k8s/security/fixtures/invalid-manifests.yaml k8s/
           (cd web/customer-portal && npm audit --audit-level=high)
           (cd web/employee-portal && npm audit --audit-level=high)
 
