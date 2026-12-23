@@ -874,3 +874,30 @@ Completed roadmap work (`Phase 1`–`Phase 18`: steps `7.1`–`7.69`) has been p
 5. **Completion Protocol:** When a future work item merges, document the shipped capability in Section 5 and remove the completed item from Section 7.
 
 ---
+
+### 7.1 Phase 19: Automatic Disk Hygiene & Self-Hosting Storage Budgets (`7.70`)
+
+**Problem (observed 2026-12-22 on `thinker`):** Node root filesystem (`ubuntu--vg-ubuntu--lv`) grew from ~50 GiB a week ago to 70 GiB before load testing and 75 GiB after. A repeat 1-hour 32-worker load test (3,401 runs, 268,679 actions, 94.7% success) grew it a further **+3.69 GiB in a single hour** (73.80 → 77.49 GiB), and nothing in the platform reclaims that growth automatically. A real self-hosted business cannot tolerate gigabytes of unchecked disk growth per run; the simulation must be safely runnable daily with garbage collection handled automatically on a daily/weekly basis.
+
+**Evidence (what the growth is and is not):**
+
+* *Not* `postgres-dev` row growth: the database is only 331 MB total, and `scripts/prune-dev-db.sh --namespace oci-dev --keep-rows 500` reclaimed ~0.2 MB after the load test. `core_invest.outbox_events` (70 MB) and `ops.audit_logs` (65 MB) are the largest tables.
+* *Not* container images: kubelet `imageFs` was flat (16.54 → 16.51 GiB) during the load test.
+* Only +0.38 GiB combined came from Prometheus (+0.24 GiB) and Loki (+0.14 GiB) retention.
+* ~3.3 GiB/hour went to uninstrumented areas (kubelet volume stats do not report hostpath PVC usage): container writable layers (ERPNext bench alone holds 1.15 GiB ephemeral) and/or garage object accumulation (`oci-core` garage 4.0 GiB, `oci-dev` garage 0.59 GiB).
+* The week-over-week creep is dominated by the **forgejo-runner docker cache (14.5 GiB)** — CI runner image accumulation independent of load tests. Hostpath storage totals 27.8 GiB; container registry holds 2.8 GiB.
+
+**Scope:**
+
+1. **Attribution first:** instrument a hostpath `du` sampler (read-only probe or node-level collector) so every load test records per-PVC growth, closing the observability gap that made this hour's +3.69 GiB unattributable.
+2. **Daily dev hygiene CronJob** (oci-dev only): extend `prune-dev-db.sh` into a scheduled job that also reclaims garage-dev objects older than a retention window, truncates/rotates oversized pod logs, and re-seeds baseline persona state, so a daily simulation run always starts from a clean, bounded footprint.
+3. **Weekly cluster hygiene CronJob:** `docker system prune` on the forgejo-runner docker cache, containerd image pruning of dangling/unused images, and container-registry garbage collection (Harbor), each with a dry-run mode and a hard cap on reclaimed space per run.
+4. **Storage budgets & alerts:** per-PVC/node-disk Prometheus rules (e.g. alert at 70% and 85% node usage) wired into the existing Grafana/Alertmanager stack, plus a documented per-PVC budget table in `docs/runbooks/`.
+5. **Retention policy for observability:** explicit Prometheus/Loki retention limits sized so a daily load test cannot grow them unboundedly.
+
+**Acceptance criteria:**
+
+* **[cluster]** Two consecutive daily simulation + 1-hour load-test cycles leave node disk usage within +1 GiB of the pre-run baseline after the daily hygiene job completes.
+* **[cluster]** The forgejo-runner docker cache stays under its documented budget (target ≤ 5 GiB) across a week of CI runs without manual intervention.
+* **[offline]** All hygiene scripts are idempotent, dry-run-capable, and never target `oci-core` data volumes (dev-only GC; prod-like `oci-core` gets retention limits and alerts, not deletion).
+* **[cluster]** Disk-pressure alerts fire in a controlled test (e.g. a temporary synthetic volume) before the node reaches 85% usage.
