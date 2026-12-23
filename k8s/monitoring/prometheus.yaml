@@ -386,6 +386,17 @@ data:
       # while the reclaim paths are still schedulable.
       - name: node_filesystem_saturation_alerts
         rules:
+          # Phase 19 (7.70): early warning at 70% usage so hygiene reclaim
+          # paths run while there is still ample headroom.
+          - alert: NodeFilesystemHighUsage
+            expr: (container_fs_limit_bytes{id="/",device=~".+"} - container_fs_usage_bytes{id="/",device=~".+"}) / container_fs_limit_bytes{id="/",device=~".+"} < 0.30 and container_fs_limit_bytes{id="/",device=~".+"} > 10737418240
+            for: 10m
+            labels:
+              severity: warning
+              tier: infrastructure
+            annotations:
+              summary: "Node {{ $labels.instance }} root filesystem usage exceeds 70%"
+              description: "Node {{ $labels.instance }} root filesystem ({{ $labels.device }}) has less than 30% free space. Check the weekly cluster-hygiene CronJob and the disk-hygiene runbook before usage reaches the 80% threshold."
           - alert: NodeFilesystemAlmostFree
             expr: (container_fs_limit_bytes{id="/",device=~".+"} - container_fs_usage_bytes{id="/",device=~".+"}) / container_fs_limit_bytes{id="/",device=~".+"} < 0.20 and container_fs_limit_bytes{id="/",device=~".+"} > 10737418240
             for: 5m
