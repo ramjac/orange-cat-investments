@@ -38,6 +38,7 @@ func FuzzEventEnvelopeJSON(f *testing.F) {
 
 func FuzzPayloadJSON(f *testing.F) {
 	f.Add(`{"transfer_id":"t-1","customer_id":"c-1","portfolio_id":"p-1","amount_usd":100.5,"status":"settled","settled_at":"2026-12-21T10:00:00Z"}`)
+	f.Add(`{"transfer_id":"t-1","customer_id":"c-1","portfolio_id":"p-1","amount_usd":100.5,"status":"settled","settled_at":"2026-12-21T10:00:00+15:00"}`)
 	f.Add(`{"settled_at":"yesterday","amount_usd":"lots"}`)
 	f.Add(`[]`)
 	f.Add(`{"transfer_id":42}`)
@@ -55,7 +56,7 @@ func FuzzPayloadJSON(f *testing.F) {
 		if err := json.Unmarshal(out, &again); err != nil {
 			t.Fatalf("re-unmarshal of marshaled payload failed: %v", err)
 		}
-		if again != p {
+		if again.TransferID != p.TransferID || again.CustomerID != p.CustomerID || again.CustomerEmail != p.CustomerEmail || again.PortfolioID != p.PortfolioID || again.AmountUSD != p.AmountUSD || again.Status != p.Status || !again.SettledAt.Equal(p.SettledAt) {
 			t.Fatalf("round-trip changed payload: %+v -> %+v", p, again)
 		}
 	})

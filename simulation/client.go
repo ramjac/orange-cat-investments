@@ -64,7 +64,7 @@ func buildTLSConfig(caCertFile string) (*tls.Config, error) {
 	if caPath == "" {
 		return &tls.Config{InsecureSkipVerify: true}, nil
 	}
-	pemBytes, err := os.ReadFile(caPath)
+	pemBytes, err := os.ReadFile(caPath) // #nosec G304 -- caller or OCI_CA_CERT_FILE supplied CA path
 	if err != nil {
 		return nil, fmt.Errorf("read CA certificate file %q: %w", caPath, err)
 	}
@@ -283,7 +283,7 @@ func (c *Client) HasValidEmployeeSession(personaID string) bool {
 
 // LoadTokensFile loads tokens and session state from a JSON file.
 func (c *Client) LoadTokensFile(filepath string) error {
-	data, err := os.ReadFile(filepath)
+	data, err := os.ReadFile(filepath) // #nosec G304 -- operator-supplied tokens file path
 	if err != nil {
 		return err
 	}
@@ -344,7 +344,7 @@ func (c *Client) LoadTokensFile(filepath string) error {
 // SaveTokensFile saves active tokens and session state to a JSON file atomically.
 func (c *Client) SaveTokensFile(filePath string) error {
 	var existing TokenState
-	if data, err := os.ReadFile(filePath); err == nil {
+	if data, err := os.ReadFile(filePath); err == nil { // #nosec G304 -- operator-supplied tokens file path
 		_ = json.Unmarshal(data, &existing)
 	}
 

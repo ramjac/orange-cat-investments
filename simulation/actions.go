@@ -260,7 +260,7 @@ func (r *Registry) createBarnebySunbeamTrackingAction() Action {
 				// Barneby is role "staff"; /facilities/assets is gated to
 				// facilities/engineering/admin, so a 403 is the expected
 				// authorization outcome (negative authz check), not a failure.
-				Success:    resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusForbidden,
+				Success:    resp.StatusCode == http.StatusForbidden,
 				StatusCode: resp.StatusCode,
 				Details:    fmt.Sprintf("Sunbeam tracking telemetry synced via optical camera stream. Cameras read: %d bytes", len(bytes)),
 				Timestamp:  time.Now().UTC(),
@@ -359,7 +359,7 @@ func (r *Registry) createBarnebySlapWaterGlassAction() Action {
 				(ackResp.StatusCode == http.StatusOK || ackResp.StatusCode == http.StatusCreated) &&
 				// Barneby is role "staff"; the facilities-gated mobile sync
 				// correctly denies with 403 (negative authz check).
-				(syncResp.StatusCode == http.StatusOK || syncResp.StatusCode == http.StatusCreated || syncResp.StatusCode == http.StatusForbidden)
+				(syncResp.StatusCode == http.StatusForbidden)
 
 			return &ActionResult{
 				PersonaID:   "emp-feline-barneby",
@@ -634,7 +634,7 @@ func (r *Registry) createAliceAssignLaptopAction() Action {
 				// Alice is role "hr"; /facilities/assets is gated to
 				// facilities/engineering/admin, so a 403 is the expected
 				// authorization outcome (negative authz check), not a failure.
-				Success:    resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusForbidden,
+				Success:    resp.StatusCode == http.StatusForbidden,
 				StatusCode: resp.StatusCode,
 				Details:    fmt.Sprintf("Assigned new hire laptop asset to Rick: %s", string(bytes)),
 				Timestamp:  time.Now().UTC(),
@@ -1038,7 +1038,7 @@ func (r *Registry) createBobPublishAndRolloutFirmwareAction() Action {
 			if privKeyPath == "" {
 				return failUnsigned("COSIGN_KEY_FILE is unset; refusing to publish an unsigned firmware release (oci-worker would DLQ it)"), nil
 			}
-			keyBytes, readErr := os.ReadFile(privKeyPath)
+			keyBytes, readErr := os.ReadFile(privKeyPath) // #nosec G304 -- path from operator-controlled COSIGN_KEY_FILE env var
 			if readErr != nil {
 				return failUnsigned(fmt.Sprintf("cannot read COSIGN_KEY_FILE=%s: %v", privKeyPath, readErr)), nil
 			}
