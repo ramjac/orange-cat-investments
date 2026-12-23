@@ -681,6 +681,9 @@ spec:
         - podSelector:
             matchLabels:
               app: garage-bootstrap
+        - podSelector:
+            matchLabels:
+              app: dev-disk-hygiene
         - namespaceSelector:
             matchExpressions:
               - key: kubernetes.io/metadata.name
@@ -805,3 +808,26 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+---
+# Phase 19 (7.70): dev-disk-hygiene CronJob may only reach the Garage
+# admin API (3903) for stale-object reclamation in oci-statements and
+# oci-firmware. DNS is covered by global-dns-and-telemetry-egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dev-disk-hygiene-network-policy
+  namespace: oci-dev
+spec:
+  podSelector:
+    matchLabels:
+      app: dev-disk-hygiene
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: garage
+      ports:
+        - protocol: TCP
+          port: 3900

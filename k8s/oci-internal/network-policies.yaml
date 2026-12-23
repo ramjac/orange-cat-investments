@@ -349,3 +349,47 @@ spec:
       ports:
         - protocol: TCP
           port: 8025
+---
+# Phase 19 (7.70): cluster-hygiene CronJob talks to the Kubernetes API
+# server (via kube-system) for runner DinD pruning and terminated-pod
+# garbage collection. DNS is covered by global-dns-and-telemetry-egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cluster-hygiene-network-policy
+  namespace: oci-internal
+spec:
+  podSelector:
+    matchLabels:
+      app: cluster-hygiene
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 443
+    # The kube-apiserver is reached via the cluster Service VIP
+    # (10.152.183.1:443), which kube-proxy DNATs to the host apiserver
+    # (192.168.1.246:16443) in MicroK8s. Calico evaluates egress against
+    # the post-DNAT destination, so allow both the service CIDR and the
+    # host IP on the apiserver port.
+    - to:
+        - ipBlock:
+            cidr: 10.152.183.0/24
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - ipBlock:
+            cidr: 192.168.1.246/32
+      ports:
+        - protocol: TCP
+          port: 16443
