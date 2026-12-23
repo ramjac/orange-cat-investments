@@ -901,3 +901,29 @@ Completed roadmap work (`Phase 1`–`Phase 18`: steps `7.1`–`7.69`) has been p
 * **[cluster]** The forgejo-runner docker cache stays under its documented budget (target ≤ 5 GiB) across a week of CI runs without manual intervention.
 * **[offline]** All hygiene scripts are idempotent, dry-run-capable, and never target `oci-core` data volumes (dev-only GC; prod-like `oci-core` gets retention limits and alerts, not deletion).
 * **[cluster]** Disk-pressure alerts fire in a controlled test (e.g. a temporary synthetic volume) before the node reaches 85% usage.
+
+---
+
+### 7.2 Phase 20: Scaling Services That Emit 503/500 Under Load (`7.71`)
+
+**Problem (observed 2026-12-23 on `thinker`):** A 1-hour 32-worker load test (3,427 runs, 270,733 actions, 95.3% success) produced ~1,440 HTTP 503s and ~330 HTTP 500s, plus P95 latency of 1,394ms overall (3,451ms for Employee BFF / HR & Sagas, 1,107ms for Ops & Wearables). The failures are load-saturation, not crashes: zero OOMKills, zero OCI pod restarts, and the single-run simulator passes 79/79. The 503s concentrate on Frappe-backed actions (`alice_process_payroll_entry`, `alice_approve_timesheet`) and the 500s on `senior_dev_review_pull_request`. The platform currently runs single-replica COTS backends (ERPNext/Frappe HR, Forgejo, Nextcloud) behind the BLLs with no horizontal scaling, connection-pool, or backpressure strategy, so sustained concurrency saturates them. This item is research-first: identify which services actually throw 503/500, profile the saturation point, and determine whether replicas, pool sizing, queueing, or caching is the right fix before changing anything.
+
+**Evidence (what the failures are and are not):**
+
+* *Not* resource exhaustion: zero OOMKills, zero OCI pod restarts during the full hour; Prometheus peak 1,062Mi of its 2Gi limit.
+* *Not* correctness bugs: the same actions pass deterministically in the single-run simulator (79/79). The 503/500 classes appear only under 32-worker concurrency.
+* 503s cluster on Frappe-backed HR/payroll paths; 500s cluster on the Forgejo PR-review path. Both backends are single-replica in `oci-internal`.
+* Latency tail is concentrated in the Employee BFF / HR & Sagas and Ops & Wearables domains, while Domain APIs stay fast (Core Invest P95 40ms, Workforce P95 28ms), pointing at the BLL-to-COTS hop rather than the Go domain layer.
+
+**Scope:**
+
+1. **Attribute first:** instrument per-action upstream error attribution (which COTS hop returned 503/500, with latency and concurrency at failure time) so the saturation point is measured, not guessed.
+2. **Profile the candidates:** load-test ERPNext/Frappe HR, Forgejo, and Nextcloud individually (single-service saturation curves) to find each backend's concurrency ceiling and whether it is CPU, connection-pool, worker-process, or database bound.
+3. **Evaluate scaling options:** replica counts + HPA for the BLLs, worker/process tuning and connection-pool sizing for the COTS backends, and queueing/backpressure (bounded retries, circuit breakers) at the BLL-to-COTS boundary; decide per service whether scaling, pooling, or caching is the fix.
+4. **Implement the chosen fix** for the worst offender first, then re-run the 1-hour 32-worker load test to confirm the 503/500 classes shrink without new failure modes.
+
+**Acceptance criteria:**
+
+* **[offline]** A written research note (in `docs/reports/`) attributes the observed 503/500 classes to specific upstream services with measured saturation curves, and records the scaling decision per service.
+* **[cluster]** A follow-up 1-hour 32-worker load test shows 503s and 500s reduced by at least half versus the 2026-12-23 baseline (~1,440 / ~330), with zero OOMKills and zero OCI pod restarts, and the single-run simulator still passing 79/79.
+* **[offline]** Any scaling change respects the architecture invariants: COTS remain systems of record in `oci-internal`, no shared database tables, and BFFs still never call Domain APIs directly.

@@ -1,0 +1,192 @@
+# Automated oci-dev Garage Object Retention (Phase 19 / 7.70)
+# STRICTLY CONFINED TO oci-dev (NEVER DEPLOY TO oci-core)
+#
+# The daily dev-db-retention CronJob prunes Postgres rows, but simulator and
+# load-test runs also accumulate Garage S3 objects (oci-statements,
+# oci-firmware) on the node root filesystem. Nothing reclaimed those, so a
+# 1-hour 32-worker load test grew the node disk by +3.69 GiB in one hour
+# (2026-12-22) while postgres-dev stayed at 331 MB. This CronJob deletes
+# Garage objects older than GARAGE_RETENTION_DAYS from the two
+# simulation-generated buckets only, via the S3 API (Garage v1.0.1's admin
+# API has no object-listing endpoint).
+#
+# Safety invariants:
+#   * oci-backups (PgBackRest WAL archives) is NEVER touched.
+#   * Only buckets in GARAGE_HYGIENE_BUCKETS are eligible; every other
+#     bucket is skipped, never deleted wholesale.
+#   * GARAGE_HYGIENE_DRY_RUN=1 reports candidates without deleting.
+#   * Deletions are capped per run (GARAGE_HYGIENE_MAX_DELETIONS) so a bad
+#     timestamp or API surprise cannot wipe a bucket in one pass.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dev-disk-hygiene
+  namespace: oci-dev
+  labels:
+    app: dev-disk-hygiene
+    tier: batch
+spec:
+  schedule: "45 3 * * *" # Daily at 03:45 UTC (after dev-db-retention 03:30)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 3600
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: dev-disk-hygiene
+            tier: batch
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsUser: 65534
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: garage-hygiene
+              image: python:3.13-alpine
+              securityContext:
+                runAsNonRoot: true
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              env:
+                - name: GARAGE_S3_URL
+                  value: "http://garage-service.oci-dev.svc.cluster.local:3900"
+                - name: BLOBSTORE_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: oci-dev-secrets
+                      key: BLOBSTORE_ACCESS_KEY
+                - name: BLOBSTORE_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: oci-dev-secrets
+                      key: BLOBSTORE_SECRET_KEY
+                - name: GARAGE_RETENTION_DAYS
+                  value: "7"
+                - name: GARAGE_HYGIENE_DRY_RUN
+                  value: "0"
+                - name: GARAGE_HYGIENE_MAX_DELETIONS
+                  value: "10000"
+              command:
+                - python3
+                - -u
+                - -c
+                - |
+                  import datetime, hashlib, hmac, os, sys, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+
+                  endpoint = os.environ["GARAGE_S3_URL"].rstrip("/")
+                  host = urllib.parse.urlparse(endpoint).netloc
+                  access_key = os.environ["BLOBSTORE_ACCESS_KEY"]
+                  secret_key = os.environ["BLOBSTORE_SECRET_KEY"]
+                  region = "garage"
+                  retention_days = int(os.environ.get("GARAGE_RETENTION_DAYS", "7"))
+                  dry_run = os.environ.get("GARAGE_HYGIENE_DRY_RUN", "0") == "1"
+                  max_deletions = int(os.environ.get("GARAGE_HYGIENE_MAX_DELETIONS", "10000"))
+                  # Simulation-generated buckets only. oci-backups holds
+                  # PgBackRest WAL archives and must never be GC'd here.
+                  eligible = {"oci-statements", "oci-firmware"}
+                  cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=retention_days)
+
+                  def sign(key, msg):
+                      return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+                  def s3_request(method, bucket, key=None, query=None):
+                      canonical_uri = f"/{bucket}" + (f"/{urllib.parse.quote(key, safe='')}" if key else "")
+                      canonical_query = urllib.parse.urlencode(sorted((query or {}).items()))
+                      now = datetime.datetime.now(datetime.timezone.utc)
+                      amzdate = now.strftime("%Y%m%dT%H%M%SZ")
+                      datestamp = now.strftime("%Y%m%d")
+                      headers = {
+                          "host": host,
+                          "x-amz-content-sha256": hashlib.sha256(b"").hexdigest(),
+                          "x-amz-date": amzdate,
+                      }
+                      signed_headers = ";".join(sorted(headers))
+                      canonical_headers = "".join(f"{k}:{headers[k].strip()}\n" for k in sorted(headers))
+                      canonical_request = "\n".join([method, canonical_uri, canonical_query, canonical_headers, signed_headers, headers["x-amz-content-sha256"]])
+                      scope = f"{datestamp}/{region}/s3/aws4_request"
+                      string_to_sign = "\n".join(["AWS4-HMAC-SHA256", amzdate, scope, hashlib.sha256(canonical_request.encode()).hexdigest()])
+                      k_date = sign(("AWS4" + secret_key).encode(), datestamp)
+                      k_region = sign(k_date, region)
+                      k_service = sign(k_region, "s3")
+                      k_signing = sign(k_service, "aws4_request")
+                      signature = hmac.new(k_signing, string_to_sign.encode(), hashlib.sha256).hexdigest()
+                      req = urllib.request.Request(endpoint + canonical_uri + (f"?{canonical_query}" if canonical_query else ""), method=method)
+                      for k, v in headers.items():
+                          req.add_header(k, v)
+                      req.add_header("Authorization", f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}")
+                      with urllib.request.urlopen(req, timeout=30) as resp:
+                          return resp.read()
+
+                  for attempt in range(6):
+                      try:
+                          s3_request("GET", "oci-statements", query={"list-type": "2", "max-keys": "1"})
+                          break
+                      except Exception as exc:
+                          print(f"Waiting for Garage S3 API (attempt {attempt + 1}): {exc}")
+                          time.sleep(5)
+                  else:
+                      sys.exit("Garage S3 API did not become ready")
+
+                  total_deleted = 0
+                  for bucket in sorted(eligible):
+                      token = None
+                      pages = 0
+                      while True:
+                          query = {"list-type": "2", "max-keys": "1000"}
+                          if token:
+                              query["continuation-token"] = token
+                          body = s3_request("GET", bucket, query=query)
+                          root = ET.fromstring(body)
+                          ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+                          truncated = root.findtext("s3:IsTruncated", "false", namespaces=ns) == "true"
+                          for content in root.findall("s3:Contents", ns):
+                              key = content.findtext("s3:Key", namespaces=ns)
+                              last_modified = content.findtext("s3:LastModified", namespaces=ns)
+                              if not key or not last_modified:
+                                  print(f"Skipping object without key/LastModified in {bucket}")
+                                  continue
+                              try:
+                                  modified = datetime.datetime.fromisoformat(last_modified.replace("Z", "+00:00"))
+                              except ValueError:
+                                  print(f"Skipping unparseable LastModified {last_modified!r} for {bucket}/{key}")
+                                  continue
+                              if modified >= cutoff:
+                                  continue
+                              if total_deleted >= max_deletions:
+                                  print(f"Deletion cap {max_deletions} reached; stopping.")
+                                  print(f"Garage hygiene complete: {total_deleted} stale object(s) {'would be deleted' if dry_run else 'deleted'} (retention {retention_days}d, buckets {sorted(eligible)})")
+                                  sys.exit(0)
+                              if dry_run:
+                                  print(f"[dry-run] Would delete {bucket}/{key} (LastModified {last_modified})")
+                              else:
+                                  s3_request("DELETE", bucket, key=key)
+                                  print(f"Deleted {bucket}/{key} (LastModified {last_modified})")
+                              total_deleted += 1
+                          pages += 1
+                          if pages > 100:
+                              print(f"Page cap (100) reached for {bucket}; stopping.")
+                              break
+                          if not truncated:
+                              break
+                          token = root.findtext("s3:NextContinuationToken", namespaces=ns)
+                          if not token:
+                              print(f"IsTruncated but no NextContinuationToken for {bucket}; stopping.")
+                              break
+                  print(f"Garage hygiene complete: {total_deleted} stale object(s) {'would be deleted' if dry_run else 'deleted'} (retention {retention_days}d, buckets {sorted(eligible)})")
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
