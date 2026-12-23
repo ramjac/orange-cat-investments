@@ -198,13 +198,16 @@ spec:
                     sleep 10
                   done
                   if [ -n "${runner_pod}" ]; then
-                    active_ctrs="$($KUBECTL exec -n oci-internal deployment/forgejo-runner -c daemon -- docker ps -q 2>/dev/null | wc -l | tr -d ' ' || echo unknown)"
+                    active_ctrs="unknown"
+                    if probe_out="$($KUBECTL exec -n oci-internal deployment/forgejo-runner -c daemon -- docker ps -q 2>/dev/null)"; then
+                      if [ -z "${probe_out}" ]; then active_ctrs="0"; else active_ctrs="$(printf '%s\n' "${probe_out}" | wc -l | tr -d ' ')"; fi
+                    fi
                     echo "forgejo-runner daemon: ${active_ctrs} active container(s)"
                     if [ "${active_ctrs}" = "0" ]; then
                       $KUBECTL exec -n oci-internal deployment/forgejo-runner -c daemon -- sh -c 'docker system prune -a -f --volumes; docker builder prune -a -f' || echo "WARNING: runner DinD prune failed (non-fatal)"
                       $KUBECTL exec -n oci-internal deployment/forgejo-runner -c daemon -- docker system df || true
                     else
-                      echo "Skipping runner DinD prune: CI containers active (active=${active_ctrs})."
+                      echo "Skipping runner DinD prune: CI activity not confirmed idle (active=${active_ctrs})."
                     fi
                   else
                     echo "forgejo-runner not Running after retries; skipping DinD prune."
